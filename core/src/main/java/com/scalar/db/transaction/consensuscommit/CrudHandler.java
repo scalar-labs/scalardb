@@ -380,8 +380,8 @@ public class CrudHandler {
    * index-key filter and conjunction filter, without caching anything into the snapshot. A
    * committed result is returned as-is (still subject to conjunction filtering). Shared by the
    * single-row read path ({@link #read}), the index-Get resolution ({@link #resolveIndexGet}), and
-   * the scan path ({@link #processScanResult}); each caller is responsible for its own snapshot
-   * caching.
+   * the scan paths ({@link #scanInternal}, {@link #processScanResult}); each caller is responsible
+   * for its own snapshot caching.
    *
    * @param key the snapshot key of the record
    * @param selection the original selection (Get or Scan); used to choose the recovery type, to
@@ -515,8 +515,11 @@ public class CrudHandler {
         for (Result r : scanner) {
           TransactionResult result = new TransactionResult(r);
           Snapshot.Key key = new Snapshot.Key(scan, r, metadata);
+          // Not put into the read set yet: this attempt may be discarded below.
+          // indexKeyFilteredOut is ignored as in processScanResult: a scan never caches an absent
+          // result.
           Optional<TransactionResult> processedScanResult =
-              processScanResult(key, scan, result, context, metadata);
+              recoverAndFilter(key, scan, result, context, metadata).result;
           processedScanResult.ifPresent(res -> results.put(key, res));
 
           if (scan.getLimit() > 0 && results.size() >= scan.getLimit()) {
@@ -552,7 +555,9 @@ public class CrudHandler {
         continue;
       }
 
-      // Put the results in the snapshot
+      // Put the results in the snapshot. Only an accepted attempt's rows go into the read set, so a
+      // discarded attempt leaves no stale version there.
+      results.forEach((key, res) -> putIntoReadSetInSnapshot(key, Optional.of(res), context));
       putIntoScanSetInSnapshot(scan, results, context);
 
       return results;
