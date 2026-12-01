@@ -73,6 +73,10 @@ public interface DistributedTransaction extends TransactionCrudOperable {
    * You do not need to roll the transaction back after a failed commit, and a {@link #rollback()}
    * or {@link #abort()} after a commit does nothing.
    *
+   * <p>A commit is rejected with an {@link IllegalStateException} when an operation of the
+   * transaction has thrown an exception that leaves the transaction only able to be rolled back, as
+   * described in {@link TransactionCrudOperable}.
+   *
    * @throws CommitConflictException if the transaction fails to commit due to transient faults
    *     (e.g., a conflict error). You can retry the transaction from the beginning
    * @throws CommitException if the transaction fails to commit due to transient or nontransient
