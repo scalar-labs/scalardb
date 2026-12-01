@@ -1,13 +1,10 @@
-# You can see sha256 hash in the following page:
-# - https://hub.docker.com/_/eclipse-temurin/tags
-FROM eclipse-temurin:21.0.13.1_2-jre-resolute@sha256:4249bd74371ea0e4b7d40da7f1d4354a894be80812abf7e4ea5bdd421dc3f6c8
+# Scalar managed base image:
+# - https://github.com/orgs/scalar-labs/packages/container/package/jre21
+# You can confirm the digest with:
+#   docker buildx imagetools inspect ghcr.io/scalar-labs/jre21:<TAG>
+FROM ghcr.io/scalar-labs/jre21:21.0.13.1_2.202612010455@sha256:c70a77453dc718e5fc22192ea6e6f0e4b0172e1b3d11ad0d4f00fc72eb96a422
 
-RUN export DEBIAN_FRONTEND=noninteractive \
- && apt-get update \
- && apt-get upgrade -y --no-install-recommends \
- && apt-get autoremove -y \
- && rm -rf /var/lib/apt/lists/* \
- && groupadd -r --gid 201 scalardb \
+RUN groupadd -r --gid 201 scalardb \
  && useradd -r --uid 201 -g scalardb -s /usr/sbin/nologin scalardb
 
 COPY scalardb-schema-loader-*.jar /app.jar
