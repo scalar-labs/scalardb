@@ -3,15 +3,19 @@ package com.scalar.db.transaction.consensuscommit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.scalar.db.api.ConditionBuilder;
@@ -25,6 +29,8 @@ import com.scalar.db.api.TableMetadata;
 import com.scalar.db.api.TransactionCrudOperable;
 import com.scalar.db.api.TwoPhaseCommitParticipant;
 import com.scalar.db.api.Update;
+import com.scalar.db.api.Upsert;
+import com.scalar.db.common.CoreError;
 import com.scalar.db.exception.transaction.CrudConflictException;
 import com.scalar.db.exception.transaction.CrudException;
 import com.scalar.db.exception.transaction.PreparationConflictException;
@@ -35,6 +41,9 @@ import com.scalar.db.exception.transaction.UnsatisfiedConditionException;
 import com.scalar.db.exception.transaction.ValidationConflictException;
 import com.scalar.db.io.DataType;
 import com.scalar.db.io.Key;
+import com.scalar.db.util.ThrowableConsumer;
+import java.util.AbstractList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -44,6 +53,7 @@ import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
@@ -960,6 +970,460 @@ class ConsensusCommitParticipantTest {
     // An absent context (never joined, or already released) leaves nothing to release: a no-op.
     participant.releaseTransactionContext("unknown-tx");
     verify(commit, never()).rollbackRecords(any(TransactionContext.class));
+  }
+
+  @Test
+  void crud_WhenCrudHandlerThrowsCrudException_ShouldThrowItAndRejectFollowingOperations()
+      throws Exception {
+    CrudException exception = new CrudException("error", ANY_TX_ID);
+    stubCrudHandlerToThrow(exception);
+
+    for (Map.Entry<String, ThrowableConsumer<String, TransactionException>> failing :
+        crudOperations().entrySet()) {
+      String txId = "tx-" + failing.getKey();
+      participant.join(txId, false, Collections.emptyMap());
+
+      assertThatThrownBy(() -> failing.getValue().accept(txId))
+          .as(failing.getKey())
+          .isSameAs(exception);
+
+      // Every following operation is rejected with the first exception, without reaching the CRUD
+      // handler
+      clearInvocations(crud);
+      for (Map.Entry<String, ThrowableConsumer<String, TransactionException>> following :
+          crudOperations().entrySet()) {
+        assertThatThrownBy(() -> following.getValue().accept(txId))
+            .as("%s after %s", following.getKey(), failing.getKey())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessageContaining(CoreError.TRANSACTION_ALREADY_FAILED.buildCode())
+            .hasCauseReference(exception);
+      }
+      verifyNoInteractions(crud);
+    }
+  }
+
+  @Test
+  void crud_WhenCrudHandlerThrowsUnsatisfiedConditionException_ShouldKeepAcceptingOperations()
+      throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+    UnsatisfiedConditionException exception =
+        new UnsatisfiedConditionException("unsatisfied", ANY_TX_ID);
+    doThrow(exception).when(crud).put(any(Put.class), any(TransactionContext.class));
+    doThrow(exception).when(crud).delete(any(Delete.class), any(TransactionContext.class));
+    doReturn(Optional.empty()).when(crud).get(any(Get.class), any(TransactionContext.class));
+    Update updateIf =
+        Update.newBuilder()
+            .namespace(ANY_NAMESPACE)
+            .table(ANY_TABLE)
+            .partitionKey(Key.ofInt("pk", 1))
+            .intValue("v", 100)
+            .condition(
+                ConditionBuilder.updateIf(ConditionBuilder.column("v").isEqualToInt(1)).build())
+            .build();
+
+    assertThatThrownBy(() -> participant.put(ANY_TX_ID, anyPut())).isSameAs(exception);
+    assertThatThrownBy(() -> participant.update(ANY_TX_ID, updateIf))
+        .isInstanceOf(UnsatisfiedConditionException.class);
+    assertThatCode(() -> participant.update(ANY_TX_ID, anyUpdate())).doesNotThrowAnyException();
+    assertThatThrownBy(() -> participant.delete(ANY_TX_ID, anyDelete())).isSameAs(exception);
+    assertThatThrownBy(() -> participant.mutate(ANY_TX_ID, Collections.singletonList(anyDelete())))
+        .isSameAs(exception);
+    assertThatThrownBy(() -> participant.batch(ANY_TX_ID, Collections.singletonList(anyDelete())))
+        .isSameAs(exception);
+
+    // The transaction still accepts operations and can be prepared
+    assertThat(participant.get(ANY_TX_ID, anyGet())).isEmpty();
+    prepare(ANY_TX_ID);
+    verify(commit).prepareRecords(any(TransactionContext.class), anyLong());
+  }
+
+  @Test
+  void prepareRecords_AfterCrudFailed_ShouldThrowIllegalStateExceptionWithoutPreparingRecords()
+      throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+    CrudException exception = failGet(ANY_TX_ID);
+
+    assertThatThrownBy(
+            () ->
+                participant.prepareRecords(
+                    ANY_TX_ID, 1000L, TwoPhaseCommitParticipant.WriteSetDetailLevel.KEYS_ONLY))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining(CoreError.TRANSACTION_ALREADY_FAILED.buildCode())
+        .hasCauseReference(exception);
+
+    verify(crud, never()).readIfImplicitPreReadEnabled(any(TransactionContext.class));
+    verify(commit, never()).prepareRecords(any(TransactionContext.class), anyLong());
+    // The context stays until the transaction is rolled back
+    assertThat(participant.hasTransactionContext(ANY_TX_ID)).isTrue();
+  }
+
+  @Test
+  void rollbackRecords_AfterCrudFailed_ShouldReleaseContextWithoutStorageRollback()
+      throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+    failGet(ANY_TX_ID);
+
+    participant.rollbackRecords(ANY_TX_ID);
+
+    verify(commit, never()).rollbackRecords(any(TransactionContext.class));
+    assertThat(participant.hasTransactionContext(ANY_TX_ID)).isFalse();
+  }
+
+  @Test
+  void releaseTransactionContext_AfterCrudFailed_ShouldReleaseContext() throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+    failGet(ANY_TX_ID);
+
+    participant.releaseTransactionContext(ANY_TX_ID);
+
+    verify(commit, never()).rollbackRecords(any(TransactionContext.class));
+    assertThat(participant.hasTransactionContext(ANY_TX_ID)).isFalse();
+  }
+
+  @Test
+  void mutate_WhenSecondMutationFails_ShouldMakeTransactionFail() throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+    CrudException exception = new CrudException("error", ANY_TX_ID);
+    doNothing().doThrow(exception).when(crud).put(any(Put.class), any(TransactionContext.class));
+
+    assertThatThrownBy(() -> participant.mutate(ANY_TX_ID, Arrays.asList(anyInsert(), anyInsert())))
+        .isSameAs(exception);
+
+    verify(crud, times(2)).put(any(Put.class), any(TransactionContext.class));
+    assertThatThrownBy(() -> participant.get(ANY_TX_ID, anyGet()))
+        .isInstanceOf(IllegalStateException.class)
+        .hasCauseReference(exception);
+  }
+
+  @Test
+  void batch_WhenSecondOperationFails_ShouldMakeTransactionFail() throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+    CrudException exception = new CrudException("error", ANY_TX_ID);
+    doReturn(Optional.empty()).when(crud).get(any(Get.class), any(TransactionContext.class));
+    doThrow(exception).when(crud).put(any(Put.class), any(TransactionContext.class));
+
+    assertThatThrownBy(() -> participant.batch(ANY_TX_ID, Arrays.asList(anyGet(), anyInsert())))
+        .isSameAs(exception);
+
+    verify(crud).get(any(Get.class), any(TransactionContext.class));
+    assertThatThrownBy(() -> participant.get(ANY_TX_ID, anyGet()))
+        .isInstanceOf(IllegalStateException.class)
+        .hasCauseReference(exception);
+  }
+
+  @Test
+  void mutate_WithEmptyList_ShouldThrowIllegalArgumentExceptionAndMakeTransactionFail()
+      throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+
+    Throwable thrown = catchThrowable(() -> participant.mutate(ANY_TX_ID, Collections.emptyList()));
+
+    assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> participant.get(ANY_TX_ID, anyGet()))
+        .isInstanceOf(IllegalStateException.class)
+        .hasCauseReference(thrown);
+  }
+
+  @Test
+  void mutate_WithEmptyListOnUnknownTransactionId_ShouldThrowTransactionNotFoundException() {
+    assertThatThrownBy(() -> participant.mutate("unknown-tx", Collections.emptyList()))
+        .isInstanceOf(TransactionNotFoundException.class);
+  }
+
+  @Test
+  void mutate_WithEmptyListAfterPrepare_ShouldThrowIllegalStateException() throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+    prepare(ANY_TX_ID);
+
+    assertThatThrownBy(() -> participant.mutate(ANY_TX_ID, Collections.emptyList()))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining(CoreError.TRANSACTION_NOT_ACTIVE.buildCode());
+  }
+
+  @Test
+  void batch_WithEmptyList_ShouldThrowIllegalArgumentExceptionAndMakeTransactionFail()
+      throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+
+    Throwable thrown = catchThrowable(() -> participant.batch(ANY_TX_ID, Collections.emptyList()));
+
+    assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> participant.get(ANY_TX_ID, anyGet()))
+        .isInstanceOf(IllegalStateException.class)
+        .hasCauseReference(thrown);
+  }
+
+  @Test
+  void batch_WithEmptyListOnUnknownTransactionId_ShouldThrowTransactionNotFoundException() {
+    assertThatThrownBy(() -> participant.batch("unknown-tx", Collections.emptyList()))
+        .isInstanceOf(TransactionNotFoundException.class);
+  }
+
+  @Test
+  void batch_WithEmptyListAfterPrepare_ShouldThrowIllegalStateException() throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+    prepare(ANY_TX_ID);
+
+    assertThatThrownBy(() -> participant.batch(ANY_TX_ID, Collections.emptyList()))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining(CoreError.TRANSACTION_NOT_ACTIVE.buildCode());
+  }
+
+  @Test
+  void mutate_ShouldBeMutuallyExclusiveWithContextReleaseAcrossWholeList() throws Exception {
+    assertWholeListIsMutuallyExclusiveWithContextRelease(
+        inserts -> participant.mutate(ANY_TX_ID, inserts));
+  }
+
+  @Test
+  void batch_ShouldBeMutuallyExclusiveWithContextReleaseAcrossWholeList() throws Exception {
+    assertWholeListIsMutuallyExclusiveWithContextRelease(
+        inserts -> participant.batch(ANY_TX_ID, inserts));
+  }
+
+  // Runs the given operation with a list of two inserts on one thread, and rollbackRecords on
+  // another thread when the operation moves on from the first insert to the second one. The
+  // operation holds the pc monitor across the whole list, so rollbackRecords (which also locks pc
+  // to release the context) cannot run until the operation finishes.
+  private void assertWholeListIsMutuallyExclusiveWithContextRelease(
+      ThrowableConsumer<List<Insert>, Exception> operation) throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+    doNothing().when(crud).put(any(Put.class), any(TransactionContext.class));
+
+    CountDownLatch betweenInserts = new CountDownLatch(1);
+    CountDownLatch rolledBack = new CountDownLatch(1);
+    AtomicBoolean rolledBackBetweenInserts = new AtomicBoolean(false);
+    List<Insert> inserts =
+        new AbstractList<Insert>() {
+          @Override
+          public Insert get(int index) {
+            if (index == 1) {
+              // The operation is between the two inserts. Give rollbackRecords time to come in
+              betweenInserts.countDown();
+              try {
+                rolledBackBetweenInserts.set(rolledBack.await(300, TimeUnit.MILLISECONDS));
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+              }
+            }
+            return anyInsert();
+          }
+
+          @Override
+          public int size() {
+            return 2;
+          }
+        };
+
+    AtomicReference<Exception> thrown = new AtomicReference<>();
+    Thread operating =
+        new Thread(
+            () -> {
+              try {
+                operation.accept(inserts);
+              } catch (Exception e) {
+                thrown.set(e);
+              }
+            });
+    operating.start();
+    assertThat(betweenInserts.await(2, TimeUnit.SECONDS)).isTrue();
+
+    Thread rollingBack =
+        new Thread(
+            () -> {
+              participant.rollbackRecords(ANY_TX_ID);
+              rolledBack.countDown();
+            });
+    rollingBack.start();
+
+    operating.join(2000);
+    rollingBack.join(2000);
+
+    // rollbackRecords could not come in between the two inserts, so both inserts were executed
+    assertThat(rolledBackBetweenInserts.get()).isFalse();
+    assertThat(thrown.get()).isNull();
+    verify(crud, times(2)).put(any(Put.class), any(TransactionContext.class));
+    // rollbackRecords ran after the operation finished
+    assertThat(rolledBack.getCount()).isZero();
+    assertThat(getContext(ANY_TX_ID)).isNull();
+  }
+
+  @Test
+  void put_OnReadOnlyTransaction_ShouldMakeTransactionFail() throws Exception {
+    participant.join(ANY_TX_ID, true, Collections.emptyMap());
+
+    Throwable thrown = catchThrowable(() -> participant.put(ANY_TX_ID, anyPut()));
+
+    assertThat(thrown)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining(CoreError.MUTATION_NOT_ALLOWED_IN_READ_ONLY_TRANSACTION.buildCode());
+    assertThatThrownBy(() -> participant.get(ANY_TX_ID, anyGet()))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining(CoreError.TRANSACTION_ALREADY_FAILED.buildCode())
+        .hasCauseReference(thrown);
+  }
+
+  @Test
+  void get_AfterPrepare_ShouldBeRejectedAsNotActiveAndNotAffectFollowingSteps() throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+    prepare(ANY_TX_ID);
+
+    // An operation that is out of phase is rejected as such, and the two-phase commit steps go on
+    assertThatThrownBy(() -> participant.get(ANY_TX_ID, anyGet()))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining(CoreError.TRANSACTION_NOT_ACTIVE.buildCode())
+        .hasNoCause();
+
+    doNothing().when(commit).validateRecords(any(TransactionContext.class));
+    participant.validateRecords(ANY_TX_ID);
+    participant.commitRecords(ANY_TX_ID, 2000L);
+    verify(commit).commitRecords(any(TransactionContext.class), eq(2000L));
+  }
+
+  @Test
+  void scanner_WhenRawScannerThrows_ShouldMakeTransactionFail() throws Exception {
+    Map<String, ThrowableConsumer<TransactionCrudOperable.Scanner, CrudException>> operations =
+        new LinkedHashMap<>();
+    operations.put("one", TransactionCrudOperable.Scanner::one);
+    operations.put("all", TransactionCrudOperable.Scanner::all);
+    operations.put("close", TransactionCrudOperable.Scanner::close);
+
+    for (Map.Entry<String, ThrowableConsumer<TransactionCrudOperable.Scanner, CrudException>>
+        entry : operations.entrySet()) {
+      participant.join(ANY_TX_ID, false, Collections.emptyMap());
+      CrudException exception = new CrudException("error", ANY_TX_ID);
+      ConsensusCommitScanner raw = mock(ConsensusCommitScanner.class);
+      when(raw.one()).thenThrow(exception);
+      when(raw.all()).thenThrow(exception);
+      doThrow(exception).when(raw).close();
+      TransactionCrudOperable.Scanner scanner = openScanner(raw);
+
+      assertThatThrownBy(() -> entry.getValue().accept(scanner))
+          .as(entry.getKey())
+          .isSameAs(exception);
+
+      assertThatThrownBy(() -> participant.get(ANY_TX_ID, anyGet()))
+          .as(entry.getKey())
+          .isInstanceOf(IllegalStateException.class)
+          .hasCauseReference(exception);
+
+      participant.rollbackRecords(ANY_TX_ID);
+    }
+  }
+
+  @Test
+  void scanner_AfterCrudFailed_ShouldRejectReadsAndCloseWithoutClosingRawScanner()
+      throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+    ConsensusCommitScanner raw = mock(ConsensusCommitScanner.class);
+    TransactionCrudOperable.Scanner scanner = openScanner(raw);
+    // The user-facing close() would reject the scan for overlapping a write of this transaction
+    doThrow(IllegalArgumentException.class).when(raw).close();
+
+    CrudException exception = failGet(ANY_TX_ID);
+
+    // The open scanner is discarded without being checked when the transaction fails
+    verify(raw).discard();
+
+    assertThatThrownBy(scanner::one)
+        .isInstanceOf(IllegalStateException.class)
+        .hasCauseReference(exception);
+    assertThatThrownBy(scanner::all)
+        .isInstanceOf(IllegalStateException.class)
+        .hasCauseReference(exception);
+    assertThatThrownBy(() -> scanner.iterator().hasNext())
+        .isInstanceOf(IllegalStateException.class)
+        .hasCauseReference(exception);
+    assertThatCode(scanner::close).doesNotThrowAnyException();
+
+    verify(raw, never()).one();
+    verify(raw, never()).all();
+    verify(raw, never()).close();
+  }
+
+  // Makes the transaction fail by a get that throws, and returns the exception that the get threw.
+  private CrudException failGet(String txId) throws Exception {
+    CrudException exception = new CrudException("error", txId);
+    doThrow(exception).when(crud).get(any(Get.class), any(TransactionContext.class));
+    assertThatThrownBy(() -> participant.get(txId, anyGet())).isSameAs(exception);
+    return exception;
+  }
+
+  private void stubCrudHandlerToThrow(CrudException exception) throws Exception {
+    doThrow(exception).when(crud).get(any(Get.class), any(TransactionContext.class));
+    doThrow(exception).when(crud).scan(any(Scan.class), any(TransactionContext.class));
+    doThrow(exception).when(crud).getScanner(any(Scan.class), any(TransactionContext.class));
+    doThrow(exception).when(crud).put(any(Put.class), any(TransactionContext.class));
+    doThrow(exception).when(crud).delete(any(Delete.class), any(TransactionContext.class));
+  }
+
+  // The CRUD operations of the participant, each of which takes a transaction ID.
+  private Map<String, ThrowableConsumer<String, TransactionException>> crudOperations() {
+    Map<String, ThrowableConsumer<String, TransactionException>> operations = new LinkedHashMap<>();
+    operations.put("get", txId -> participant.get(txId, anyGet()));
+    operations.put("scan", txId -> participant.scan(txId, anyScan()));
+    operations.put("getScanner", txId -> participant.getScanner(txId, anyScan()));
+    operations.put("put", txId -> participant.put(txId, anyPut()));
+    operations.put("insert", txId -> participant.insert(txId, anyInsert()));
+    operations.put("upsert", txId -> participant.upsert(txId, anyUpsert()));
+    operations.put("update", txId -> participant.update(txId, anyUpdate()));
+    operations.put("delete", txId -> participant.delete(txId, anyDelete()));
+    operations.put(
+        "mutate", txId -> participant.mutate(txId, Collections.singletonList(anyInsert())));
+    operations.put("batch", txId -> participant.batch(txId, Collections.singletonList(anyGet())));
+    return operations;
+  }
+
+  private static Get anyGet() {
+    return Get.newBuilder()
+        .namespace(ANY_NAMESPACE)
+        .table(ANY_TABLE)
+        .partitionKey(Key.ofInt("pk", 1))
+        .build();
+  }
+
+  private static Put anyPut() {
+    return Put.newBuilder()
+        .namespace(ANY_NAMESPACE)
+        .table(ANY_TABLE)
+        .partitionKey(Key.ofInt("pk", 1))
+        .intValue("v", 100)
+        .build();
+  }
+
+  private static Insert anyInsert() {
+    return Insert.newBuilder()
+        .namespace(ANY_NAMESPACE)
+        .table(ANY_TABLE)
+        .partitionKey(Key.ofInt("pk", 1))
+        .intValue("v", 100)
+        .build();
+  }
+
+  private static Upsert anyUpsert() {
+    return Upsert.newBuilder()
+        .namespace(ANY_NAMESPACE)
+        .table(ANY_TABLE)
+        .partitionKey(Key.ofInt("pk", 1))
+        .intValue("v", 100)
+        .build();
+  }
+
+  private static Update anyUpdate() {
+    return Update.newBuilder()
+        .namespace(ANY_NAMESPACE)
+        .table(ANY_TABLE)
+        .partitionKey(Key.ofInt("pk", 1))
+        .intValue("v", 100)
+        .build();
+  }
+
+  private static Delete anyDelete() {
+    return Delete.newBuilder()
+        .namespace(ANY_NAMESPACE)
+        .table(ANY_TABLE)
+        .partitionKey(Key.ofInt("pk", 1))
+        .build();
   }
 
   // Drives the transaction to the PREPARED state with the handlers stubbed to no-op. Injects a
