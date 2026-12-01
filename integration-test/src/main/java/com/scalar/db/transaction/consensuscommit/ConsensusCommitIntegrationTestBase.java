@@ -1,18 +1,23 @@
 package com.scalar.db.transaction.consensuscommit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.scalar.db.api.ConditionBuilder;
 import com.scalar.db.api.Delete;
 import com.scalar.db.api.DistributedTransaction;
 import com.scalar.db.api.DistributedTransactionIntegrationTestBase;
 import com.scalar.db.api.Insert;
 import com.scalar.db.api.Result;
+import com.scalar.db.api.TransactionCrudOperable;
 import com.scalar.db.api.Update;
 import com.scalar.db.api.Upsert;
 import com.scalar.db.exception.transaction.CommitConflictException;
 import com.scalar.db.exception.transaction.TransactionException;
+import com.scalar.db.exception.transaction.UnsatisfiedConditionException;
 import com.scalar.db.io.Key;
+import java.util.Arrays;
 import java.util.Optional;
 import java.util.Properties;
 import org.junit.jupiter.api.Test;
@@ -926,5 +931,161 @@ public abstract class ConsensusCommitIntegrationTestBase
     // Assert
     Optional<Result> optResult = get(prepareGet(0, 0));
     assertThat(optResult).isNotPresent();
+  }
+
+  @Test
+  public void commit_AfterScannerCloseFailed_ShouldThrowIllegalStateException()
+      throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = manager.start();
+    TransactionCrudOperable.Scanner scanner =
+        transaction.getScanner(prepareScan(NUM_ACCOUNTS, 0, NUM_TYPES - 1));
+    scanner.all();
+    // Inserting a record into the range of the open scanner makes closing the scanner fail
+    transaction.insert(prepareInsert(NUM_ACCOUNTS, 0));
+    assertThatThrownBy(scanner::close).isInstanceOf(IllegalArgumentException.class);
+
+    // Act Assert
+    assertThatThrownBy(transaction::commit).isInstanceOf(IllegalStateException.class);
+
+    assertThatCode(transaction::rollback).doesNotThrowAnyException();
+    assertThat(get(prepareGet(NUM_ACCOUNTS, 0))).isNotPresent();
+  }
+
+  @Test
+  public void get_AfterScannerCloseFailed_ShouldThrowIllegalStateException()
+      throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = manager.start();
+    TransactionCrudOperable.Scanner scanner =
+        transaction.getScanner(prepareScan(NUM_ACCOUNTS, 0, NUM_TYPES - 1));
+    scanner.all();
+    // Inserting a record into the range of the open scanner makes closing the scanner fail
+    transaction.insert(prepareInsert(NUM_ACCOUNTS, 0));
+    assertThatThrownBy(scanner::close).isInstanceOf(IllegalArgumentException.class);
+
+    // Act Assert
+    assertThatThrownBy(() -> transaction.get(prepareGet(0, 0)))
+        .isInstanceOf(IllegalStateException.class);
+
+    transaction.rollback();
+  }
+
+  @Test
+  public void scanner_AfterAnotherScannerCloseFailed_ShouldRejectReadAndCloseWithoutException()
+      throws TransactionException {
+    // Arrange
+    populateRecords();
+    DistributedTransaction transaction = manager.start();
+    try {
+      TransactionCrudOperable.Scanner scanner =
+          transaction.getScanner(prepareScan(NUM_ACCOUNTS, 0, NUM_TYPES - 1));
+      scanner.all();
+      TransactionCrudOperable.Scanner anotherScanner =
+          transaction.getScanner(prepareScan(0, 0, NUM_TYPES - 1));
+      assertThat(anotherScanner.one()).isPresent();
+      // Inserting a record into the range of the open scanner makes closing the scanner fail
+      transaction.insert(prepareInsert(NUM_ACCOUNTS, 0));
+      assertThatThrownBy(scanner::close).isInstanceOf(IllegalArgumentException.class);
+
+      // Act Assert
+      assertThatThrownBy(anotherScanner::one).isInstanceOf(IllegalStateException.class);
+      assertThatCode(anotherScanner::close).doesNotThrowAnyException();
+    } finally {
+      // An open scanner can block the following tests, so release it even if an assertion fails
+      transaction.rollback();
+    }
+  }
+
+  @Test
+  public void
+      commit_AfterMutateFailedOnSecondMutation_ShouldThrowIllegalStateExceptionAndNotApplyFirstMutation()
+          throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = manager.start();
+    // The second insert fails because the first one has already written the record
+    assertThatThrownBy(
+            () -> transaction.mutate(Arrays.asList(prepareInsert(0, 0), prepareInsert(0, 0))))
+        .isInstanceOf(IllegalArgumentException.class);
+
+    // Act Assert
+    assertThatThrownBy(transaction::commit).isInstanceOf(IllegalStateException.class);
+
+    transaction.rollback();
+    assertThat(get(prepareGet(0, 0))).isNotPresent();
+  }
+
+  @Test
+  public void
+      commit_AfterMutateThrewUnsatisfiedConditionExceptionOnSecondMutation_ShouldApplyFirstMutation()
+          throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = manager.start();
+    // The condition of the update isn't satisfied because the record doesn't exist
+    Update updateIf =
+        Update.newBuilder()
+            .namespace(namespace)
+            .table(TABLE)
+            .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+            .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 1))
+            .intValue(BALANCE, INITIAL_BALANCE)
+            .condition(
+                ConditionBuilder.updateIf(ConditionBuilder.column(BALANCE).isNullInt()).build())
+            .build();
+    assertThatThrownBy(() -> transaction.mutate(Arrays.asList(prepareInsert(0, 0), updateIf)))
+        .isInstanceOf(UnsatisfiedConditionException.class);
+
+    // Act
+    transaction.commit();
+
+    // Assert
+    assertThat(get(prepareGet(0, 0))).isPresent();
+    assertThat(get(prepareGet(0, 1))).isNotPresent();
+  }
+
+  @Test
+  public void commit_AfterUpdateThrewUnsatisfiedConditionException_ShouldCommitFollowingOperations()
+      throws TransactionException {
+    // Arrange
+    populateRecords();
+    int expectedBalance = INITIAL_BALANCE + 100;
+    DistributedTransaction transaction = manager.start();
+    // The condition of the update isn't satisfied because the balance of the record isn't null
+    assertThatThrownBy(
+            () ->
+                transaction.update(
+                    Update.newBuilder()
+                        .namespace(namespace)
+                        .table(TABLE)
+                        .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+                        .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 0))
+                        .intValue(BALANCE, expectedBalance)
+                        .condition(
+                            ConditionBuilder.updateIf(ConditionBuilder.column(BALANCE).isNullInt())
+                                .build())
+                        .build()))
+        .isInstanceOf(UnsatisfiedConditionException.class);
+
+    // Act
+    Optional<Result> result = transaction.get(prepareGet(0, 0));
+    transaction.update(
+        Update.newBuilder()
+            .namespace(namespace)
+            .table(TABLE)
+            .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+            .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 1))
+            .intValue(BALANCE, expectedBalance)
+            .build());
+    transaction.commit();
+
+    // Assert
+    assertThat(result).isPresent();
+    assertThat(getBalance(result.get())).isEqualTo(INITIAL_BALANCE);
+    Optional<Result> unchanged = get(prepareGet(0, 0));
+    assertThat(unchanged).isPresent();
+    assertThat(getBalance(unchanged.get())).isEqualTo(INITIAL_BALANCE);
+    Optional<Result> updated = get(prepareGet(0, 1));
+    assertThat(updated).isPresent();
+    assertThat(getBalance(updated.get())).isEqualTo(expectedBalance);
   }
 }
