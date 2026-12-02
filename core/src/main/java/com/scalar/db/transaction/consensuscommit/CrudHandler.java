@@ -380,8 +380,12 @@ public class CrudHandler {
    * index-key filter and conjunction filter, without caching anything into the snapshot. A
    * committed result is returned as-is (still subject to conjunction filtering). Shared by the
    * single-row read path ({@link #read}), the index-Get resolution ({@link #resolveIndexGet}), and
-   * the scan paths ({@link #scanInternal}, {@link #processScanResult}); each caller is responsible
-   * for its own snapshot caching.
+   * the scan paths ({@link #scanInternal}, {@link ConsensusCommitStorageScanner#one}); each caller
+   * is responsible for its own snapshot caching.
+   *
+   * <p>Only the Get paths use {@code indexKeyFilteredOut}, where it guards caching {@code
+   * Optional.empty()} for a single key. The scan paths ignore it: a scan returns each surviving row
+   * independently and never caches an absent result.
    *
    * @param key the snapshot key of the record
    * @param selection the original selection (Get or Scan); used to choose the recovery type, to
@@ -516,8 +520,6 @@ public class CrudHandler {
           TransactionResult result = new TransactionResult(r);
           Snapshot.Key key = new Snapshot.Key(scan, r, metadata);
           // Not put into the read set yet: this attempt may be discarded below.
-          // indexKeyFilteredOut is ignored as in processScanResult: a scan never caches an absent
-          // result.
           Optional<TransactionResult> processedScanResult =
               recoverAndFilter(key, scan, result, context, metadata).result;
           processedScanResult.ifPresent(res -> results.put(key, res));
@@ -562,24 +564,6 @@ public class CrudHandler {
 
       return results;
     }
-  }
-
-  private Optional<TransactionResult> processScanResult(
-      Snapshot.Key key,
-      Scan scan,
-      TransactionResult result,
-      TransactionContext context,
-      TableMetadata metadata)
-      throws CrudException {
-    // RecoveredResult.indexKeyFilteredOut is intentionally ignored here. It only matters on the Get
-    // path (read/resolveIndexGet), where it guards caching Optional.empty() for a single key. A
-    // scan returns each surviving row independently and never caches an absent result, so the flag
-    // has no effect on the scan path.
-    Optional<TransactionResult> ret = recoverAndFilter(key, scan, result, context, metadata).result;
-    if (ret.isPresent()) {
-      putIntoReadSetInSnapshot(key, ret, context);
-    }
-    return ret;
   }
 
   public TransactionCrudOperable.Scanner getScanner(Scan scan, TransactionContext context)
@@ -1103,10 +1087,14 @@ public class CrudHandler {
           TransactionResult result = new TransactionResult(r.get());
 
           Optional<TransactionResult> processedScanResult =
-              processScanResult(key, scan, result, context, metadata);
+              recoverAndFilter(key, scan, result, context, metadata).result;
           if (!processedScanResult.isPresent()) {
             continue;
           }
+
+          // Put into the read set right away. Unlike scanInternal(), the scanner never retries, so
+          // every row put here is delivered to the caller.
+          putIntoReadSetInSnapshot(key, processedScanResult, context);
 
           // Recorded only for rows that are actually delivered. Rows dropped by the conjunction
           // filter or by lazy recovery above never reach the caller, so exempting them would let a
