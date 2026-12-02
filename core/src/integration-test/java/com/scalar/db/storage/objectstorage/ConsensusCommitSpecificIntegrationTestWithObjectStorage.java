@@ -315,4 +315,10 @@ public class ConsensusCommitSpecificIntegrationTestWithObjectStorage
   @Disabled("Object Storage does not support index-related operations")
   public void get_GetWithIndexMatchingMultipleCommittedRecords_ShouldThrowIllegalArgumentException(
       Isolation isolation) {}
+
+  @Override
+  @Disabled("Object Storage does not support index-related operations")
+  public void
+      commit_AfterScannerCloseFailedDueToBeforeIndexRecovery_ShouldThrowIllegalStateException(
+          Isolation isolation) {}
 }
