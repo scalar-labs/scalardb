@@ -28,6 +28,7 @@ import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -658,7 +659,8 @@ class RdbEngineMysql extends AbstractRdbEngine {
   }
 
   @Override
-  public void validateImportColumnAttributes(ResultSet resultSet, String namespace, String table)
+  public void validateImportColumnAttributes(
+      ResultSet resultSet, String namespace, String table, Set<String> primaryKeyColumnNames)
       throws SQLException {
     String columnName = resultSet.getString(1);
     String extra = resultSet.getString(2);
@@ -683,9 +685,20 @@ class RdbEngineMysql extends AbstractRdbEngine {
               getFullTableName(namespace, table), columnName));
     }
     if (attributes.contains("on update")) {
-      // The database applies ON UPDATE only when the statement does not assign the column. Commit
-      // and roll-forward update only the transaction metadata columns, so the database updates the
-      // column then. Rollback writes the before image back to the column, so it does not
+      // The database applies ON UPDATE only when the statement does not assign the column.
+      // ScalarDB never assigns primary key columns when it updates a record, so the database would
+      // change the primary key itself every time, and ScalarDB could no longer find the record by
+      // the original key. Column names are case-insensitive in MySQL, MariaDB, and TiDB, so we
+      // compare them case-insensitively
+      if (primaryKeyColumnNames.stream().anyMatch(name -> name.equalsIgnoreCase(columnName))) {
+        throw new IllegalArgumentException(
+            CoreError.JDBC_IMPORT_PRIMARY_KEY_COLUMN_WITH_ON_UPDATE_NOT_SUPPORTED.buildMessage(
+                getFullTableName(namespace, table), columnName));
+      }
+
+      // For a non-primary-key column, commit and roll-forward update only the transaction metadata
+      // columns, so the database updates the column then. Rollback writes the before image back
+      // to the column, so it does not
       logger.warn(
           "The column has the ON UPDATE attribute, so the underlying database updates its value "
               + "whenever ScalarDB updates the record without specifying a value for the column, "
