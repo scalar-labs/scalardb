@@ -37,6 +37,8 @@ import com.scalar.db.exception.transaction.ValidationException;
 import com.scalar.db.io.Key;
 import com.scalar.db.service.StorageFactory;
 import com.scalar.db.util.ScalarDbUtils;
+import com.scalar.db.util.ThrowableRunnable;
+import com.scalar.db.util.ThrowableSupplier;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
@@ -45,6 +47,7 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import javax.annotation.concurrent.ThreadSafe;
 
 /**
@@ -56,6 +59,12 @@ import javax.annotation.concurrent.ThreadSafe;
  * #rollbackRecords} for a participant with writes, or an earlier step for a write-less participant
  * whose later steps the Coordinator skips — {@link #validateRecords}, or {@link #prepareRecords}
  * when validation is not required either.
+ *
+ * <p>When a CRUD operation of a transaction, including reading from or closing a scanner, throws an
+ * exception other than {@link UnsatisfiedConditionException}, the transaction fails: the
+ * participant discards its open scanners and rejects its CRUD operations and {@link
+ * #prepareRecords} after that. The context stays until {@link #rollbackRecords} or {@link
+ * #releaseTransactionContext} removes it.
  *
  * <p>This implementation requires a stable {@code participantId} (see {@link
  * ConsensusCommitConfig#PARTICIPANT_ID}) so that {@link TwoPhaseCommitParticipant.WriteSetEntry}
@@ -190,13 +199,16 @@ public class ConsensusCommitParticipant implements TwoPhaseCommitParticipant {
     ParticipantContext pc = getParticipantContext(transactionId);
     synchronized (pc) {
       pc.checkActive();
-      TransactionContext context = pc.context();
-      try {
-        operationChecker.check(get, context);
-      } catch (ExecutionException e) {
-        throw new CrudException(e.getMessage(), e, transactionId);
-      }
-      return crud.get(get, context);
+      return pc.failOnException(
+          () -> {
+            TransactionContext context = pc.context();
+            try {
+              operationChecker.check(get, context);
+            } catch (ExecutionException e) {
+              throw new CrudException(e.getMessage(), e, transactionId);
+            }
+            return crud.get(get, context);
+          });
     }
   }
 
@@ -206,13 +218,16 @@ public class ConsensusCommitParticipant implements TwoPhaseCommitParticipant {
     ParticipantContext pc = getParticipantContext(transactionId);
     synchronized (pc) {
       pc.checkActive();
-      TransactionContext context = pc.context();
-      try {
-        operationChecker.check(scan, context);
-      } catch (ExecutionException e) {
-        throw new CrudException(e.getMessage(), e, transactionId);
-      }
-      return crud.scan(scan, context);
+      return pc.failOnException(
+          () -> {
+            TransactionContext context = pc.context();
+            try {
+              operationChecker.check(scan, context);
+            } catch (ExecutionException e) {
+              throw new CrudException(e.getMessage(), e, transactionId);
+            }
+            return crud.scan(scan, context);
+          });
     }
   }
 
@@ -222,13 +237,16 @@ public class ConsensusCommitParticipant implements TwoPhaseCommitParticipant {
     ParticipantContext pc = getParticipantContext(transactionId);
     synchronized (pc) {
       pc.checkActive();
-      TransactionContext context = pc.context();
-      try {
-        operationChecker.check(scan, context);
-      } catch (ExecutionException e) {
-        throw new CrudException(e.getMessage(), e, transactionId);
-      }
-      return new SynchronizedParticipantScanner(pc, crud.getScanner(scan, context));
+      return pc.failOnException(
+          () -> {
+            TransactionContext context = pc.context();
+            try {
+              operationChecker.check(scan, context);
+            } catch (ExecutionException e) {
+              throw new CrudException(e.getMessage(), e, transactionId);
+            }
+            return new SynchronizedParticipantScanner(pc, crud.getScanner(scan, context));
+          });
     }
   }
 
@@ -240,10 +258,13 @@ public class ConsensusCommitParticipant implements TwoPhaseCommitParticipant {
     ParticipantContext pc = getParticipantContext(transactionId);
     synchronized (pc) {
       pc.checkActive();
-      TransactionContext context = pc.context();
-      checkWritable(transactionId, context);
-      checkMutation(transactionId, put);
-      crud.put(put, context);
+      pc.failOnException(
+          () -> {
+            TransactionContext context = pc.context();
+            checkWritable(transactionId, context);
+            checkMutation(transactionId, put);
+            crud.put(put, context);
+          });
     }
   }
 
@@ -253,11 +274,14 @@ public class ConsensusCommitParticipant implements TwoPhaseCommitParticipant {
     ParticipantContext pc = getParticipantContext(transactionId);
     synchronized (pc) {
       pc.checkActive();
-      TransactionContext context = pc.context();
-      checkWritable(transactionId, context);
-      Put put = ConsensusCommitUtils.createPutForInsert(insert);
-      checkMutation(transactionId, put);
-      crud.put(put, context);
+      pc.failOnException(
+          () -> {
+            TransactionContext context = pc.context();
+            checkWritable(transactionId, context);
+            Put put = ConsensusCommitUtils.createPutForInsert(insert);
+            checkMutation(transactionId, put);
+            crud.put(put, context);
+          });
     }
   }
 
@@ -267,11 +291,14 @@ public class ConsensusCommitParticipant implements TwoPhaseCommitParticipant {
     ParticipantContext pc = getParticipantContext(transactionId);
     synchronized (pc) {
       pc.checkActive();
-      TransactionContext context = pc.context();
-      checkWritable(transactionId, context);
-      Put put = ConsensusCommitUtils.createPutForUpsert(upsert);
-      checkMutation(transactionId, put);
-      crud.put(put, context);
+      pc.failOnException(
+          () -> {
+            TransactionContext context = pc.context();
+            checkWritable(transactionId, context);
+            Put put = ConsensusCommitUtils.createPutForUpsert(upsert);
+            checkMutation(transactionId, put);
+            crud.put(put, context);
+          });
     }
   }
 
@@ -281,22 +308,25 @@ public class ConsensusCommitParticipant implements TwoPhaseCommitParticipant {
     ParticipantContext pc = getParticipantContext(transactionId);
     synchronized (pc) {
       pc.checkActive();
-      TransactionContext context = pc.context();
-      checkWritable(transactionId, context);
-      ScalarDbUtils.checkUpdate(update);
-      Put put = ConsensusCommitUtils.createPutForUpdate(update);
-      checkMutation(transactionId, put);
-      try {
-        crud.put(put, context);
-      } catch (UnsatisfiedConditionException e) {
-        if (update.getCondition().isPresent()) {
-          throw new UnsatisfiedConditionException(
-              ConsensusCommitUtils.convertUnsatisfiedConditionExceptionMessageForUpdate(
-                  e, update.getCondition().get()),
-              transactionId);
-        }
-        // If the condition is not specified, the record does not exist; do nothing.
-      }
+      pc.failOnException(
+          () -> {
+            TransactionContext context = pc.context();
+            checkWritable(transactionId, context);
+            ScalarDbUtils.checkUpdate(update);
+            Put put = ConsensusCommitUtils.createPutForUpdate(update);
+            checkMutation(transactionId, put);
+            try {
+              crud.put(put, context);
+            } catch (UnsatisfiedConditionException e) {
+              if (update.getCondition().isPresent()) {
+                throw new UnsatisfiedConditionException(
+                    ConsensusCommitUtils.convertUnsatisfiedConditionExceptionMessageForUpdate(
+                        e, update.getCondition().get()),
+                    transactionId);
+              }
+              // If the condition is not specified, the record does not exist; do nothing.
+            }
+          });
     }
   }
 
@@ -306,32 +336,45 @@ public class ConsensusCommitParticipant implements TwoPhaseCommitParticipant {
     ParticipantContext pc = getParticipantContext(transactionId);
     synchronized (pc) {
       pc.checkActive();
-      TransactionContext context = pc.context();
-      checkWritable(transactionId, context);
-      checkMutation(transactionId, delete);
-      crud.delete(delete, context);
+      pc.failOnException(
+          () -> {
+            TransactionContext context = pc.context();
+            checkWritable(transactionId, context);
+            checkMutation(transactionId, delete);
+            crud.delete(delete, context);
+          });
     }
   }
 
   @Override
   public void mutate(String transactionId, List<? extends Mutation> mutations)
       throws CrudException, TransactionNotFoundException {
-    if (mutations.isEmpty()) {
-      throw new IllegalArgumentException(CoreError.EMPTY_MUTATIONS_SPECIFIED.buildMessage());
-    }
-    for (Mutation mutation : mutations) {
-      if (mutation instanceof Put) {
-        put(transactionId, (Put) mutation);
-      } else if (mutation instanceof Insert) {
-        insert(transactionId, (Insert) mutation);
-      } else if (mutation instanceof Upsert) {
-        upsert(transactionId, (Upsert) mutation);
-      } else if (mutation instanceof Update) {
-        update(transactionId, (Update) mutation);
-      } else if (mutation instanceof Delete) {
-        delete(transactionId, (Delete) mutation);
-      } else {
-        throw new AssertionError("Unknown mutation: " + mutation);
+    ParticipantContext pc = getParticipantContext(transactionId);
+    // The monitor is held across the whole list, so no other operation of the transaction comes in
+    // between the mutations
+    synchronized (pc) {
+      pc.checkActive();
+      pc.failOnException(
+          () -> {
+            if (mutations.isEmpty()) {
+              throw new IllegalArgumentException(
+                  CoreError.EMPTY_MUTATIONS_SPECIFIED.buildMessage());
+            }
+          });
+      for (Mutation mutation : mutations) {
+        if (mutation instanceof Put) {
+          put(transactionId, (Put) mutation);
+        } else if (mutation instanceof Insert) {
+          insert(transactionId, (Insert) mutation);
+        } else if (mutation instanceof Upsert) {
+          upsert(transactionId, (Upsert) mutation);
+        } else if (mutation instanceof Update) {
+          update(transactionId, (Update) mutation);
+        } else if (mutation instanceof Delete) {
+          delete(transactionId, (Delete) mutation);
+        } else {
+          throw new AssertionError("Unknown mutation: " + mutation);
+        }
       }
     }
   }
@@ -340,37 +383,47 @@ public class ConsensusCommitParticipant implements TwoPhaseCommitParticipant {
   public List<CrudOperable.BatchResult> batch(
       String transactionId, List<? extends Operation> operations)
       throws CrudException, TransactionNotFoundException {
-    if (operations.isEmpty()) {
-      throw new IllegalArgumentException(CoreError.EMPTY_OPERATIONS_SPECIFIED.buildMessage());
-    }
-    List<CrudOperable.BatchResult> results = new ArrayList<>(operations.size());
-    for (Operation operation : operations) {
-      if (operation instanceof Get) {
-        Optional<Result> result = get(transactionId, (Get) operation);
-        results.add(new BatchResultImpl(result));
-      } else if (operation instanceof Scan) {
-        List<Result> scanned = scan(transactionId, (Scan) operation);
-        results.add(new BatchResultImpl(scanned));
-      } else if (operation instanceof Insert) {
-        insert(transactionId, (Insert) operation);
-        results.add(BatchResultImpl.INSERT_BATCH_RESULT);
-      } else if (operation instanceof Upsert) {
-        upsert(transactionId, (Upsert) operation);
-        results.add(BatchResultImpl.UPSERT_BATCH_RESULT);
-      } else if (operation instanceof Update) {
-        update(transactionId, (Update) operation);
-        results.add(BatchResultImpl.UPDATE_BATCH_RESULT);
-      } else if (operation instanceof Delete) {
-        delete(transactionId, (Delete) operation);
-        results.add(BatchResultImpl.DELETE_BATCH_RESULT);
-      } else if (operation instanceof Put) {
-        put(transactionId, (Put) operation);
-        results.add(BatchResultImpl.PUT_BATCH_RESULT);
-      } else {
-        throw new AssertionError("Unknown operation: " + operation);
+    ParticipantContext pc = getParticipantContext(transactionId);
+    // The monitor is held across the whole list, so no other operation of the transaction comes in
+    // between the operations
+    synchronized (pc) {
+      pc.checkActive();
+      pc.failOnException(
+          () -> {
+            if (operations.isEmpty()) {
+              throw new IllegalArgumentException(
+                  CoreError.EMPTY_OPERATIONS_SPECIFIED.buildMessage());
+            }
+          });
+      List<CrudOperable.BatchResult> results = new ArrayList<>(operations.size());
+      for (Operation operation : operations) {
+        if (operation instanceof Get) {
+          Optional<Result> result = get(transactionId, (Get) operation);
+          results.add(new BatchResultImpl(result));
+        } else if (operation instanceof Scan) {
+          List<Result> scanned = scan(transactionId, (Scan) operation);
+          results.add(new BatchResultImpl(scanned));
+        } else if (operation instanceof Insert) {
+          insert(transactionId, (Insert) operation);
+          results.add(BatchResultImpl.INSERT_BATCH_RESULT);
+        } else if (operation instanceof Upsert) {
+          upsert(transactionId, (Upsert) operation);
+          results.add(BatchResultImpl.UPSERT_BATCH_RESULT);
+        } else if (operation instanceof Update) {
+          update(transactionId, (Update) operation);
+          results.add(BatchResultImpl.UPDATE_BATCH_RESULT);
+        } else if (operation instanceof Delete) {
+          delete(transactionId, (Delete) operation);
+          results.add(BatchResultImpl.DELETE_BATCH_RESULT);
+        } else if (operation instanceof Put) {
+          put(transactionId, (Put) operation);
+          results.add(BatchResultImpl.PUT_BATCH_RESULT);
+        } else {
+          throw new AssertionError("Unknown operation: " + operation);
+        }
       }
+      return results;
     }
-    return results;
   }
 
   @Override
@@ -713,6 +766,11 @@ public class ConsensusCommitParticipant implements TwoPhaseCommitParticipant {
    * raise cannot be thrown from the scanner API) instead of reading through a released, closed
    * scanner. {@code iterator()} returns an iterator that drives {@code one()} for every element, so
    * {@code hasNext()} / {@code next()} inherit the same lock and liveness re-check.
+   *
+   * <p>An exception thrown by {@code one()}, {@code all()}, or {@code close()} makes the
+   * transaction fail, as an exception of any other CRUD operation does. Once the transaction has
+   * failed, {@code one()} and {@code all()} are rejected, and {@code close()} does nothing because
+   * the scanner was discarded when the transaction failed.
    */
   private static final class SynchronizedParticipantScanner
       implements TransactionCrudOperable.Scanner {
@@ -730,7 +788,8 @@ public class ConsensusCommitParticipant implements TwoPhaseCommitParticipant {
     public Optional<Result> one() throws CrudException {
       synchronized (pc) {
         checkNotReleased();
-        return delegate.one();
+        pc.checkNotFailed();
+        return pc.failOnException(delegate::one);
       }
     }
 
@@ -738,14 +797,18 @@ public class ConsensusCommitParticipant implements TwoPhaseCommitParticipant {
     public List<Result> all() throws CrudException {
       synchronized (pc) {
         checkNotReleased();
-        return delegate.all();
+        pc.checkNotFailed();
+        return pc.failOnException(delegate::all);
       }
     }
 
     @Override
     public void close() throws CrudException {
       synchronized (pc) {
-        delegate.close();
+        if (pc.isFailed()) {
+          return;
+        }
+        pc.failOnException(delegate::close);
       }
     }
 
@@ -786,6 +849,10 @@ public class ConsensusCommitParticipant implements TwoPhaseCommitParticipant {
    * (under the lock) and fail with {@link TransactionNotFoundException} instead of acting on a
    * finished transaction.
    *
+   * <p>Apart from the status, it holds the exception that made the transaction fail, if any. A
+   * failed transaction stays {@code ACTIVE} and keeps its context, so that {@code rollbackRecords}
+   * and {@code releaseTransactionContext} handle it as they handle any other active transaction.
+   *
    * <p>Not internally synchronized: every status read/transition below must be performed while
    * synchronized on the instance (the participant holds {@code synchronized(context)} across check,
    * work, and transition so they are atomic and concurrent same-transaction operations are
@@ -803,6 +870,9 @@ public class ConsensusCommitParticipant implements TwoPhaseCommitParticipant {
     private final TransactionContext context;
     private Status status = Status.ACTIVE;
 
+    // The exception that made the transaction fail
+    @Nullable private Exception failure;
+
     ParticipantContext(TransactionContext context) {
       this.context = context;
     }
@@ -819,12 +889,67 @@ public class ConsensusCommitParticipant implements TwoPhaseCommitParticipant {
       }
     }
 
-    /** Requires {@code ACTIVE} (CRUD operations and {@code prepareRecords}). */
+    /**
+     * Requires {@code ACTIVE} and a transaction that has not failed (CRUD operations and {@code
+     * prepareRecords}).
+     */
     void checkActive() throws TransactionNotFoundException {
       checkAlive();
       if (status != Status.ACTIVE) {
         throw new IllegalStateException(CoreError.TRANSACTION_NOT_ACTIVE.buildMessage(status));
       }
+      checkNotFailed();
+    }
+
+    /** Throws if a CRUD operation of the transaction has failed. */
+    void checkNotFailed() {
+      if (failure != null) {
+        throw new IllegalStateException(
+            CoreError.TRANSACTION_ALREADY_FAILED.buildMessage(failure), failure);
+      }
+    }
+
+    /** Whether a CRUD operation of the transaction has failed. */
+    boolean isFailed() {
+      return failure != null;
+    }
+
+    /**
+     * Runs the given CRUD operation, and makes the transaction fail when the operation throws an
+     * exception other than {@link UnsatisfiedConditionException}.
+     */
+    <T> T failOnException(ThrowableSupplier<T, CrudException> operation) throws CrudException {
+      try {
+        return operation.get();
+      } catch (UnsatisfiedConditionException e) {
+        // An unsatisfied condition is an outcome that applications handle and continue from, so it
+        // doesn't make the transaction fail
+        throw e;
+      } catch (Exception e) {
+        fail(e);
+        throw e;
+      }
+    }
+
+    void failOnException(ThrowableRunnable<CrudException> operation) throws CrudException {
+      failOnException(
+          () -> {
+            operation.run();
+            return null;
+          });
+    }
+
+    private void fail(Exception e) {
+      // Only an active transaction accepts CRUD operations and can be prepared, so there is
+      // nothing to reject in the other statuses. The first exception is kept
+      if (status != Status.ACTIVE || failure != null) {
+        return;
+      }
+      failure = e;
+
+      // The transaction can no longer be prepared, so discard the open scanners without checking
+      // or recording their results
+      context.closeScanners();
     }
 
     /** Requires {@code PREPARED} ({@code validateRecords}). */
