@@ -351,7 +351,7 @@ public interface RdbEngineStrategy {
    *
    * <p>The statement takes two placeholders, the schema name and the table name in this order, and
    * returns one row per column. Each row is passed to {@link
-   * #validateImportColumnAttributes(ResultSet, String, String)}.
+   * #validateImportColumnAttributes(ResultSet, String, String, Set)}.
    *
    * @return a SQL statement with {@code ?} placeholders, or {@code null} if the engine does not
    *     need an engine-specific check
@@ -368,11 +368,13 @@ public interface RdbEngineStrategy {
    * @param resultSet a result set positioned at the row to validate
    * @param namespace the namespace of the table to import
    * @param table the name of the table to import
+   * @param primaryKeyColumnNames the names of the primary key columns of the table to import
    * @throws IllegalArgumentException if the column prevents the table from being imported, e.g., a
    *     generated column or an auto-increment column
    * @throws SQLException if reading the result set fails
    */
-  default void validateImportColumnAttributes(ResultSet resultSet, String namespace, String table)
+  default void validateImportColumnAttributes(
+      ResultSet resultSet, String namespace, String table, Set<String> primaryKeyColumnNames)
       throws SQLException {}
 
   /**

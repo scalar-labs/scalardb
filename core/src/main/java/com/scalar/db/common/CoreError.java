@@ -1157,6 +1157,12 @@ public enum CoreError implements ScalarDbError {
       "Importing a table with an auto-increment column (e.g., AUTO_INCREMENT, IDENTITY, or AUTO_RANDOM) is not supported. Table: %s; Column: %s",
       "",
       ""),
+  JDBC_IMPORT_PRIMARY_KEY_COLUMN_WITH_ON_UPDATE_NOT_SUPPORTED(
+      Category.USER_ERROR,
+      "0309",
+      "Importing a table with a primary key column that has the ON UPDATE attribute is not supported. Table: %s; Column: %s",
+      "",
+      ""),
 
   //
   // Errors for the concurrency error category
