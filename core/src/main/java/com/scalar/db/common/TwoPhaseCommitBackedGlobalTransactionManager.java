@@ -36,9 +36,10 @@ import javax.annotation.concurrent.ThreadSafe;
  * meaningful branch to a global transaction (enlisting is idempotent per participant ID). Managers
  * that share a coordinator, each with its own participant, give a global transaction one branch
  * each. Because {@link #close()} closes the coordinator as well, closing one of the managers that
- * share a coordinator closes it under the others; close their participants and the shared
- * coordinator directly instead, once each. Calling {@code beginBranch} again for the same
- * transaction returns a new handle fronting that same participant context — the {@link
+ * share a coordinator closes it under the others; close the shared coordinator and then their
+ * participants directly instead, once each, in that order (see {@link
+ * TwoPhaseCommitCoordinator#close()}). Calling {@code beginBranch} again for the same transaction
+ * returns a new handle fronting that same participant context — the {@link
  * BranchTransaction#end(BranchTransaction.Status)} bookkeeping is per handle — so begin each branch
  * once and drive it through that one handle. The participant may be {@code null}
  * (coordinator-only), in which case {@code beginBranch} is unsupported.

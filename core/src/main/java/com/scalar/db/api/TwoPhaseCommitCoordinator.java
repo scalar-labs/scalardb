@@ -137,6 +137,11 @@ public interface TwoPhaseCommitCoordinator extends AutoCloseable {
    * unnecessary for a given transaction (for example, for a read-only or write-less transaction it
    * may skip steps that would have nothing to do).
    *
+   * <p>An implementation may drive a step on the enlisted participants in parallel, and may drive
+   * {@link TwoPhaseCommitParticipant#commitRecords} asynchronously, in which case this method
+   * returns once the outcome is durably decided, without waiting for the records to be committed.
+   * The records that are not committed yet are committed by lazy recovery when they are read.
+   *
    * <p>A commit ends the transaction whatever its outcome, including when this throws an exception,
    * so the caller does not roll it back afterwards.
    *
@@ -145,11 +150,17 @@ public interface TwoPhaseCommitCoordinator extends AutoCloseable {
    * Coordinator drives the rollback internally—rolling back the PREPARED records on every enlisted
    * participant, not only the one whose prepare or validate failed—and then reports the outcome as
    * a commit-level exception: a conflict (a retriable failure) as {@link CommitConflictException},
-   * any other failure as {@link CommitException}. If the outcome cannot be durably recorded, {@link
+   * any other failure as {@link CommitException}. An implementation may drive that rollback
+   * asynchronously, in which case the exception is thrown without waiting for the records to be
+   * rolled back, and the records that are not rolled back yet are rolled back by lazy recovery when
+   * they are read. If the outcome cannot be durably recorded, {@link
    * UnknownTransactionStatusException} is propagated instead. If a participant no longer knows the
    * transaction while preparing or validating (its local context is gone, e.g. it expired), the
    * Coordinator performs the same internal rollback and then propagates that {@link
-   * TransactionNotFoundException} as-is.
+   * TransactionNotFoundException} as-is. Likewise, if a participant rejects the preparation with an
+   * unchecked exception (e.g., an {@link IllegalStateException} because the transaction can only be
+   * rolled back), the Coordinator performs the same internal rollback and then propagates that
+   * exception as-is.
    *
    * <p>The Coordinator generates the prepared and committed timestamps internally.
    *
@@ -176,7 +187,9 @@ public interface TwoPhaseCommitCoordinator extends AutoCloseable {
    * Drives the rollback protocol across the enlisted participants.
    *
    * <p>Drives only the work needed to undo whatever may have been prepared, via {@link
-   * TwoPhaseCommitParticipant#rollbackRecords} on each enlisted participant.
+   * TwoPhaseCommitParticipant#rollbackRecords} on each enlisted participant. An implementation may
+   * drive it on the participants in parallel, and asynchronously, in which case this method returns
+   * without waiting for it.
    *
    * <p>Unlike {@link #commit}, an unknown transaction ID (never begun, or already finished) is a
    * no-op rather than an error: no participants are contacted, and rolling back a transaction the
@@ -224,7 +237,10 @@ public interface TwoPhaseCommitCoordinator extends AutoCloseable {
    * Closes the Coordinator and releases any resources it holds.
    *
    * <p>Does not commit or roll back transactions that are still in flight; their in-memory state is
-   * discarded and any durable outcome is left to lazy recovery.
+   * discarded and any durable outcome is left to lazy recovery. The steps that an implementation
+   * drives asynchronously for a transaction whose {@link #commit} or {@link #rollback} has already
+   * returned are completed before this returns. Since those steps drive the participants, close the
+   * Coordinator before the participants it drives.
    */
   @Override
   void close();
