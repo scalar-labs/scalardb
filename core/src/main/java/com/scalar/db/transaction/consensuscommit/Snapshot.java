@@ -757,8 +757,10 @@ public class Snapshot {
       boolean notFullyScannedScanner,
       TableMetadata metadata)
       throws ExecutionException, ValidationConflictException {
+    // Read without the limit: the records written by this transaction and the records that no
+    // longer match the conjunctions are skipped below, so the records to compare can lie beyond it
     try (Scanner scanner =
-        storage.scan(ConsensusCommitUtils.prepareScanForStorage(scan, metadata))) {
+        storage.scan(ConsensusCommitUtils.prepareScanForStorage(scan, metadata, false))) {
 
       // Initialize the iterator for the latest scan results
       Optional<Result> latestResult = getNextResult(scanner, scan);
