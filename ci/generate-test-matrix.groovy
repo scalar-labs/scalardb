@@ -109,13 +109,14 @@ def static expandTests(testsByCategory) {
 
             // Expand each variant by test group, or by group commit setting
             testVariants.each { variant ->
-                if (variant.test_groups) {
-                    expandedTests.addAll(expandTestGroups(variant))
-                    return
-                }
-
+                // TEMPORARY: run each test as a single job without group commit, so that the test
+                // filter of the integration test step selects the classes to run
                 def baseVariant = new LinkedHashMap(variant)
                 baseVariant.remove("disable_group_commit")
+                baseVariant.remove("test_groups")
+                baseVariant.remove("test_sources")
+                expandedTests.add(baseVariant + [group_commit_enabled: 'false'])
+                return
 
                 def testWithoutGroupCommit = new LinkedHashMap(baseVariant)
                 testWithoutGroupCommit["group_commit_enabled"] = 'false'

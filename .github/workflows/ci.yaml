@@ -403,6 +403,7 @@ jobs:
           ${{ env.RUN_CMD }}
           ${{ matrix.group_commit_enabled == 'true' && env.GROUP_COMMIT_PROPERTIES || '' }}
           ${{ matrix.group_commit_enabled == 'true' && env.REPORT_GROUP == '' && '--tests "**.ConsensusCommit**"' || '' }}
+          --tests "**.TwoPhaseCommitBacked**"
 
       - name: Record the integration test outcome of the test group
         if: ${{ always() && env.REPORT_GROUP != '' }}
