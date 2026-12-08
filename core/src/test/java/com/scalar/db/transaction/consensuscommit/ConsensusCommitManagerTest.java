@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -54,6 +55,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
@@ -2414,5 +2416,42 @@ public class ConsensusCommitManagerTest {
 
     // Assert
     verify(commit).setBeforePreparationHook(beforePreparationHook);
+  }
+
+  @Test
+  public void close_WithGroupCommitter_ShouldCloseEachExecutorAfterTheOnesHandingWorkToIt() {
+    // Arrange
+    CoordinatorGroupCommitter groupCommitter = mock(CoordinatorGroupCommitter.class);
+    ConsensusCommitManager managerWithGroupCommit =
+        new ConsensusCommitManager(
+            storage,
+            admin,
+            consensusCommitConfig,
+            databaseConfig,
+            coordinator,
+            parallelExecutor,
+            asyncExecutor,
+            recoveryExecutor,
+            crud,
+            commit,
+            Isolation.SNAPSHOT,
+            groupCommitter);
+
+    // Act
+    managerWithGroupCommit.close();
+
+    // Assert
+
+    // The groups the group committer drains commit or roll back their records on the asynchronous
+    // executor, and a rollback there triggers recovery, so each executor is closed only after the
+    // ones that hand work to it
+    InOrder inOrder =
+        inOrder(groupCommitter, asyncExecutor, recoveryExecutor, parallelExecutor, storage, admin);
+    inOrder.verify(groupCommitter).close();
+    inOrder.verify(asyncExecutor).close();
+    inOrder.verify(recoveryExecutor).close();
+    inOrder.verify(parallelExecutor).close();
+    inOrder.verify(storage).close();
+    inOrder.verify(admin).close();
   }
 }
