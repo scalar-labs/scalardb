@@ -5,10 +5,16 @@ import com.google.common.util.concurrent.ThreadFactoryBuilder;
 import com.google.common.util.concurrent.Uninterruptibles;
 import com.scalar.db.exception.storage.ExecutionException;
 import com.scalar.db.exception.transaction.CrudException;
+import com.scalar.db.exception.transaction.PreparationException;
+import com.scalar.db.exception.transaction.TransactionException;
+import com.scalar.db.exception.transaction.TransactionNotFoundException;
 import com.scalar.db.exception.transaction.ValidationConflictException;
+import com.scalar.db.exception.transaction.ValidationException;
 import com.scalar.db.util.ScalarDbUtils;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.Callable;
 import java.util.concurrent.CompletionService;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
@@ -16,6 +22,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.ThreadSafe;
 import org.slf4j.Logger;
@@ -28,6 +35,17 @@ public class ParallelExecutor {
   @FunctionalInterface
   public interface ParallelExecutorTask {
     void run() throws ExecutionException, ValidationConflictException, CrudException;
+  }
+
+  /**
+   * A call that {@link ConsensusCommitCoordinator} makes to a participant in a step of the commit
+   * protocol. Unlike {@link ParallelExecutorTask}, it throws the exceptions of the participant's
+   * method and can return a result.
+   */
+  @FunctionalInterface
+  interface ParticipantTask<R> extends Callable<R> {
+    @Override
+    R call() throws TransactionException;
   }
 
   private final ConsensusCommitConfig config;
@@ -170,7 +188,7 @@ public class ParallelExecutor {
   public void executeBatchGets(List<ParallelExecutorTask> tasks, String transactionId) {
     try {
       if (tasks.size() == 1 || !config.isParallelBatchGetEnabled()) {
-        executeTasksSerially(tasks, false);
+        executeTasks(tasks, false, false, "executeBatchGets", transactionId);
         return;
       }
 
@@ -244,6 +262,83 @@ public class ParallelExecutor {
     }
   }
 
+  /**
+   * Runs the calls of {@link ConsensusCommitCoordinator} to its participants for preparing a
+   * transaction, as {@link #prepareRecords(List, String)} runs its tasks, and returns their results
+   * in the order of the tasks.
+   */
+  <R> List<R> prepareParticipants(List<ParticipantTask<R>> tasks, String transactionId)
+      throws PreparationException, TransactionNotFoundException {
+    // For the same reason as in prepareRecords, this waits for all the tasks to finish even if
+    // some of them fail when they run in parallel, so that the rollback that follows a failure
+    // doesn't run before the preparation on another participant
+    boolean stopOnError = !config.isParallelPreparationEnabled();
+    try {
+      return executeCallables(
+          tasks,
+          config.isParallelPreparationEnabled(),
+          stopOnError,
+          "prepareParticipants",
+          transactionId);
+    } catch (PreparationException | TransactionNotFoundException | RuntimeException e) {
+      throw e;
+    } catch (Exception e) {
+      throw new AssertionError(
+          "Tasks for preparing participants should throw only PreparationException and TransactionNotFoundException",
+          e);
+    }
+  }
+
+  /**
+   * Runs the calls of {@link ConsensusCommitCoordinator} to its participants for validating a
+   * transaction, as {@link #validateRecords(List, String)} runs its tasks.
+   */
+  void validateParticipants(List<ParticipantTask<Void>> tasks, String transactionId)
+      throws ValidationException, TransactionNotFoundException {
+    try {
+      executeCallables(
+          tasks, config.isParallelValidationEnabled(), true, "validateParticipants", transactionId);
+    } catch (ValidationException | TransactionNotFoundException | RuntimeException e) {
+      throw e;
+    } catch (Exception e) {
+      throw new AssertionError(
+          "Tasks for validating participants should throw only ValidationException and TransactionNotFoundException",
+          e);
+    }
+  }
+
+  /**
+   * Runs the calls of {@link ConsensusCommitCoordinator} to its participants for committing
+   * records, as {@link #commitRecords(List, String)} runs its tasks.
+   */
+  void commitParticipants(List<ParticipantTask<Void>> tasks, String transactionId) {
+    try {
+      executeCallables(
+          tasks, config.isParallelCommitEnabled(), false, "commitParticipants", transactionId);
+    } catch (RuntimeException e) {
+      throw e;
+    } catch (Exception e) {
+      throw new AssertionError(
+          "Tasks for committing participants should not throw any checked exception", e);
+    }
+  }
+
+  /**
+   * Runs the calls of {@link ConsensusCommitCoordinator} to its participants for rolling back
+   * records, as {@link #rollbackRecords(List, String)} runs its tasks.
+   */
+  void rollbackParticipants(List<ParticipantTask<Void>> tasks, String transactionId) {
+    try {
+      executeCallables(
+          tasks, config.isParallelRollbackEnabled(), false, "rollbackParticipants", transactionId);
+    } catch (RuntimeException e) {
+      throw e;
+    } catch (Exception e) {
+      throw new AssertionError(
+          "Tasks for rolling back participants should not throw any checked exception", e);
+    }
+  }
+
   @VisibleForTesting
   void executeTasks(
       List<ParallelExecutorTask> tasks,
@@ -252,33 +347,57 @@ public class ParallelExecutor {
       String taskName,
       String transactionId)
       throws ExecutionException, ValidationConflictException, CrudException {
-    if (tasks.size() == 1) {
-      // If there is only one task, we can run it directly without parallel execution.
-      tasks.get(0).run();
-      return;
+    List<Callable<Void>> callables = new ArrayList<>(tasks.size());
+    for (ParallelExecutorTask task : tasks) {
+      callables.add(
+          () -> {
+            task.run();
+            return null;
+          });
     }
-
-    if (parallel) {
-      executeTasksInParallel(tasks, stopOnError, taskName, transactionId);
-    } else {
-      executeTasksSerially(tasks, stopOnError);
+    try {
+      executeCallables(callables, parallel, stopOnError, taskName, transactionId);
+    } catch (Exception e) {
+      rethrow(e);
     }
   }
 
-  private void executeTasksInParallel(
-      List<ParallelExecutorTask> tasks, boolean stopOnError, String taskName, String transactionId)
-      throws ExecutionException, ValidationConflictException, CrudException {
+  private <R> List<R> executeCallables(
+      List<? extends Callable<R>> tasks,
+      boolean parallel,
+      boolean stopOnError,
+      String taskName,
+      String transactionId)
+      throws Exception {
+    if (tasks.size() == 1) {
+      // If there is only one task, we can run it directly without parallel execution.
+      return Collections.singletonList(tasks.get(0).call());
+    }
+
+    if (parallel) {
+      return executeTasksInParallel(tasks, stopOnError, taskName, transactionId);
+    } else {
+      return executeTasksSerially(tasks, stopOnError);
+    }
+  }
+
+  private <R> List<R> executeTasksInParallel(
+      List<? extends Callable<R>> tasks, boolean stopOnError, String taskName, String transactionId)
+      throws Exception {
     assert parallelExecutorService != null;
 
     CompletionService<Void> completionService =
         new ExecutorCompletionService<>(parallelExecutorService);
+    AtomicReferenceArray<R> results = new AtomicReferenceArray<>(tasks.size());
 
     // Submit tasks
-    for (ParallelExecutorTask task : tasks) {
+    for (int i = 0; i < tasks.size(); i++) {
+      int index = i;
+      Callable<R> task = tasks.get(i);
       completionService.submit(
           () -> {
             try {
-              task.run();
+              results.set(index, task.call());
             } catch (Exception e) {
               logger.warn(
                   "Failed to run a {} task. Transaction ID: {}", taskName, transactionId, e);
@@ -298,7 +417,7 @@ public class ParallelExecutor {
         Throwable cause = e.getCause();
 
         if (stopOnError) {
-          rethrow(cause);
+          rethrowTaskException(cause);
         } else {
           if (throwable == null) {
             throwable = cause;
@@ -311,17 +430,27 @@ public class ParallelExecutor {
 
     // Rethrow exception if necessary
     if (!stopOnError && throwable != null) {
-      rethrow(throwable);
+      rethrowTaskException(throwable);
     }
+
+    List<R> resultList = new ArrayList<>(tasks.size());
+    for (int i = 0; i < tasks.size(); i++) {
+      resultList.add(results.get(i));
+    }
+    return resultList;
   }
 
-  private void executeTasksSerially(List<ParallelExecutorTask> tasks, boolean stopOnError)
-      throws ExecutionException, ValidationConflictException, CrudException {
+  private <R> List<R> executeTasksSerially(List<? extends Callable<R>> tasks, boolean stopOnError)
+      throws Exception {
+    List<R> results = new ArrayList<>(tasks.size());
     Exception exception = null;
-    for (ParallelExecutorTask task : tasks) {
+    for (Callable<R> task : tasks) {
       try {
-        task.run();
-      } catch (ExecutionException | ValidationConflictException | CrudException e) {
+        results.add(task.call());
+      } catch (RuntimeException e) {
+        // An unchecked exception is thrown right away, even when stopOnError is false
+        throw e;
+      } catch (Exception e) {
         if (!stopOnError) {
           if (exception == null) {
             exception = e;
@@ -335,7 +464,18 @@ public class ParallelExecutor {
     }
 
     if (!stopOnError && exception != null) {
-      rethrow(exception);
+      throw exception;
+    }
+    return results;
+  }
+
+  private static void rethrowTaskException(Throwable cause) throws Exception {
+    if (cause instanceof Exception) {
+      throw (Exception) cause;
+    } else if (cause instanceof Error) {
+      throw (Error) cause;
+    } else {
+      throw new AssertionError("Unexpected exception type", cause);
     }
   }
 
