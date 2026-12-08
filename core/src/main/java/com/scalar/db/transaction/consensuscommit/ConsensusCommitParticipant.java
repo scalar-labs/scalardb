@@ -379,6 +379,18 @@ public class ConsensusCommitParticipant implements TwoPhaseCommitParticipant {
     }
   }
 
+  /**
+   * Executes the operations in order, one by one, except that each run of consecutive Gets goes
+   * through {@link CrudHandler#batchGet(List, TransactionContext)}, which can run them in parallel.
+   * As in {@link ConsensusCommit#batch(List)}, every Get of a run is checked before any of them is
+   * executed.
+   *
+   * @param transactionId the canonical transaction ID
+   * @param operations the operations to execute, in order
+   * @return the results, one per operation and in the same order
+   * @throws CrudException if an operation fails
+   * @throws TransactionNotFoundException if the transaction is not found on this participant
+   */
   @Override
   public List<CrudOperable.BatchResult> batch(
       String transactionId, List<? extends Operation> operations)
@@ -396,33 +408,69 @@ public class ConsensusCommitParticipant implements TwoPhaseCommitParticipant {
             }
           });
       List<CrudOperable.BatchResult> results = new ArrayList<>(operations.size());
-      for (Operation operation : operations) {
-        if (operation instanceof Get) {
-          Optional<Result> result = get(transactionId, (Get) operation);
-          results.add(new BatchResultImpl(result));
-        } else if (operation instanceof Scan) {
-          List<Result> scanned = scan(transactionId, (Scan) operation);
-          results.add(new BatchResultImpl(scanned));
-        } else if (operation instanceof Insert) {
-          insert(transactionId, (Insert) operation);
-          results.add(BatchResultImpl.INSERT_BATCH_RESULT);
-        } else if (operation instanceof Upsert) {
-          upsert(transactionId, (Upsert) operation);
-          results.add(BatchResultImpl.UPSERT_BATCH_RESULT);
-        } else if (operation instanceof Update) {
-          update(transactionId, (Update) operation);
-          results.add(BatchResultImpl.UPDATE_BATCH_RESULT);
-        } else if (operation instanceof Delete) {
-          delete(transactionId, (Delete) operation);
-          results.add(BatchResultImpl.DELETE_BATCH_RESULT);
-        } else if (operation instanceof Put) {
-          put(transactionId, (Put) operation);
-          results.add(BatchResultImpl.PUT_BATCH_RESULT);
-        } else {
-          throw new AssertionError("Unknown operation: " + operation);
+      int i = 0;
+      while (i < operations.size()) {
+        if (!(operations.get(i) instanceof Get)) {
+          results.add(batchOne(transactionId, operations.get(i)));
+          i++;
+          continue;
         }
+
+        int end = i + 1;
+        while (end < operations.size() && operations.get(end) instanceof Get) {
+          end++;
+        }
+        for (Optional<Result> result : batchGet(transactionId, pc, operations.subList(i, end))) {
+          results.add(new BatchResultImpl(result));
+        }
+        i = end;
       }
       return results;
+    }
+  }
+
+  // Called with the monitor of the participant context held
+  private List<Optional<Result>> batchGet(
+      String transactionId, ParticipantContext pc, List<? extends Operation> gets)
+      throws CrudException {
+    return pc.failOnException(
+        () -> {
+          TransactionContext context = pc.context();
+          List<Get> run = new ArrayList<>(gets.size());
+          for (Operation operation : gets) {
+            Get get = (Get) operation;
+            try {
+              operationChecker.check(get, context);
+            } catch (ExecutionException e) {
+              throw new CrudException(e.getMessage(), e, transactionId);
+            }
+            run.add(get);
+          }
+          return crud.batchGet(run, context);
+        });
+  }
+
+  private CrudOperable.BatchResult batchOne(String transactionId, Operation operation)
+      throws CrudException, TransactionNotFoundException {
+    if (operation instanceof Scan) {
+      return new BatchResultImpl(scan(transactionId, (Scan) operation));
+    } else if (operation instanceof Insert) {
+      insert(transactionId, (Insert) operation);
+      return BatchResultImpl.INSERT_BATCH_RESULT;
+    } else if (operation instanceof Upsert) {
+      upsert(transactionId, (Upsert) operation);
+      return BatchResultImpl.UPSERT_BATCH_RESULT;
+    } else if (operation instanceof Update) {
+      update(transactionId, (Update) operation);
+      return BatchResultImpl.UPDATE_BATCH_RESULT;
+    } else if (operation instanceof Delete) {
+      delete(transactionId, (Delete) operation);
+      return BatchResultImpl.DELETE_BATCH_RESULT;
+    } else if (operation instanceof Put) {
+      put(transactionId, (Put) operation);
+      return BatchResultImpl.PUT_BATCH_RESULT;
+    } else {
+      throw new AssertionError("Unknown operation: " + operation);
     }
   }
 

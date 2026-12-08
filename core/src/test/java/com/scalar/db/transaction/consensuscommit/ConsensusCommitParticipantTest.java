@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
@@ -19,6 +20,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.scalar.db.api.ConditionBuilder;
+import com.scalar.db.api.CrudOperable;
 import com.scalar.db.api.Delete;
 import com.scalar.db.api.Get;
 import com.scalar.db.api.Insert;
@@ -31,6 +33,7 @@ import com.scalar.db.api.TwoPhaseCommitParticipant;
 import com.scalar.db.api.Update;
 import com.scalar.db.api.Upsert;
 import com.scalar.db.common.CoreError;
+import com.scalar.db.exception.storage.ExecutionException;
 import com.scalar.db.exception.transaction.CrudConflictException;
 import com.scalar.db.exception.transaction.CrudException;
 import com.scalar.db.exception.transaction.PreparationConflictException;
@@ -307,6 +310,116 @@ class ConsensusCommitParticipantTest {
 
     assertThatThrownBy(() -> participant.batch(ANY_TX_ID, Collections.singletonList(insert)))
         .isInstanceOf(IllegalStateException.class);
+  }
+
+  @Test
+  void batch_ConsecutiveGetsGiven_ShouldCallCrudHandlerBatchGetWithThem() throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+    Get get1 = prepareGet(1);
+    Get get2 = prepareGet(2);
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(ANY_NAMESPACE)
+            .table(ANY_TABLE)
+            .partitionKey(Key.ofInt("pk", 3))
+            .build();
+    Get get3 = prepareGet(4);
+    Result result1 = mock(Result.class);
+    Result result2 = mock(Result.class);
+    Result result3 = mock(Result.class);
+    when(crud.batchGet(eq(Arrays.asList(get1, get2)), any(TransactionContext.class)))
+        .thenReturn(Arrays.asList(Optional.of(result1), Optional.empty()));
+    when(crud.scan(eq(scan), any(TransactionContext.class)))
+        .thenReturn(Collections.singletonList(result2));
+    when(crud.batchGet(eq(Collections.singletonList(get3)), any(TransactionContext.class)))
+        .thenReturn(Collections.singletonList(Optional.of(result3)));
+
+    List<CrudOperable.BatchResult> results =
+        participant.batch(ANY_TX_ID, Arrays.asList(get1, get2, scan, get3));
+
+    verify(crud).batchGet(eq(Arrays.asList(get1, get2)), any(TransactionContext.class));
+    verify(crud).scan(eq(scan), any(TransactionContext.class));
+    verify(crud).batchGet(eq(Collections.singletonList(get3)), any(TransactionContext.class));
+    verify(crud, never()).get(any(Get.class), any(TransactionContext.class));
+    verify(operationChecker).check(eq(get1), any(TransactionContext.class));
+    verify(operationChecker).check(eq(get2), any(TransactionContext.class));
+    verify(operationChecker).check(eq(get3), any(TransactionContext.class));
+    assertThat(results).hasSize(4);
+    assertThat(results.get(0).getGetResult()).hasValue(result1);
+    assertThat(results.get(1).getGetResult()).isEmpty();
+    assertThat(results.get(2).getScanResult()).containsExactly(result2);
+    assertThat(results.get(3).getGetResult()).hasValue(result3);
+  }
+
+  @Test
+  void batch_OnlyGetsGiven_ShouldCallCrudHandlerBatchGetOnce() throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+    Get get1 = prepareGet(1);
+    Get get2 = prepareGet(2);
+    Get get3 = prepareGet(3);
+    when(crud.batchGet(eq(Arrays.asList(get1, get2, get3)), any(TransactionContext.class)))
+        .thenReturn(Arrays.asList(Optional.empty(), Optional.empty(), Optional.empty()));
+
+    List<CrudOperable.BatchResult> results =
+        participant.batch(ANY_TX_ID, Arrays.asList(get1, get2, get3));
+
+    verify(crud).batchGet(eq(Arrays.asList(get1, get2, get3)), any(TransactionContext.class));
+    assertThat(results).hasSize(3);
+  }
+
+  @Test
+  void batch_GetOfRunFailsCheck_ShouldThrowCrudExceptionWithoutExecutingAnyGetOfTheRun()
+      throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+    Get get1 = prepareGet(1);
+    Get get2 = prepareGet(2);
+    doThrow(new ExecutionException("invalid"))
+        .when(operationChecker)
+        .check(eq(get2), any(TransactionContext.class));
+
+    assertThatThrownBy(() -> participant.batch(ANY_TX_ID, Arrays.asList(get1, get2)))
+        .isInstanceOf(CrudException.class);
+    verify(crud, never()).batchGet(any(), any(TransactionContext.class));
+    verify(crud, never()).get(any(Get.class), any(TransactionContext.class));
+  }
+
+  @Test
+  void batch_BatchGetThrowsCrudConflictException_ShouldPropagateIt() throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+    Get get1 = prepareGet(1);
+    Get get2 = prepareGet(2);
+    CrudConflictException exception = new CrudConflictException("conflict", ANY_TX_ID);
+    when(crud.batchGet(eq(Arrays.asList(get1, get2)), any(TransactionContext.class)))
+        .thenThrow(exception);
+
+    assertThatThrownBy(() -> participant.batch(ANY_TX_ID, Arrays.asList(get1, get2)))
+        .isSameAs(exception);
+  }
+
+  @Test
+  void batch_GetsAfterPrepare_ShouldThrowIllegalStateException() throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+    prepare(ANY_TX_ID);
+
+    assertThatThrownBy(
+            () -> participant.batch(ANY_TX_ID, Arrays.asList(prepareGet(1), prepareGet(2))))
+        .isInstanceOf(IllegalStateException.class);
+    verify(crud, never()).batchGet(any(), any(TransactionContext.class));
+  }
+
+  @Test
+  void batch_GetsOnUnknownTransactionId_ShouldThrowTransactionNotFoundException() {
+    assertThatThrownBy(
+            () -> participant.batch("unknown-tx", Arrays.asList(prepareGet(1), prepareGet(2))))
+        .isInstanceOf(TransactionNotFoundException.class);
+  }
+
+  private static Get prepareGet(int pk) {
+    return Get.newBuilder()
+        .namespace(ANY_NAMESPACE)
+        .table(ANY_TABLE)
+        .partitionKey(Key.ofInt("pk", pk))
+        .build();
   }
 
   @Test
@@ -1098,17 +1211,56 @@ class ConsensusCommitParticipantTest {
   @Test
   void batch_WhenSecondOperationFails_ShouldMakeTransactionFail() throws Exception {
     participant.join(ANY_TX_ID, false, Collections.emptyMap());
+    Get get = anyGet();
     CrudException exception = new CrudException("error", ANY_TX_ID);
-    doReturn(Optional.empty()).when(crud).get(any(Get.class), any(TransactionContext.class));
+    doReturn(Collections.singletonList(Optional.empty()))
+        .when(crud)
+        .batchGet(eq(Collections.singletonList(get)), any(TransactionContext.class));
     doThrow(exception).when(crud).put(any(Put.class), any(TransactionContext.class));
 
-    assertThatThrownBy(() -> participant.batch(ANY_TX_ID, Arrays.asList(anyGet(), anyInsert())))
+    assertThatThrownBy(() -> participant.batch(ANY_TX_ID, Arrays.asList(get, anyInsert())))
         .isSameAs(exception);
 
-    verify(crud).get(any(Get.class), any(TransactionContext.class));
+    verify(crud).batchGet(eq(Collections.singletonList(get)), any(TransactionContext.class));
     assertThatThrownBy(() -> participant.get(ANY_TX_ID, anyGet()))
         .isInstanceOf(IllegalStateException.class)
         .hasCauseReference(exception);
+  }
+
+  @Test
+  void batch_WhenBatchGetFails_ShouldMakeTransactionFail() throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+    Get get1 = prepareGet(1);
+    Get get2 = prepareGet(2);
+    CrudException exception = new CrudException("error", ANY_TX_ID);
+    doThrow(exception)
+        .when(crud)
+        .batchGet(eq(Arrays.asList(get1, get2)), any(TransactionContext.class));
+
+    assertThatThrownBy(() -> participant.batch(ANY_TX_ID, Arrays.asList(get1, get2)))
+        .isSameAs(exception);
+
+    assertThatThrownBy(() -> participant.get(ANY_TX_ID, anyGet()))
+        .isInstanceOf(IllegalStateException.class)
+        .hasCauseReference(exception);
+  }
+
+  @Test
+  void batch_WhenGetOfRunFailsCheck_ShouldMakeTransactionFail() throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+    Get get1 = prepareGet(1);
+    Get get2 = prepareGet(2);
+    doThrow(new ExecutionException("invalid"))
+        .when(operationChecker)
+        .check(eq(get2), any(TransactionContext.class));
+
+    Throwable thrown =
+        catchThrowable(() -> participant.batch(ANY_TX_ID, Arrays.asList(get1, get2)));
+
+    assertThat(thrown).isInstanceOf(CrudException.class);
+    assertThatThrownBy(() -> participant.get(ANY_TX_ID, anyGet()))
+        .isInstanceOf(IllegalStateException.class)
+        .hasCauseReference(thrown);
   }
 
   @Test
@@ -1351,6 +1503,7 @@ class ConsensusCommitParticipantTest {
 
   private void stubCrudHandlerToThrow(CrudException exception) throws Exception {
     doThrow(exception).when(crud).get(any(Get.class), any(TransactionContext.class));
+    doThrow(exception).when(crud).batchGet(anyList(), any(TransactionContext.class));
     doThrow(exception).when(crud).scan(any(Scan.class), any(TransactionContext.class));
     doThrow(exception).when(crud).getScanner(any(Scan.class), any(TransactionContext.class));
     doThrow(exception).when(crud).put(any(Put.class), any(TransactionContext.class));
