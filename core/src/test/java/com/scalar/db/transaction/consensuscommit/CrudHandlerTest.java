@@ -12,7 +12,6 @@ import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
@@ -69,7 +68,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
@@ -823,7 +821,6 @@ public class CrudHandlerTest {
     snapshot = new Snapshot(ANY_ID_1, tableMetadataManager, parallelExecutor);
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
-    when(parallelExecutor.isParallelBatchGetEnabled()).thenReturn(true);
     List<ParallelExecutor.ParallelExecutorTask> parallelTasks = new ArrayList<>();
     doAnswer(
             invocation -> {
@@ -865,7 +862,6 @@ public class CrudHandlerTest {
     snapshot = new Snapshot(ANY_ID_1, tableMetadataManager, parallelExecutor);
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
-    when(parallelExecutor.isParallelBatchGetEnabled()).thenReturn(true);
     doAnswer(
             invocation -> {
               // Run the tasks in reverse order, so that get3 has finished, get2 fails, and get1 has
@@ -889,28 +885,23 @@ public class CrudHandlerTest {
   }
 
   @Test
-  public void batchGet_ParallelBatchGetDisabled_ShouldRunGetsOneByOneInOrder()
+  public void batchGet_SingleGetGiven_ShouldRunItWithoutParallelExecutor()
       throws ExecutionException, CrudException {
     // Arrange
-    Get get1 = prepareGetWithIndex();
-    Get get2 = prepareGet();
-    when(storage.get(toGetForStorageFrom(get2)))
+    Get get = prepareGet();
+    when(storage.get(toGetForStorageFrom(get)))
         .thenReturn(Optional.of(prepareResult(TransactionState.COMMITTED)));
     snapshot = new Snapshot(ANY_ID_1, tableMetadataManager, parallelExecutor);
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
-    when(parallelExecutor.isParallelBatchGetEnabled()).thenReturn(false);
 
     // Act
-    List<Optional<Result>> results = handler.batchGet(Arrays.asList(get1, get2), context);
+    List<Optional<Result>> results = handler.batchGet(Collections.singletonList(get), context);
 
     // Assert
-    assertThat(results.get(0)).isEmpty();
-    assertThat(results.get(1)).isPresent();
+    assertThat(results).hasSize(1);
+    assertThat(results.get(0)).isPresent();
     verify(parallelExecutor, never()).executeBatchGets(any(), any());
-    InOrder inOrder = inOrder(storage);
-    inOrder.verify(storage, times(2)).scan(any(Scan.class)); // The index and its before images
-    inOrder.verify(storage).get(toGetForStorageFrom(get2));
   }
 
   @Test
