@@ -36,6 +36,13 @@ import com.scalar.db.exception.transaction.CrudException;
  * performing it as part of a branch's cleanup can affect the outcome of the transaction as a whole.
  * A scanner left open is closed when the owning transaction is rolled back.
  *
+ * <p>When an operation of a branch throws an exception that leaves the transaction only able to be
+ * rolled back, as described in {@link TransactionCrudOperable}, the branch rejects any further CRUD
+ * with an {@link IllegalStateException}, and {@link GlobalTransaction#commit()} is rejected with it
+ * too. Whether the other branches of the global transaction still accept CRUD after that depends on
+ * the implementation. End the branch with {@link Status#FAILURE}, as the idioms below do, and roll
+ * back the global transaction.
+ *
  * <p>Ending a branch grants it no lifetime guarantee. Ending does not keep the transaction alive; a
  * branch that ends early while waiting for slower branches may still have its state reclaimed by
  * expiry before the owner commits. "Every branch has ended" is necessary for a safe commit, not

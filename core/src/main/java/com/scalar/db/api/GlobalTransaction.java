@@ -32,6 +32,10 @@ public interface GlobalTransaction {
    * <b>Nothing enforces this.</b> No check detects a commit that follows a branch ended with {@code
    * FAILURE}, and committing while a branch is still working may commit that branch's partial work.
    *
+   * <p>A commit is rejected with an {@link IllegalStateException} when an operation of one of the
+   * branches has thrown an exception that leaves the transaction only able to be rolled back, as
+   * described in {@link BranchTransaction}.
+   *
    * <p>A commit ends the global transaction whatever its outcome, including when it throws an
    * exception. You do not need to roll it back after a failed commit, and a {@link #rollback()} or
    * {@link #abort()} after a commit does nothing.

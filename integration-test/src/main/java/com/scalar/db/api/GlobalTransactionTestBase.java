@@ -1,11 +1,13 @@
 package com.scalar.db.api;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.scalar.db.exception.storage.ExecutionException;
 import com.scalar.db.exception.transaction.CommitConflictException;
 import com.scalar.db.exception.transaction.TransactionException;
+import com.scalar.db.exception.transaction.UnsatisfiedConditionException;
 import com.scalar.db.io.DataType;
 import com.scalar.db.io.Key;
 import com.scalar.db.service.TransactionFactory;
@@ -388,6 +390,87 @@ public abstract class GlobalTransactionTestBase {
     // staged write is gone and the rows are readable by an independent transaction.
     assertThat(get(1, 1).get().getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
     assertThat(get(0, 0).get().getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
+  }
+
+  @Test
+  public void commit_AfterScannerCloseFailedInBranch_ShouldThrowIllegalStateException()
+      throws TransactionException {
+    // Arrange
+    putThenCommit(1, 1, INITIAL_BALANCE);
+
+    // Act: branch1 scans a partition and inserts a record into the scanned range while the scanner
+    // is open, so closing the scanner fails. The failure is ignored, and the branches are ended
+    // successfully.
+    GlobalTransaction global = manager1.begin();
+    BranchTransaction branch1 = manager1.beginBranch(global.getId());
+    BranchTransaction branch2 = manager2.beginBranch(global.getId());
+    branch2.put(preparePut(1, 1, 999));
+    TransactionCrudOperable.Scanner scanner = branch1.getScanner(prepareScan(0));
+    scanner.all();
+    branch1.insert(prepareInsert(0, 0, 100));
+    assertThatThrownBy(scanner::close).isInstanceOf(IllegalArgumentException.class);
+    branch1.end(BranchTransaction.Status.SUCCESS);
+    branch2.end(BranchTransaction.Status.SUCCESS);
+
+    // Assert: the commit is rejected, and neither branch's write is persisted.
+    assertThatThrownBy(global::commit).isInstanceOf(IllegalStateException.class);
+    assertThatCode(global::rollback).doesNotThrowAnyException();
+    assertThat(get(0, 0)).isNotPresent();
+    assertThat(get(1, 1).get().getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
+  }
+
+  @Test
+  public void get_AfterScannerCloseFailedInBranch_ShouldThrowIllegalStateException()
+      throws TransactionException {
+    // Act: the branch scans a partition and inserts a record into the scanned range while the
+    // scanner is open, so closing the scanner fails.
+    GlobalTransaction global = manager1.begin();
+    BranchTransaction branch = manager1.beginBranch(global.getId());
+    TransactionCrudOperable.Scanner scanner = branch.getScanner(prepareScan(0));
+    scanner.all();
+    branch.insert(prepareInsert(0, 0, 100));
+    assertThatThrownBy(scanner::close).isInstanceOf(IllegalArgumentException.class);
+
+    // Assert: the branch takes no further CRUD after the failure.
+    assertThatThrownBy(() -> branch.get(prepareGet(0, 0)))
+        .isInstanceOf(IllegalStateException.class);
+    branch.end(BranchTransaction.Status.FAILURE);
+    global.rollback();
+  }
+
+  @Test
+  public void commit_AfterUnsatisfiedConditionExceptionInBranch_ShouldPersistFollowingWrites()
+      throws TransactionException {
+    // Arrange
+    putThenCommit(0, 0, INITIAL_BALANCE);
+
+    // Act: the condition of the update is not satisfied. The branch goes on to write after that.
+    GlobalTransaction global = manager1.begin();
+    BranchTransaction branch1 = manager1.beginBranch(global.getId());
+    BranchTransaction branch2 = manager2.beginBranch(global.getId());
+    assertThatThrownBy(
+            () ->
+                branch1.update(
+                    Update.newBuilder()
+                        .namespace(namespace)
+                        .table(TABLE)
+                        .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+                        .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 0))
+                        .intValue(BALANCE, 1)
+                        .condition(
+                            ConditionBuilder.updateIf(ConditionBuilder.column(BALANCE).isNullInt())
+                                .build())
+                        .build()))
+        .isInstanceOf(UnsatisfiedConditionException.class);
+    branch1.put(preparePut(0, 0, 100));
+    branch2.put(preparePut(1, 1, 200));
+    branch1.end(BranchTransaction.Status.SUCCESS);
+    branch2.end(BranchTransaction.Status.SUCCESS);
+    global.commit();
+
+    // Assert: an unsatisfied condition leaves the transaction usable, so the writes are committed.
+    assertThat(get(0, 0).get().getInt(BALANCE)).isEqualTo(100);
+    assertThat(get(1, 1).get().getInt(BALANCE)).isEqualTo(200);
   }
 
   @Test
