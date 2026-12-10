@@ -3,6 +3,7 @@ package com.scalar.db.dataloader.core.dataimport.task;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.scalar.db.api.Result;
 import com.scalar.db.api.TableMetadata;
+import com.scalar.db.dataloader.core.Constants;
 import com.scalar.db.dataloader.core.DataLoaderError;
 import com.scalar.db.dataloader.core.dataimport.ImportMode;
 import com.scalar.db.dataloader.core.dataimport.ImportOptions;
@@ -64,13 +65,16 @@ public abstract class ImportTask {
           TableMetadataUtil.getTableLookupKey(
               importOptions.getNamespace(), importOptions.getTableName());
       ImportTargetResult singleTargetResult =
-          importIntoSingleTable(
-              importOptions.getNamespace(),
-              importOptions.getTableName(),
-              params.getTableMetadataByTableName().get(tableLookupKey),
-              params.getTableColumnDataTypes().getColumnDataTypes(tableLookupKey),
-              null,
-              mutableSourceRecord);
+          isAborted()
+              ? createAbortedTargetResult(
+                  importOptions.getNamespace(), importOptions.getTableName(), mutableSourceRecord)
+              : importIntoSingleTable(
+                  importOptions.getNamespace(),
+                  importOptions.getTableName(),
+                  params.getTableMetadataByTableName().get(tableLookupKey),
+                  params.getTableColumnDataTypes().getColumnDataTypes(tableLookupKey),
+                  null,
+                  mutableSourceRecord);
       // Add the single target result to the list of targets and return the result
       return ImportTaskResult.builder()
           .rawRecord(params.getSourceRecord())
@@ -114,6 +118,13 @@ public abstract class ImportTask {
 
     // Import for every table mapping specified in the control file
     for (ControlFileTable controlFileTable : controlFile.getTables()) {
+      if (isAborted()) {
+        targetResults.add(
+            createAbortedTargetResult(
+                controlFileTable.getNamespace(), controlFileTable.getTable(), mutableSourceRecord));
+        continue;
+      }
+
       for (ControlFileTableFieldMapping mapping : controlFileTable.getMappings()) {
         if (!mutableSourceRecord.has(mapping.getSourceField())
             && !mutableSourceRecord.has(mapping.getTargetColumn())) {
@@ -357,6 +368,25 @@ public abstract class ImportTask {
   }
 
   /**
+   * Creates the result for an import target that is not processed because the import is aborted.
+   *
+   * @param namespace database namespace name
+   * @param table target table name
+   * @param sourceRecord source record of the import target
+   * @return ImportTargetResult with a status of ABORTED
+   */
+  private ImportTargetResult createAbortedTargetResult(
+      String namespace, String table, ObjectNode sourceRecord) {
+    return ImportTargetResult.builder()
+        .namespace(namespace)
+        .tableName(table)
+        .status(ImportTargetResultStatus.ABORTED)
+        .errors(Collections.singletonList(Constants.ABORT_TRANSACTION_STATUS))
+        .importedRecord(getRecordForLogging(sourceRecord))
+        .build();
+  }
+
+  /**
    * Applies data mapping to the given source record based on the specified control file table.
    *
    * @param controlFileTable the control file table containing column mappings
@@ -457,6 +487,16 @@ public abstract class ImportTask {
       ImportTaskAction importAction, ImportOptions importOptions) {
     return importAction == ImportTaskAction.INSERT
         && importOptions.getImportMode() == ImportMode.UPDATE;
+  }
+
+  /**
+   * Returns whether the import is aborted. Import targets are not processed after the import is
+   * aborted, and their results have a status of ABORTED.
+   *
+   * @return {@code true} if the import is aborted, otherwise {@code false}
+   */
+  protected boolean isAborted() {
+    return false;
   }
 
   /**
