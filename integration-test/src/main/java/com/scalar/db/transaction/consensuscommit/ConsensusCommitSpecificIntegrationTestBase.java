@@ -7925,6 +7925,267 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
     assertThatCode(transaction::commit).doesNotThrowAnyException();
   }
 
+  @ParameterizedTest
+  @MethodSource("isolationAndReadOnlyModeAndOrder")
+  void scan_ScanWithLimitGivenForPartitionStartingWithPreparedInsertion_ShouldReturnRecordsAfterIt(
+      Isolation isolation, boolean readOnly, Scan.Ordering.Order order)
+      throws TransactionException, ExecutionException {
+    scanWithLimit_PartitionStartingWithPreparedInsertion_ShouldReturnRecordsAfterIt(
+        false, isolation, readOnly, order);
+  }
+
+  @ParameterizedTest
+  @MethodSource("isolationAndReadOnlyModeAndOrder")
+  void
+      getScanner_ScanWithLimitGivenForPartitionStartingWithPreparedInsertion_ShouldReturnRecordsAfterIt(
+          Isolation isolation, boolean readOnly, Scan.Ordering.Order order)
+          throws TransactionException, ExecutionException {
+    scanWithLimit_PartitionStartingWithPreparedInsertion_ShouldReturnRecordsAfterIt(
+        true, isolation, readOnly, order);
+  }
+
+  private void scanWithLimit_PartitionStartingWithPreparedInsertion_ShouldReturnRecordsAfterIt(
+      boolean useScanner, Isolation isolation, boolean readOnly, Scan.Ordering.Order order)
+      throws TransactionException, ExecutionException {
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(isolation);
+    boolean ascending = order == Scan.Ordering.Order.ASC;
+
+    // In the order of the scan, the partition starts with an expired PREPARED insertion, which the
+    // recovery rolls back, followed by three committed records. If the scan used the two records
+    // that the probe reads, it would return only one record
+    int preparedType = ascending ? 0 : NUM_TYPES - 1;
+    List<Insert> inserts = new ArrayList<>();
+    for (int type = 0; type < NUM_TYPES; type++) {
+      if (type != preparedType) {
+        inserts.add(prepareInsert(0, type, namespace1, TABLE_1, INITIAL_BALANCE));
+      }
+    }
+    manager.mutate(inserts);
+    long preparedAt = System.currentTimeMillis() - RecoveryHandler.TRANSACTION_LIFETIME_MILLIS - 1;
+    populatePreparedRecord(namespace1, TABLE_1, 0, preparedType, NEW_BALANCE, null, preparedAt);
+
+    Scan scan =
+        Scan.newBuilder(prepareScan(0, namespace1, TABLE_1))
+            .ordering(
+                ascending ? Scan.Ordering.asc(ACCOUNT_TYPE) : Scan.Ordering.desc(ACCOUNT_TYPE))
+            .limit(2)
+            .build();
+    DistributedTransaction transaction = begin(manager, readOnly);
+
+    // Act
+    List<Result> results = scanOrGetScanner(transaction, scan, useScanner);
+
+    // The scan is read with the limit first, and then without it
+    verify(storage).scan(argThat(s -> s.getLimit() == 2));
+    verify(storage).scan(argThat(s -> s.getLimit() == 0));
+
+    transaction.commit();
+    waitForRecoveryCompletion(transaction);
+
+    // Assert
+    assertThat(results).hasSize(2);
+    assertThat(results.get(0).getInt(ACCOUNT_TYPE)).isEqualTo(ascending ? 1 : 2);
+    assertThat(results.get(1).getInt(ACCOUNT_TYPE)).isEqualTo(ascending ? 2 : 1);
+    for (Result result : results) {
+      assertThat(result.getInt(ACCOUNT_ID)).isEqualTo(0);
+      assertThat(result.getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
+    }
+  }
+
+  // In READ_COMMITTED, the PREPARED record is read as its before image, which matches the
+  // conjunction, so the record is not excluded
+  @ParameterizedTest
+  @EnumSource(
+      value = Isolation.class,
+      names = {"SNAPSHOT", "SERIALIZABLE"})
+  void
+      scan_ScanWithLimitAndConjunctionGivenForPartitionStartingWithRecordNoLongerMatching_ShouldReturnMatchingRecordsAfterIt(
+          Isolation isolation)
+          throws TransactionException, ExecutionException, CoordinatorException {
+    scanWithLimitAndConjunction_PartitionStartingWithRecordNoLongerMatching_ShouldReturnMatchingRecordsAfterIt(
+        false, isolation);
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = Isolation.class,
+      names = {"SNAPSHOT", "SERIALIZABLE"})
+  void
+      getScanner_ScanWithLimitAndConjunctionGivenForPartitionStartingWithRecordNoLongerMatching_ShouldReturnMatchingRecordsAfterIt(
+          Isolation isolation)
+          throws TransactionException, ExecutionException, CoordinatorException {
+    scanWithLimitAndConjunction_PartitionStartingWithRecordNoLongerMatching_ShouldReturnMatchingRecordsAfterIt(
+        true, isolation);
+  }
+
+  private void
+      scanWithLimitAndConjunction_PartitionStartingWithRecordNoLongerMatching_ShouldReturnMatchingRecordsAfterIt(
+          boolean useScanner, Isolation isolation)
+          throws TransactionException, ExecutionException, CoordinatorException {
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(isolation);
+
+    // The partition starts with a PREPARED record whose transaction has committed, followed by
+    // three committed records. The PREPARED record matches the conjunction with its before image
+    // but not with its after image, so rolling it forward excludes it. If the scan used the two
+    // records that the probe reads, it would return only one record
+    manager.mutate(
+        Arrays.asList(
+            prepareInsert(0, 1, namespace1, TABLE_1, INITIAL_BALANCE),
+            prepareInsert(0, 2, namespace1, TABLE_1, INITIAL_BALANCE),
+            prepareInsert(0, 3, namespace1, TABLE_1, INITIAL_BALANCE)));
+    populatePreparedRecordAndCoordinatorStateRecord(
+        storage,
+        namespace1,
+        TABLE_1,
+        TransactionState.PREPARED,
+        System.currentTimeMillis(),
+        TransactionState.COMMITTED,
+        CommitType.NORMAL_COMMIT);
+
+    Scan scan =
+        Scan.newBuilder(prepareScan(0, namespace1, TABLE_1))
+            .limit(2)
+            .where(column(BALANCE).isEqualToInt(INITIAL_BALANCE))
+            .build();
+    DistributedTransaction transaction = manager.begin();
+
+    // Act
+    List<Result> results = scanOrGetScanner(transaction, scan, useScanner);
+
+    // The scan is read with the limit first, and then without it
+    verify(storage).scan(argThat(s -> s.getLimit() == 2));
+    verify(storage).scan(argThat(s -> s.getLimit() == 0));
+
+    transaction.commit();
+    waitForRecoveryCompletion(transaction);
+
+    // Assert
+    assertThat(results).hasSize(2);
+    assertThat(results.get(0).getInt(ACCOUNT_TYPE)).isEqualTo(1);
+    assertThat(results.get(1).getInt(ACCOUNT_TYPE)).isEqualTo(2);
+    for (Result result : results) {
+      assertThat(result.getInt(ACCOUNT_ID)).isEqualTo(0);
+      assertThat(result.getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
+    }
+  }
+
+  // In SERIALIZABLE, a scan with index is not read with its limit first
+  @ParameterizedTest
+  @EnumSource(
+      value = Isolation.class,
+      names = {"READ_COMMITTED", "SNAPSHOT"})
+  public void
+      scan_ScanWithIndexAndLimitGivenForPreparedRecordsRolledBackToAnotherIndexValue_ShouldReturnCommittedRecord(
+          Isolation isolation) throws TransactionException, ExecutionException {
+    scanWithIndexAndLimit_PreparedRecordsRolledBackToAnotherIndexValue_ShouldReturnCommittedRecord(
+        false, isolation);
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = Isolation.class,
+      names = {"READ_COMMITTED", "SNAPSHOT"})
+  public void
+      getScanner_ScanWithIndexAndLimitGivenForPreparedRecordsRolledBackToAnotherIndexValue_ShouldReturnCommittedRecord(
+          Isolation isolation) throws TransactionException, ExecutionException {
+    scanWithIndexAndLimit_PreparedRecordsRolledBackToAnotherIndexValue_ShouldReturnCommittedRecord(
+        true, isolation);
+  }
+
+  private void
+      scanWithIndexAndLimit_PreparedRecordsRolledBackToAnotherIndexValue_ShouldReturnCommittedRecord(
+          boolean useScanner, Isolation isolation) throws TransactionException, ExecutionException {
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(isolation);
+
+    // Of the four records with the index value, three are expired PREPARED records whose before
+    // images have another value, so the recovery rolls them back and excludes them. The storage
+    // returns the records of a scan with index in no particular order, so the probe reads a
+    // PREPARED record unless it reads the committed one first. The scan returns the committed
+    // record either way, while using the record that the probe reads would return none
+    long preparedAt = System.currentTimeMillis() - RecoveryHandler.TRANSACTION_LIFETIME_MILLIS - 1;
+    for (int type = 0; type < 3; type++) {
+      populatePreparedRecord(
+          namespace1, TABLE_1, 0, type, NEW_BALANCE, INITIAL_BALANCE, preparedAt);
+    }
+    manager.mutate(
+        Collections.singletonList(prepareInsert(1, 0, namespace1, TABLE_1, NEW_BALANCE)));
+
+    Scan scan =
+        Scan.newBuilder(prepareScanWithIndex(namespace1, TABLE_1, NEW_BALANCE)).limit(1).build();
+    DistributedTransaction transaction = manager.begin();
+
+    // Act
+    List<Result> results = scanOrGetScanner(transaction, scan, useScanner);
+    transaction.commit();
+    waitForRecoveryCompletion(transaction);
+
+    // Assert
+    assertThat(results).hasSize(1);
+    assertThat(results.get(0).getInt(ACCOUNT_ID)).isEqualTo(1);
+    assertThat(results.get(0).getInt(ACCOUNT_TYPE)).isEqualTo(0);
+    assertThat(results.get(0).getInt(BALANCE)).isEqualTo(NEW_BALANCE);
+  }
+
+  // In SERIALIZABLE, a cross-partition scan is not read with its limit first
+  @ParameterizedTest
+  @EnumSource(
+      value = Isolation.class,
+      names = {"READ_COMMITTED", "SNAPSHOT"})
+  void scan_ScanAllWithLimitGivenForTableWithPreparedInsertions_ShouldReturnCommittedRecords(
+      Isolation isolation) throws TransactionException, ExecutionException {
+    scanAllWithLimit_TableWithPreparedInsertions_ShouldReturnCommittedRecords(false, isolation);
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = Isolation.class,
+      names = {"READ_COMMITTED", "SNAPSHOT"})
+  void getScanner_ScanAllWithLimitGivenForTableWithPreparedInsertions_ShouldReturnCommittedRecords(
+      Isolation isolation) throws TransactionException, ExecutionException {
+    scanAllWithLimit_TableWithPreparedInsertions_ShouldReturnCommittedRecords(true, isolation);
+  }
+
+  private void scanAllWithLimit_TableWithPreparedInsertions_ShouldReturnCommittedRecords(
+      boolean useScanner, Isolation isolation) throws TransactionException, ExecutionException {
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(isolation);
+
+    // Of the five records, three are expired PREPARED insertions, which the recovery rolls back.
+    // The storage returns the records of a cross-partition scan in no particular order, so the
+    // probe reads a PREPARED insertion unless it reads both committed records first. The scan
+    // returns the committed records either way, while using the records that the probe reads
+    // would return fewer
+    long preparedAt = System.currentTimeMillis() - RecoveryHandler.TRANSACTION_LIFETIME_MILLIS - 1;
+    for (int id = 0; id < 3; id++) {
+      populatePreparedRecord(namespace1, TABLE_1, id, 0, NEW_BALANCE, null, preparedAt);
+    }
+    manager.mutate(
+        Arrays.asList(
+            prepareInsert(3, 0, namespace1, TABLE_1, INITIAL_BALANCE),
+            prepareInsert(4, 0, namespace1, TABLE_1, INITIAL_BALANCE)));
+
+    Scan scan = Scan.newBuilder(prepareScanAll(namespace1, TABLE_1)).limit(2).build();
+    DistributedTransaction transaction = manager.begin();
+
+    // Act
+    List<Result> results = scanOrGetScanner(transaction, scan, useScanner);
+    transaction.commit();
+    waitForRecoveryCompletion(transaction);
+
+    // Assert
+    assertThat(results).hasSize(2);
+    Set<Integer> accountIds = new HashSet<>();
+    for (Result result : results) {
+      assertThat(result.getInt(ACCOUNT_TYPE)).isEqualTo(0);
+      assertThat(result.getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
+      accountIds.add(result.getInt(ACCOUNT_ID));
+    }
+    assertThat(accountIds).containsExactlyInAnyOrder(3, 4);
+  }
+
   @Test
   public void scan_ScanWithIndexGiven_WithSerializable_ShouldScan() throws TransactionException {
     // Arrange
@@ -11908,6 +12169,57 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
     return ongoingTxId;
   }
 
+  /**
+   * Populates a PREPARED record with the given key and balance, which is what a transaction that
+   * prepared a write but never finished leaves behind. The record has a before image with the given
+   * balance, as an update leaves, or none if the given balance is null, as an insertion leaves. No
+   * coordinator state record is created for it.
+   */
+  private void populatePreparedRecord(
+      String namespace,
+      String table,
+      int accountId,
+      int accountType,
+      int balance,
+      @Nullable Integer beforeBalance,
+      long preparedAt)
+      throws ExecutionException {
+    Put put =
+        Put.newBuilder()
+            .namespace(namespace)
+            .table(table)
+            .partitionKey(Key.ofInt(ACCOUNT_ID, accountId))
+            .clusteringKey(Key.ofInt(ACCOUNT_TYPE, accountType))
+            .intValue(BALANCE, balance)
+            .textValue(Attribute.ID, ANY_ID_2)
+            .intValue(Attribute.STATE, TransactionState.PREPARED.get())
+            .intValue(Attribute.VERSION, beforeBalance == null ? 1 : 2)
+            .bigIntValue(Attribute.PREPARED_AT, preparedAt)
+            .build();
+    if (beforeBalance != null) {
+      put =
+          Put.newBuilder(put)
+              .intValue(Attribute.BEFORE_PREFIX + BALANCE, beforeBalance)
+              .textValue(Attribute.BEFORE_ID, ANY_ID_1)
+              .intValue(Attribute.BEFORE_STATE, TransactionState.COMMITTED.get())
+              .intValue(Attribute.BEFORE_VERSION, 1)
+              .bigIntValue(Attribute.BEFORE_PREPARED_AT, 1)
+              .bigIntValue(Attribute.BEFORE_COMMITTED_AT, 1)
+              .build();
+    }
+
+    // When using Oracle, a RetriableExecutionException may occur even without any conflicts. So, we
+    // retry the put operation in such a case.
+    while (true) {
+      try {
+        storage.put(put);
+        break;
+      } catch (RetriableExecutionException e) {
+        // retry
+      }
+    }
+  }
+
   private String populatePreparedRecordAndCoordinatorStateRecord(
       DistributedStorage storage,
       String namespace,
@@ -12213,6 +12525,16 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
     }
   }
 
+  private List<Result> scanOrGetScanner(
+      DistributedTransaction transaction, Scan scan, boolean useScanner) throws CrudException {
+    if (!useScanner) {
+      return transaction.scan(scan);
+    }
+    try (TransactionCrudOperable.Scanner scanner = transaction.getScanner(scan)) {
+      return scanner.all();
+    }
+  }
+
   private void waitForRecoveryCompletion(DistributedTransaction transaction) throws CrudException {
     if (transaction instanceof DecoratedDistributedTransaction) {
       transaction = ((DecoratedDistributedTransaction) transaction).getOriginalTransaction();
@@ -12230,6 +12552,17 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
     return Arrays.stream(Isolation.values())
         .flatMap(
             isolation -> Stream.of(false, true).map(readOnly -> Arguments.of(isolation, readOnly)));
+  }
+
+  static Stream<Arguments> isolationAndReadOnlyModeAndOrder() {
+    return Arrays.stream(Isolation.values())
+        .flatMap(
+            isolation ->
+                Stream.of(false, true)
+                    .flatMap(
+                        readOnly ->
+                            Arrays.stream(Scan.Ordering.Order.values())
+                                .map(order -> Arguments.of(isolation, readOnly, order))));
   }
 
   static Stream<Arguments> isolationAndCommitType() {
