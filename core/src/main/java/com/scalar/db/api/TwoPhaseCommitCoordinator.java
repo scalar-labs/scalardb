@@ -158,9 +158,8 @@ public interface TwoPhaseCommitCoordinator extends AutoCloseable {
    * transaction while preparing or validating (its local context is gone, e.g. it expired), the
    * Coordinator performs the same internal rollback and then propagates that {@link
    * TransactionNotFoundException} as-is. Likewise, if a participant rejects the preparation with an
-   * unchecked exception (e.g., an {@link IllegalStateException} because the transaction can only be
-   * rolled back), the Coordinator performs the same internal rollback and then propagates that
-   * exception as-is.
+   * {@link IllegalStateException} (e.g., because the transaction can only be rolled back), the
+   * Coordinator performs the same internal rollback and then propagates that exception as-is.
    *
    * <p>The Coordinator generates the prepared and committed timestamps internally.
    *

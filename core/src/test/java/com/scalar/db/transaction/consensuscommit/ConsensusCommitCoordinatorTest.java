@@ -746,7 +746,7 @@ class ConsensusCommitCoordinatorTest {
 
   @Test
   void
-      commit_WhenPrepareThrowsUncheckedExceptionOnSecondParticipant_ShouldAbortRollBackAndRethrowIt()
+      commit_WhenPrepareThrowsIllegalStateExceptionOnSecondParticipant_ShouldAbortRollBackAndRethrowIt()
           throws Exception {
     // Arrange — the second participant rejects the preparation, e.g. because an earlier operation
     // of the transaction failed on it, after the first one has prepared its records.
@@ -1400,7 +1400,7 @@ class ConsensusCommitCoordinatorTest {
 
   @Test
   void
-      commit_ParallelEnabled_WhenPrepareThrowsUncheckedException_ShouldAbortOnlyAfterAllPreparesFinishAndRethrowIt()
+      commit_ParallelEnabled_WhenPrepareThrowsIllegalStateException_ShouldAbortOnlyAfterAllPreparesFinishAndRethrowIt()
           throws Exception {
     // Arrange — participant-2 rejects the preparation right away, while the others take a while to
     // prepare.

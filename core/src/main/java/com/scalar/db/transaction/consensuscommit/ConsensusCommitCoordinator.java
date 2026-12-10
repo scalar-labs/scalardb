@@ -226,13 +226,15 @@ public class ConsensusCommitCoordinator implements TwoPhaseCommitCoordinator {
           // above, hasWrites is not computed yet, so only readOnly counts.
           abortAndRollbackRecords(transactionId, context.readOnly, participants);
           throw e;
-        } catch (RuntimeException e) {
-          // A participant rejected the preparation with an unchecked exception, e.g. an
-          // IllegalStateException because an earlier operation of the transaction failed on it, so
-          // the transaction can only be rolled back. The other participants may already hold
-          // PREPARED records, and commit() ends the transaction whatever its outcome, so nothing
-          // else would roll them back: abort the transaction and roll back every participant as
-          // above, then surface the exception as-is. As above, only readOnly counts.
+        } catch (IllegalStateException e) {
+          // A participant rejected the preparation, e.g. because an earlier operation of the
+          // transaction failed on it, so the transaction can only be rolled back. The other
+          // participants may already hold PREPARED records, and commit() ends the transaction
+          // whatever its outcome, so nothing else would roll them back: abort the transaction and
+          // roll back every participant as above, then surface the exception as-is. As above, only
+          // readOnly counts. A participant reports a failure of its storage or communication as a
+          // PreparationException, so any other unchecked exception is unexpected: it propagates
+          // without the rollback, and the records are left to lazy recovery, as in CommitHandler.
           abortAndRollbackRecords(transactionId, context.readOnly, participants);
           throw e;
         }
