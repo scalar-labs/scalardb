@@ -29,6 +29,7 @@ import com.scalar.db.api.Delete;
 import com.scalar.db.api.DistributedStorage;
 import com.scalar.db.api.DistributedStorageAdmin;
 import com.scalar.db.api.DistributedTransaction;
+import com.scalar.db.api.DistributedTransactionManager;
 import com.scalar.db.api.Get;
 import com.scalar.db.api.Insert;
 import com.scalar.db.api.Put;
@@ -42,7 +43,9 @@ import com.scalar.db.api.TransactionManagerCrudOperable;
 import com.scalar.db.api.TransactionState;
 import com.scalar.db.api.Update;
 import com.scalar.db.api.Upsert;
+import com.scalar.db.common.CoreError;
 import com.scalar.db.common.DecoratedDistributedTransaction;
+import com.scalar.db.common.StateManagedDistributedTransactionManager;
 import com.scalar.db.common.StorageInfoProvider;
 import com.scalar.db.common.VirtualTableInfoManager;
 import com.scalar.db.config.DatabaseConfig;
@@ -12008,6 +12011,87 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
     Optional<Result> actual = manager.get(prepareGet(0, 0, namespace1, TABLE_1));
     assertThat(actual).isPresent();
     assertThat(actual.get().getInt(BALANCE)).isEqualTo(expectedBalance);
+  }
+
+  @ParameterizedTest
+  @EnumSource(Isolation.class)
+  public void
+      commit_AfterScannerCloseFailedDueToBeforeIndexRecovery_ShouldThrowIllegalStateException(
+          Isolation isolation)
+          throws ExecutionException, CoordinatorException, TransactionException {
+    // Arrange
+    DistributedTransactionManager manager =
+        new StateManagedDistributedTransactionManager(createConsensusCommitManager(isolation));
+    populateRecordsForBeforeIndexTest(
+        storage,
+        namespace1,
+        TABLE_1,
+        TransactionState.PREPARED,
+        System.currentTimeMillis(),
+        TransactionState.ABORTED);
+    Scan scan = prepareScanWithIndex(namespace1, TABLE_1, INITIAL_BALANCE);
+    DistributedTransaction transaction = manager.begin();
+    try {
+      TransactionCrudOperable.Scanner scanner = transaction.getScanner(scan);
+      scanner.all();
+      // Closing the scanner rolls back the PREPARED record whose before image matches the scan, so
+      // it fails
+      Throwable closeFailure = catchThrowable(scanner::close);
+      assertThat(closeFailure)
+          .isInstanceOf(CrudConflictException.class)
+          .hasMessageContaining(
+              CoreError.CONSENSUS_COMMIT_BEFORE_INDEX_RECOVERY_NEEDED_IN_SCANNER.buildCode());
+
+      // Act Assert
+      assertThatThrownBy(transaction::commit)
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining(CoreError.TRANSACTION_ALREADY_FAILED.buildCode())
+          .hasCauseReference(closeFailure);
+    } finally {
+      // An open scanner can block the following tests, so release it even if an assertion fails
+      transaction.rollback();
+    }
+
+    waitForRecoveryCompletion(transaction);
+    verify(commit, never()).commit(any());
+  }
+
+  @ParameterizedTest
+  @MethodSource("snapshotOrSerializableIsolationAndCommitType")
+  public void commit_AfterScannerReadFailedDueToUncommittedRecord_ShouldThrowIllegalStateException(
+      Isolation isolation, CommitType commitType)
+      throws ExecutionException, CoordinatorException, TransactionException {
+    // Arrange
+    DistributedTransactionManager manager =
+        new StateManagedDistributedTransactionManager(createConsensusCommitManager(isolation));
+    populatePreparedRecordAndCoordinatorStateRecord(
+        storage,
+        namespace1,
+        TABLE_1,
+        TransactionState.PREPARED,
+        System.currentTimeMillis(),
+        null,
+        commitType);
+    Scan scan = prepareScan(0, 0, 0, namespace1, TABLE_1);
+    DistributedTransaction transaction = manager.begin();
+    try {
+      TransactionCrudOperable.Scanner scanner = transaction.getScanner(scan);
+      // The PREPARED record isn't expired, so reading it fails
+      Throwable readFailure = catchThrowable(scanner::one);
+      assertThat(readFailure).isInstanceOf(UncommittedRecordException.class);
+
+      // Act Assert
+      assertThatCode(scanner::close).doesNotThrowAnyException();
+      assertThatThrownBy(transaction::commit)
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining(CoreError.TRANSACTION_ALREADY_FAILED.buildCode())
+          .hasCauseReference(readFailure);
+    } finally {
+      // An open scanner can block the following tests, so release it even if an assertion fails
+      transaction.rollback();
+    }
+
+    verify(commit, never()).commit(any());
   }
 
   private void populateRecords(ConsensusCommitManager manager, String namespace, String table)
