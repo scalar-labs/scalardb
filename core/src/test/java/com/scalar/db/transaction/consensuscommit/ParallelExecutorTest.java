@@ -18,8 +18,13 @@ import static org.mockito.Mockito.when;
 import com.google.common.util.concurrent.Uninterruptibles;
 import com.scalar.db.exception.storage.ExecutionException;
 import com.scalar.db.exception.transaction.CrudException;
+import com.scalar.db.exception.transaction.PreparationConflictException;
+import com.scalar.db.exception.transaction.PreparationException;
+import com.scalar.db.exception.transaction.TransactionException;
+import com.scalar.db.exception.transaction.TransactionNotFoundException;
 import com.scalar.db.exception.transaction.ValidationConflictException;
 import com.scalar.db.transaction.consensuscommit.ParallelExecutor.ParallelExecutorTask;
+import com.scalar.db.util.ThrowableSupplier;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -31,6 +36,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -865,5 +871,325 @@ public class ParallelExecutorTest {
     verify(failingTask2, only()).run();
     verify(task, only()).run();
     verify(parallelExecutorService, never()).execute(any());
+  }
+
+  @Test
+  public void
+      executeTasks_ParallelFalseAndStopOnErrorFalse_UncheckedExceptionThrown_ShouldThrowItWithoutRunningOtherTasks()
+          throws ExecutionException, ValidationConflictException, CrudException {
+    // Arrange
+    boolean parallel = false;
+    boolean stopOnError = false;
+
+    IllegalStateException uncheckedException = new IllegalStateException("Test exception");
+    ParallelExecutorTask failingTask = mock(ParallelExecutorTask.class);
+    doThrow(uncheckedException).when(failingTask).run();
+
+    List<ParallelExecutorTask> mixedTasks = Arrays.asList(failingTask, task);
+
+    // Act Assert
+    assertThatThrownBy(
+            () -> parallelExecutor.executeTasks(mixedTasks, parallel, stopOnError, "test", TX_ID))
+        .isSameAs(uncheckedException);
+
+    verify(failingTask, only()).run();
+    verify(task, never()).run();
+  }
+
+  @Test
+  public void
+      prepareParticipants_ParallelPreparationEnabled_ShouldRunTasksInParallelAndReturnResultsInTaskOrder()
+          throws Exception {
+    // Arrange
+    when(config.isParallelPreparationEnabled()).thenReturn(true);
+    CountDownLatch allStarted = new CountDownLatch(3);
+    List<ThrowableSupplier<String, TransactionException>> participantTasks = new ArrayList<>();
+    for (int i = 0; i < 3; i++) {
+      String result = "result-" + i;
+      // A later task finishes earlier, so the completion order is the reverse of the task order
+      long delayMillis = (2 - i) * 100L;
+      participantTasks.add(
+          () -> {
+            allStarted.countDown();
+            // Every task waits until all of them have started, which happens only if they run in
+            // parallel
+            if (!Uninterruptibles.awaitUninterruptibly(allStarted, 10, TimeUnit.SECONDS)) {
+              throw new AssertionError("The tasks did not run in parallel");
+            }
+            Uninterruptibles.sleepUninterruptibly(delayMillis, TimeUnit.MILLISECONDS);
+            return result;
+          });
+    }
+
+    // Act
+    List<String> results = parallelExecutor.prepareParticipants(participantTasks, TX_ID);
+
+    // Assert
+    assertThat(results).containsExactly("result-0", "result-1", "result-2");
+    verify(parallelExecutorService, times(3)).execute(any());
+  }
+
+  @Test
+  public void prepareParticipants_SingleTaskGiven_ShouldRunItDirectlyAndReturnItsResult()
+      throws Exception {
+    // Arrange
+    when(config.isParallelPreparationEnabled()).thenReturn(true);
+    Thread caller = Thread.currentThread();
+    AtomicBoolean onCaller = new AtomicBoolean();
+    ThrowableSupplier<String, TransactionException> participantTask =
+        () -> {
+          onCaller.set(Thread.currentThread() == caller);
+          return "result";
+        };
+
+    // Act
+    List<String> results =
+        parallelExecutor.prepareParticipants(Collections.singletonList(participantTask), TX_ID);
+
+    // Assert
+    assertThat(results).containsExactly("result");
+    assertThat(onCaller).isTrue();
+    verify(parallelExecutorService, never()).execute(any());
+  }
+
+  @Test
+  public void prepareParticipants_ParallelPreparationNotEnabled_ShouldRunTasksSeriallyInOrder()
+      throws Exception {
+    // Arrange
+    when(config.isParallelPreparationEnabled()).thenReturn(false);
+    List<Integer> order = Collections.synchronizedList(new ArrayList<>());
+    List<ThrowableSupplier<Integer, TransactionException>> participantTasks = new ArrayList<>();
+    for (int i = 0; i < 3; i++) {
+      int index = i;
+      participantTasks.add(
+          () -> {
+            order.add(index);
+            return index;
+          });
+    }
+
+    // Act
+    List<Integer> results = parallelExecutor.prepareParticipants(participantTasks, TX_ID);
+
+    // Assert
+    assertThat(order).containsExactly(0, 1, 2);
+    assertThat(results).containsExactly(0, 1, 2);
+    verify(parallelExecutorService, never()).execute(any());
+  }
+
+  @Test
+  public void
+      prepareParticipants_ParallelPreparationEnabled_TaskFails_ShouldWaitForAllTasksBeforeThrowing() {
+    // Arrange
+    when(config.isParallelPreparationEnabled()).thenReturn(true);
+    PreparationConflictException failure = new PreparationConflictException("conflict", TX_ID);
+    AtomicBoolean slowTaskFinished = new AtomicBoolean();
+    List<ThrowableSupplier<String, TransactionException>> participantTasks =
+        Arrays.asList(
+            () -> {
+              throw failure;
+            },
+            () -> {
+              Uninterruptibles.sleepUninterruptibly(300, TimeUnit.MILLISECONDS);
+              slowTaskFinished.set(true);
+              return "result";
+            });
+
+    // Act
+    Exception exception =
+        catchException(() -> parallelExecutor.prepareParticipants(participantTasks, TX_ID));
+
+    // Assert
+    assertThat(exception).isSameAs(failure);
+    assertThat(slowTaskFinished).isTrue();
+  }
+
+  @Test
+  public void
+      prepareParticipants_ParallelPreparationEnabled_TwoTasksFail_ShouldThrowFirstCompletedWithOtherSuppressed() {
+    // Arrange
+    when(config.isParallelPreparationEnabled()).thenReturn(true);
+    PreparationConflictException first = new PreparationConflictException("first", TX_ID);
+    PreparationException second = new PreparationException("second", TX_ID);
+    List<ThrowableSupplier<String, TransactionException>> participantTasks =
+        Arrays.asList(
+            () -> {
+              // Completes after the other task
+              Uninterruptibles.sleepUninterruptibly(300, TimeUnit.MILLISECONDS);
+              throw second;
+            },
+            () -> {
+              throw first;
+            });
+
+    // Act
+    Exception exception =
+        catchException(() -> parallelExecutor.prepareParticipants(participantTasks, TX_ID));
+
+    // Assert
+    assertThat(exception).isSameAs(first);
+    assertThat(exception.getSuppressed()).containsExactly(second);
+  }
+
+  @Test
+  public void prepareParticipants_ParallelPreparationNotEnabled_TaskFails_ShouldStopRunningTasks() {
+    // Arrange
+    when(config.isParallelPreparationEnabled()).thenReturn(false);
+    PreparationException failure = new PreparationException("failure", TX_ID);
+    AtomicInteger laterTaskCalls = new AtomicInteger();
+    List<ThrowableSupplier<String, TransactionException>> participantTasks =
+        Arrays.asList(
+            () -> "result",
+            () -> {
+              throw failure;
+            },
+            () -> {
+              laterTaskCalls.incrementAndGet();
+              return "result";
+            });
+
+    // Act Assert
+    assertThatThrownBy(() -> parallelExecutor.prepareParticipants(participantTasks, TX_ID))
+        .isSameAs(failure);
+    assertThat(laterTaskCalls).hasValue(0);
+  }
+
+  @Test
+  public void prepareParticipants_TaskThrowsTransactionNotFoundException_ShouldThrowItAsIs() {
+    // Arrange
+    when(config.isParallelPreparationEnabled()).thenReturn(true);
+    TransactionNotFoundException failure = new TransactionNotFoundException("not found", TX_ID);
+    List<ThrowableSupplier<String, TransactionException>> participantTasks =
+        Arrays.asList(
+            () -> "result",
+            () -> {
+              throw failure;
+            });
+
+    // Act Assert
+    assertThatThrownBy(() -> parallelExecutor.prepareParticipants(participantTasks, TX_ID))
+        .isSameAs(failure);
+  }
+
+  @Test
+  public void prepareParticipants_TaskThrowsUncheckedException_ShouldThrowItAsIs() {
+    // Arrange
+    when(config.isParallelPreparationEnabled()).thenReturn(true);
+    IllegalStateException failure = new IllegalStateException("illegal state");
+    List<ThrowableSupplier<String, TransactionException>> participantTasks =
+        Arrays.asList(
+            () -> "result",
+            () -> {
+              throw failure;
+            });
+
+    // Act Assert
+    assertThatThrownBy(() -> parallelExecutor.prepareParticipants(participantTasks, TX_ID))
+        .isSameAs(failure);
+  }
+
+  @Test
+  public void
+      validateParticipants_ParallelValidationEnabled_TaskFails_ShouldThrowWithoutWaitingForOtherTasks()
+          throws Exception {
+    // Arrange
+    when(config.isParallelValidationEnabled()).thenReturn(true);
+    ValidationConflictException failure = new ValidationConflictException("conflict", TX_ID);
+    CountDownLatch release = new CountDownLatch(1);
+    CountDownLatch blockedTaskFinished = new CountDownLatch(1);
+    List<ThrowableSupplier<Void, TransactionException>> participantTasks =
+        Arrays.asList(
+            () -> {
+              throw failure;
+            },
+            () -> {
+              try {
+                if (!Uninterruptibles.awaitUninterruptibly(release, 10, TimeUnit.SECONDS)) {
+                  throw new AssertionError("The task was not released");
+                }
+              } finally {
+                blockedTaskFinished.countDown();
+              }
+              return null;
+            });
+
+    // Act
+    Exception exception =
+        catchException(() -> parallelExecutor.validateParticipants(participantTasks, TX_ID));
+
+    // Assert — the blocked task is still running when this throws, and runs to the end afterward
+    assertThat(exception).isSameAs(failure);
+    assertThat(blockedTaskFinished.getCount()).isEqualTo(1);
+    release.countDown();
+    assertThat(blockedTaskFinished.await(10, TimeUnit.SECONDS)).isTrue();
+  }
+
+  @Test
+  public void validateParticipants_ParallelValidationNotEnabled_TaskFails_ShouldStopRunningTasks() {
+    // Arrange
+    when(config.isParallelValidationEnabled()).thenReturn(false);
+    ValidationConflictException failure = new ValidationConflictException("conflict", TX_ID);
+    AtomicInteger laterTaskCalls = new AtomicInteger();
+    List<ThrowableSupplier<Void, TransactionException>> participantTasks =
+        Arrays.asList(
+            () -> {
+              throw failure;
+            },
+            () -> {
+              laterTaskCalls.incrementAndGet();
+              return null;
+            });
+
+    // Act Assert
+    assertThatThrownBy(() -> parallelExecutor.validateParticipants(participantTasks, TX_ID))
+        .isSameAs(failure);
+    assertThat(laterTaskCalls).hasValue(0);
+  }
+
+  @Test
+  public void commitParticipants_ParallelCommitEnabled_ShouldExecuteTasksInParallel() {
+    // Arrange
+    when(config.isParallelCommitEnabled()).thenReturn(true);
+    AtomicInteger finished = new AtomicInteger();
+
+    // Act
+    parallelExecutor.commitParticipants(tasksWaitingForEachOther(3, finished), TX_ID);
+
+    // Assert
+    assertThat(finished).hasValue(3);
+    verify(parallelExecutorService, times(3)).execute(any());
+  }
+
+  @Test
+  public void rollbackParticipants_ParallelRollbackEnabled_ShouldExecuteTasksInParallel() {
+    // Arrange
+    when(config.isParallelRollbackEnabled()).thenReturn(true);
+    AtomicInteger finished = new AtomicInteger();
+
+    // Act
+    parallelExecutor.rollbackParticipants(tasksWaitingForEachOther(3, finished), TX_ID);
+
+    // Assert
+    assertThat(finished).hasValue(3);
+    verify(parallelExecutorService, times(3)).execute(any());
+  }
+
+  // Tasks that each wait until all of them have started, which happens only if they run in
+  // parallel, and count when they finish
+  private static List<ThrowableSupplier<Void, TransactionException>> tasksWaitingForEachOther(
+      int count, AtomicInteger finished) {
+    CountDownLatch allStarted = new CountDownLatch(count);
+    List<ThrowableSupplier<Void, TransactionException>> participantTasks = new ArrayList<>();
+    for (int i = 0; i < count; i++) {
+      participantTasks.add(
+          () -> {
+            allStarted.countDown();
+            if (Uninterruptibles.awaitUninterruptibly(allStarted, 10, TimeUnit.SECONDS)) {
+              finished.incrementAndGet();
+            }
+            return null;
+          });
+    }
+    return participantTasks;
   }
 }
