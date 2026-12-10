@@ -398,12 +398,13 @@ public abstract class GlobalTransactionTestBase {
     // Arrange
     putThenCommit(1, 1, INITIAL_BALANCE);
 
-    // Act: branch1 scans a partition and inserts a record into the scanned range while the scanner
-    // is open, so closing the scanner fails. The failure is ignored, and the branches are ended
-    // successfully.
+    // Act: branch2 reads a record and updates it, so that the record can be prepared. branch1 scans
+    // a partition and inserts a record into the scanned range while the scanner is open, so closing
+    // the scanner fails. The failure is ignored, and the branches are ended successfully.
     GlobalTransaction global = manager1.begin();
     BranchTransaction branch1 = manager1.beginBranch(global.getId());
     BranchTransaction branch2 = manager2.beginBranch(global.getId());
+    assertThat(branch2.get(prepareGet(1, 1))).isPresent();
     branch2.put(preparePut(1, 1, 999));
     TransactionCrudOperable.Scanner scanner = branch1.getScanner(prepareScan(0));
     scanner.all();
@@ -412,7 +413,8 @@ public abstract class GlobalTransactionTestBase {
     branch1.end(BranchTransaction.Status.SUCCESS);
     branch2.end(BranchTransaction.Status.SUCCESS);
 
-    // Assert: the commit is rejected, and neither branch's write is persisted.
+    // Assert: the commit is rejected, and neither branch's write is persisted, including the record
+    // that branch2 may have prepared before the commit was rejected.
     assertThatThrownBy(global::commit).isInstanceOf(IllegalStateException.class);
     assertThatCode(global::rollback).doesNotThrowAnyException();
     assertThat(get(0, 0)).isNotPresent();
