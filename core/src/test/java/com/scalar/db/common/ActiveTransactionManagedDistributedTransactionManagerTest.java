@@ -443,6 +443,46 @@ public class ActiveTransactionManagedDistributedTransactionManagerTest {
   }
 
   @Test
+  public void
+      crud_WrappedInStateManagedTransactionAndFailed_ShouldRejectFollowingOperationsAndCommit()
+          throws TransactionException {
+    // Arrange
+    String txId = "txId1";
+    DistributedTransaction wrappedTransaction = mock(DistributedTransaction.class);
+    when(wrappedTransaction.getId()).thenReturn(txId);
+    CrudException exception = new CrudException("error", txId);
+    Get get = mock(Get.class);
+    when(wrappedTransaction.get(get)).thenThrow(exception);
+    when(wrappedTransactionManager.begin(txId)).thenReturn(wrappedTransaction);
+    ActiveTransactionManagedDistributedTransactionManager manager =
+        new ActiveTransactionManagedDistributedTransactionManager(
+            new StateManagedDistributedTransactionManager(wrappedTransactionManager), -1, -1);
+    DistributedTransaction transaction = manager.begin(txId);
+
+    // Act Assert
+    assertThatThrownBy(() -> transaction.get(get)).isSameAs(exception);
+
+    // The failed transaction stays registered and rejects the following operations
+    DistributedTransaction resumed = manager.resume(txId);
+    assertThat(resumed).isSameAs(transaction);
+    assertThatThrownBy(() -> resumed.get(get))
+        .isInstanceOf(IllegalStateException.class)
+        .hasCauseReference(exception);
+
+    // The commit is rejected, and it leaves nothing registered
+    assertThatThrownBy(resumed::commit)
+        .isInstanceOf(IllegalStateException.class)
+        .hasCauseReference(exception);
+    assertThatThrownBy(() -> manager.resume(txId)).isInstanceOf(TransactionNotFoundException.class);
+
+    // The wrapped transaction was rolled back when the operation failed, and nothing reaches it
+    // after that
+    verify(wrappedTransaction, times(1)).get(get);
+    verify(wrappedTransaction, times(1)).rollback();
+    verify(wrappedTransaction, never()).commit();
+  }
+
+  @Test
   public void resume_RollbackFailed_ShouldThrowTransactionNotFoundException()
       throws TransactionException {
     // Arrange
