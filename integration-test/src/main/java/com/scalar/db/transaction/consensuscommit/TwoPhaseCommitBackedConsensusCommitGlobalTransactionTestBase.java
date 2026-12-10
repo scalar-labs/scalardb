@@ -63,10 +63,11 @@ public abstract class TwoPhaseCommitBackedConsensusCommitGlobalTransactionTestBa
   @Override
   protected void tearDownManagers() {
     // The managers share the coordinator, so close the underlying roles directly (once each) rather
-    // than via manager.close(), which would close the shared coordinator twice.
+    // than via manager.close(), which would close the shared coordinator twice. The coordinator
+    // goes first, since closing it waits for the steps it still drives on the participants.
+    closeQuietly(coordinator);
     closeQuietly(participant1);
     closeQuietly(participant2);
-    closeQuietly(coordinator);
   }
 
   private Properties propertiesWithParticipantId(String testName, String participantId) {
