@@ -321,4 +321,16 @@ public class ConsensusCommitSpecificIntegrationTestWithObjectStorage
   public void
       commit_AfterScannerCloseFailedDueToBeforeIndexRecovery_ShouldThrowIllegalStateException(
           Isolation isolation) {}
+
+  @Override
+  @Disabled("Object Storage does not support index-related operations")
+  public void
+      scan_ScanWithIndexAndLimitGivenForPreparedRecordsRolledBackToAnotherIndexValue_ShouldReturnCommittedRecord(
+          Isolation isolation) {}
+
+  @Override
+  @Disabled("Object Storage does not support index-related operations")
+  public void
+      getScanner_ScanWithIndexAndLimitGivenForPreparedRecordsRolledBackToAnotherIndexValue_ShouldReturnCommittedRecord(
+          Isolation isolation) {}
 }
