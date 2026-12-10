@@ -28,11 +28,6 @@ public class AsyncExecutor {
 
   private static final long KEEP_ALIVE_TIME_SECONDS = 60;
 
-  @FunctionalInterface
-  public interface AsyncExecutorTask {
-    void run();
-  }
-
   private final ConsensusCommitConfig config;
   @Nullable private final ExecutorService asyncExecutorService;
 
@@ -82,7 +77,7 @@ public class AsyncExecutor {
    * @param task the commit to run
    * @param transactionId the ID of the transaction to commit
    */
-  public void commitRecords(AsyncExecutorTask task, String transactionId) {
+  public void commitRecords(Runnable task, String transactionId) {
     if (config.isAsyncCommitEnabled()) {
       execute(task, "commitRecords", transactionId);
     } else {
@@ -97,7 +92,7 @@ public class AsyncExecutor {
    * @param task the rollback to run
    * @param transactionId the ID of the transaction to roll back
    */
-  public void rollbackRecords(AsyncExecutorTask task, String transactionId) {
+  public void rollbackRecords(Runnable task, String transactionId) {
     if (config.isAsyncRollbackEnabled()) {
       execute(task, "rollbackRecords", transactionId);
     } else {
@@ -105,13 +100,13 @@ public class AsyncExecutor {
     }
   }
 
-  private void execute(AsyncExecutorTask task, String taskName, String transactionId) {
+  private void execute(Runnable task, String taskName, String transactionId) {
     assert asyncExecutorService != null;
 
     asyncExecutorService.execute(() -> runSafely(task, taskName, transactionId));
   }
 
-  private void runSafely(AsyncExecutorTask task, String taskName, String transactionId) {
+  private void runSafely(Runnable task, String taskName, String transactionId) {
     try {
       task.run();
     } catch (Exception e) {
