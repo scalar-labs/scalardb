@@ -155,10 +155,6 @@ public class ParallelExecutor {
     }
   }
 
-  public boolean isParallelBatchGetEnabled() {
-    return config.isParallelBatchGetEnabled();
-  }
-
   /**
    * Runs the tasks of a batch Get on at most {@link
    * ConsensusCommitConfig#getParallelBatchGetMaxConcurrencyPerBatch()} threads, the calling thread
@@ -166,6 +162,9 @@ public class ParallelExecutor {
    * none is left. This waits for the workers that have started even if some of the tasks fail, so
    * that none of them is left running on the transaction after this returns, but not for the
    * workers still queued in the parallel executor, which return without running any task.
+   *
+   * <p>When parallel batch Gets are disabled, or there is only one task, this runs the tasks one by
+   * one on the calling thread, in order.
    */
   public void executeBatchGets(List<ParallelExecutorTask> tasks, String transactionId) {
     try {
