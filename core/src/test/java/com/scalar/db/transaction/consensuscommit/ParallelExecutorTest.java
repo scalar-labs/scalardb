@@ -20,6 +20,7 @@ import com.scalar.db.exception.storage.ExecutionException;
 import com.scalar.db.exception.transaction.CrudException;
 import com.scalar.db.exception.transaction.ValidationConflictException;
 import com.scalar.db.transaction.consensuscommit.ParallelExecutor.ParallelExecutorTask;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -559,6 +560,33 @@ public class ParallelExecutorTest {
     assertThat(completed.get()).isEqualTo(6);
     assertThat(maxRunning.get()).isEqualTo(2);
     verify(parallelExecutorService, times(1)).execute(any());
+  }
+
+  @Test
+  public void
+      executeBatchGets_ParallelBatchGetNotEnabled_ShouldRunTasksSeriallyInOrderOnCallingThread()
+          throws Exception {
+    // Arrange
+    when(config.isParallelBatchGetEnabled()).thenReturn(false);
+    List<Integer> order = new ArrayList<>();
+    List<Thread> threads = new ArrayList<>();
+    List<ParallelExecutorTask> batchGetTasks = new ArrayList<>();
+    for (int i = 0; i < 3; i++) {
+      int index = i;
+      batchGetTasks.add(
+          () -> {
+            order.add(index);
+            threads.add(Thread.currentThread());
+          });
+    }
+
+    // Act
+    parallelExecutor.executeBatchGets(batchGetTasks, TX_ID);
+
+    // Assert
+    assertThat(order).containsExactly(0, 1, 2);
+    assertThat(threads).containsOnly(Thread.currentThread());
+    verify(parallelExecutorService, never()).execute(any());
   }
 
   @Test
