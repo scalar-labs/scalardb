@@ -22,6 +22,8 @@ import com.scalar.db.exception.transaction.ValidationConflictException;
 import com.scalar.db.exception.transaction.ValidationException;
 import com.scalar.db.service.StorageFactory;
 import com.scalar.db.transaction.consensuscommit.proto.v1.WriteSet;
+import com.scalar.db.util.ThrowableFunction;
+import com.scalar.db.util.ThrowableSupplier;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -47,6 +49,14 @@ import org.slf4j.LoggerFactory;
  * attributes passed at {@code begin}. The map is cleaned up after every {@code commit} or {@code
  * rollback}.
  *
+ * <p>As {@link CommitHandler} does for a single transaction, it calls the participants of each step
+ * in parallel, and runs the commit and the rollback of the records asynchronously, with its own
+ * {@link ParallelExecutor} and {@link AsyncExecutor}, as configured with the same properties
+ * ({@code parallel_preparation}, {@code parallel_validation}, {@code parallel_commit}, {@code
+ * parallel_rollback}, {@code async_commit}, and {@code async_rollback}). The asynchronous steps
+ * drive the participants after {@code commit} or {@code rollback} returns, so {@link #close()}
+ * waits for them, and the Coordinator must be closed before the participants it drives.
+ *
  * <p>TODO: support group commit on the new Coordinator. The {@code WriteSet} persistence proto's
  * {@code child_id} (group-commit dimension) and {@code participant_id} (two-phase-commit dimension)
  * are orthogonal and already compose, and {@link CoordinatorStateAccessor#getState(String)} already
@@ -60,6 +70,8 @@ public class ConsensusCommitCoordinator implements TwoPhaseCommitCoordinator {
 
   private final DistributedStorage storage;
   private final CoordinatorCommitHandler coordinatorCommitHandler;
+  private final ParallelExecutor parallelExecutor;
+  private final AsyncExecutor asyncExecutor;
   private final boolean coordinatorWriteOmissionOnReadOnlyEnabled;
   private final boolean coordinatorWriteSetLoggingEnabled;
 
@@ -72,18 +84,37 @@ public class ConsensusCommitCoordinator implements TwoPhaseCommitCoordinator {
     this.storage = storageFactory.getStorage();
     this.coordinatorCommitHandler =
         new CoordinatorCommitHandler(new CoordinatorStateAccessor(storage, config));
+    this.parallelExecutor = new ParallelExecutor(config);
+    this.asyncExecutor = new AsyncExecutor(config);
     this.coordinatorWriteOmissionOnReadOnlyEnabled =
         config.isCoordinatorWriteOmissionOnReadOnlyEnabled();
     this.coordinatorWriteSetLoggingEnabled = config.isCoordinatorWriteSetLoggingEnabled();
   }
 
   @VisibleForTesting
-  @SuppressFBWarnings("EI_EXPOSE_REP2")
   ConsensusCommitCoordinator(
       CoordinatorCommitHandler coordinatorCommitHandler, ConsensusCommitConfig config) {
+    this(
+        null,
+        coordinatorCommitHandler,
+        config,
+        new ParallelExecutor(config),
+        new AsyncExecutor(config));
+  }
+
+  @VisibleForTesting
+  @SuppressFBWarnings("EI_EXPOSE_REP2")
+  ConsensusCommitCoordinator(
+      DistributedStorage storage,
+      CoordinatorCommitHandler coordinatorCommitHandler,
+      ConsensusCommitConfig config,
+      ParallelExecutor parallelExecutor,
+      AsyncExecutor asyncExecutor) {
     throwIfGroupCommitIsEnabled(config);
-    this.storage = null;
+    this.storage = storage;
     this.coordinatorCommitHandler = checkNotNull(coordinatorCommitHandler);
+    this.parallelExecutor = checkNotNull(parallelExecutor);
+    this.asyncExecutor = checkNotNull(asyncExecutor);
     this.coordinatorWriteOmissionOnReadOnlyEnabled =
         config.isCoordinatorWriteOmissionOnReadOnlyEnabled();
     this.coordinatorWriteSetLoggingEnabled = config.isCoordinatorWriteSetLoggingEnabled();
@@ -163,42 +194,28 @@ public class ConsensusCommitCoordinator implements TwoPhaseCommitCoordinator {
         List<TwoPhaseCommitParticipant> toCommit = new ArrayList<>(participants.size());
 
         long preparedAt = System.currentTimeMillis();
+        List<PreparationResult> results;
         try {
-          for (TwoPhaseCommitParticipant participant : participants) {
-            PreparationResult result =
-                participant.prepareRecords(
-                    transactionId, preparedAt, WriteSetDetailLevel.KEYS_ONLY);
-            List<WriteSetEntry> entries = result.getWriteSet();
-            // hasWrites tracks whether any participant produced PREPARED records; it gates writing
-            // the COMMITTED Coordinator state row.
-            if (!entries.isEmpty()) {
-              hasWrites = true;
-            }
-            // Drive validateRecords only on participants that still require it; a participant that
-            // does not has already self-released its context if validateRecords was its last step.
-            if (result.isValidationRequired()) {
-              toValidate.add(participant);
-            }
-            // Drive commitRecords only on participants that still require it. A write-less
-            // participant requires no commit and has already self-released its context
-            // (commitRecords would be a no-op); isCommitRequired is kept in agreement with that
-            // self-release. See ConsensusCommitParticipant#prepareRecords / #validateRecords.
-            if (result.isCommitRequired()) {
-              toCommit.add(participant);
-            }
-            writeSetsByParticipant
-                .computeIfAbsent(participant.getId(), k -> new ArrayList<>())
-                .addAll(entries);
-          }
+          results =
+              parallelExecutor.prepareParticipants(
+                  tasks(
+                      participants,
+                      participant ->
+                          participant.prepareRecords(
+                              transactionId, preparedAt, WriteSetDetailLevel.KEYS_ONLY)),
+                  transactionId);
         } catch (PreparationException e) {
           // Prepare failed. Abort the transaction and roll back every participant: writers undo
           // their PREPARED records; others (not yet prepared, or already self-released) just
-          // release, and rollbackRecords is a no-op for an already-released participant. hasWrites
-          // is NOT trustworthy here — a participant that threw part-way through prepareRecords
-          // never returned its write set — so only the static readOnly flag can prove the
-          // transaction write-less. The prepare phase is internal to commit(), so the failure is
-          // reported as a commit-level exception: a conflict as CommitConflictException so the
-          // caller's retry logic still sees it as retriable, anything else as CommitException.
+          // release, and rollbackRecords is a no-op for an already-released participant. When the
+          // participants are prepared in parallel, this runs only after every prepareRecords has
+          // finished, so the rollback never runs ahead of a preparation. hasWrites is not computed
+          // yet here — the write sets are collected only once every prepareRecords has returned,
+          // and a participant that threw part-way through never returned its write set — so only
+          // the static readOnly flag can prove the transaction write-less. The prepare phase is
+          // internal to commit(), so the failure is reported as a commit-level exception: a
+          // conflict as CommitConflictException so the caller's retry logic still sees it as
+          // retriable, anything else as CommitException.
           abortAndRollbackRecords(transactionId, context.readOnly, participants);
           if (e instanceof PreparationConflictException) {
             throw new CommitConflictException(e.getMessage(), e, e.getTransactionId().orElse(null));
@@ -209,15 +226,59 @@ public class ConsensusCommitCoordinator implements TwoPhaseCommitCoordinator {
           // gone, e.g. it expired). The transaction cannot commit: abort it and roll back the
           // records already PREPARED on the other participants, then surface the
           // TransactionNotFoundException as-is (the facade maps it to a retriable conflict). As
-          // above, hasWrites is not trustworthy mid-prepare, so only readOnly counts.
+          // above, hasWrites is not computed yet, so only readOnly counts.
+          abortAndRollbackRecords(transactionId, context.readOnly, participants);
+          throw e;
+        } catch (IllegalStateException e) {
+          // A participant rejected the preparation, e.g. because an earlier operation of the
+          // transaction failed on it, so the transaction can only be rolled back. The other
+          // participants may already hold PREPARED records, and commit() ends the transaction
+          // whatever its outcome, so nothing else would roll them back: abort the transaction and
+          // roll back every participant as above, then surface the exception as-is. As above, only
+          // readOnly counts. A participant reports a failure of its storage or communication as a
+          // PreparationException, so any other unchecked exception is unexpected: it propagates
+          // without the rollback, and the records are left to lazy recovery, as in CommitHandler.
           abortAndRollbackRecords(transactionId, context.readOnly, participants);
           throw e;
         }
 
-        try {
-          for (TwoPhaseCommitParticipant participant : toValidate) {
-            participant.validateRecords(transactionId);
+        // The results are in the order of the participants, so the write set keeps the order in
+        // which the participants were enlisted, whichever finished preparing first
+        for (int i = 0; i < participants.size(); i++) {
+          TwoPhaseCommitParticipant participant = participants.get(i);
+          PreparationResult result = results.get(i);
+          List<WriteSetEntry> entries = result.getWriteSet();
+          // hasWrites tracks whether any participant produced PREPARED records; it gates writing
+          // the COMMITTED Coordinator state row.
+          if (!entries.isEmpty()) {
+            hasWrites = true;
           }
+          // Drive validateRecords only on participants that still require it; a participant that
+          // does not has already self-released its context if validateRecords was its last step.
+          if (result.isValidationRequired()) {
+            toValidate.add(participant);
+          }
+          // Drive commitRecords only on participants that still require it. A write-less
+          // participant requires no commit and has already self-released its context
+          // (commitRecords would be a no-op); isCommitRequired is kept in agreement with that
+          // self-release. See ConsensusCommitParticipant#prepareRecords / #validateRecords.
+          if (result.isCommitRequired()) {
+            toCommit.add(participant);
+          }
+          writeSetsByParticipant
+              .computeIfAbsent(participant.getId(), k -> new ArrayList<>())
+              .addAll(entries);
+        }
+
+        try {
+          parallelExecutor.validateParticipants(
+              tasks(
+                  toValidate,
+                  participant -> {
+                    participant.validateRecords(transactionId);
+                    return null;
+                  }),
+              transactionId);
         } catch (ValidationException e) {
           // Validate failed. Unlike the prepare-phase failures above, every prepareRecords has
           // returned by now, so hasWrites authoritatively reflects every participant's write set
@@ -245,9 +306,7 @@ public class ConsensusCommitCoordinator implements TwoPhaseCommitCoordinator {
             // The COMMITTED-state write lost a putState race that resolved to ABORTED: the
             // transaction is aborted. Only participants with writes still hold PREPARED records
             // (and a live context); roll those back before surfacing it.
-            for (TwoPhaseCommitParticipant participant : toCommit) {
-              bestEffortRollbackRecords(participant, transactionId);
-            }
+            rollbackRecords(transactionId, toCommit);
             throw e;
           } catch (UnknownTransactionStatusException e) {
             // The COMMITTED-state write's outcome is unknown: the records must stay PREPARED for
@@ -267,9 +326,7 @@ public class ConsensusCommitCoordinator implements TwoPhaseCommitCoordinator {
           // so toCommit is empty and committedAt is an unused placeholder.
           committedAt = preparedAt;
         }
-        for (TwoPhaseCommitParticipant participant : toCommit) {
-          bestEffortCommitRecords(participant, transactionId, committedAt);
-        }
+        commitRecords(transactionId, toCommit, committedAt);
       } finally {
         context.markReleased();
         releaseResources(transactionId);
@@ -296,9 +353,7 @@ public class ConsensusCommitCoordinator implements TwoPhaseCommitCoordinator {
         // rollback and no ABORTED state write happen (an absent Coordinator state row is treated as
         // ABORTED by lazy recovery). rollbackRecords is driven on each participant only to release
         // its resources — close scanners and discard its in-memory snapshot/context.
-        for (TwoPhaseCommitParticipant participant : context.participants) {
-          bestEffortRollbackRecords(participant, transactionId);
-        }
+        rollbackRecords(transactionId, context.participants);
       } finally {
         context.markReleased();
         releaseResources(transactionId);
@@ -330,6 +385,9 @@ public class ConsensusCommitCoordinator implements TwoPhaseCommitCoordinator {
 
   @Override
   public void close() {
+    // The asynchronous steps run their tasks on the parallel executor, so wait for them first
+    asyncExecutor.close();
+    parallelExecutor.close();
     storage.close();
   }
 
@@ -374,9 +432,7 @@ public class ConsensusCommitCoordinator implements TwoPhaseCommitCoordinator {
         throw e;
       }
     }
-    for (TwoPhaseCommitParticipant participant : participants) {
-      bestEffortRollbackRecords(participant, transactionId);
-    }
+    rollbackRecords(transactionId, participants);
   }
 
   // Prepare-phase form: persists no write set on the ABORTED row. A participant may have thrown
@@ -395,6 +451,53 @@ public class ConsensusCommitCoordinator implements TwoPhaseCommitCoordinator {
   // gate of the same name.
   private boolean isCoordinatorStateWriteRequired(boolean mayHaveWrites) {
     return mayHaveWrites || !coordinatorWriteOmissionOnReadOnlyEnabled;
+  }
+
+  // Commits the records on the participants, in parallel and asynchronously as configured. Each
+  // call is best-effort, so nothing is thrown either way.
+  private void commitRecords(
+      String transactionId, List<TwoPhaseCommitParticipant> participants, long committedAt) {
+    if (participants.isEmpty()) {
+      return;
+    }
+    List<ThrowableSupplier<Void, TransactionException>> tasks =
+        tasks(
+            participants,
+            participant -> {
+              bestEffortCommitRecords(participant, transactionId, committedAt);
+              return null;
+            });
+    asyncExecutor.commitRecords(
+        () -> parallelExecutor.commitParticipants(tasks, transactionId), transactionId);
+  }
+
+  // Rolls back the records on the participants, in parallel and asynchronously as configured. Each
+  // call is best-effort, so nothing is thrown either way.
+  private void rollbackRecords(String transactionId, List<TwoPhaseCommitParticipant> participants) {
+    if (participants.isEmpty()) {
+      return;
+    }
+    List<ThrowableSupplier<Void, TransactionException>> tasks =
+        tasks(
+            participants,
+            participant -> {
+              bestEffortRollbackRecords(participant, transactionId);
+              return null;
+            });
+    asyncExecutor.rollbackRecords(
+        () -> parallelExecutor.rollbackParticipants(tasks, transactionId), transactionId);
+  }
+
+  // Builds one task per participant, in the order of the participants. The tasks hold the
+  // participants themselves, so they do not depend on the list after this returns.
+  private static <R> List<ThrowableSupplier<R, TransactionException>> tasks(
+      List<TwoPhaseCommitParticipant> participants,
+      ThrowableFunction<TwoPhaseCommitParticipant, R, TransactionException> call) {
+    List<ThrowableSupplier<R, TransactionException>> tasks = new ArrayList<>(participants.size());
+    for (TwoPhaseCommitParticipant participant : participants) {
+      tasks.add(() -> call.apply(participant));
+    }
+    return tasks;
   }
 
   private void bestEffortCommitRecords(
