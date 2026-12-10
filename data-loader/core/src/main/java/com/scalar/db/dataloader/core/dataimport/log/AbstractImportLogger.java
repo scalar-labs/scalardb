@@ -123,7 +123,7 @@ public abstract class AbstractImportLogger implements ImportEventListener {
       List<ImportTargetResult> targetResults =
           batchResult.isSuccess()
               ? taskResult.getTargets()
-              : updateTargetStatusForAbortedTransactionBatch(taskResult.getTargets());
+              : createTargetResultsForAbortedTransactionBatch(taskResult.getTargets());
       ImportTaskResult.ImportTaskResultBuilder builder =
           ImportTaskResult.builder()
               .rowNumber(taskResult.getRowNumber())
@@ -214,18 +214,19 @@ public abstract class AbstractImportLogger implements ImportEventListener {
   }
 
   /**
-   * Updates the status of target results for an aborted transaction batch. For each target with a
-   * status of SAVED, changes the status to ABORTED and adds an error message.
+   * Returns the target results for an aborted transaction batch. A target with a status of SAVED is
+   * replaced with one whose status is ABORTED and that has an error message. The given list is left
+   * as it is because it can be unmodifiable.
    *
-   * @param targetResults the list of target results to update
-   * @return the updated list of target results
+   * @param targetResults the list of target results
+   * @return a new list of target results for the aborted transaction batch
    */
-  private List<ImportTargetResult> updateTargetStatusForAbortedTransactionBatch(
+  private List<ImportTargetResult> createTargetResultsForAbortedTransactionBatch(
       List<ImportTargetResult> targetResults) {
-    for (int i = 0; i < targetResults.size(); i++) {
-      ImportTargetResult target = targetResults.get(i);
+    List<ImportTargetResult> updatedTargetResults = new ArrayList<>(targetResults.size());
+    for (ImportTargetResult target : targetResults) {
       if (target.getStatus().equals(ImportTargetResultStatus.SAVED)) {
-        ImportTargetResult newTarget =
+        updatedTargetResults.add(
             ImportTargetResult.builder()
                 .importAction(target.getImportAction())
                 .status(ImportTargetResultStatus.ABORTED)
@@ -234,10 +235,11 @@ public abstract class AbstractImportLogger implements ImportEventListener {
                 .tableName(target.getTableName())
                 .dataMapped(target.isDataMapped())
                 .errors(Collections.singletonList(Constants.ABORT_TRANSACTION_STATUS))
-                .build();
-        targetResults.set(i, newTarget);
+                .build());
+      } else {
+        updatedTargetResults.add(target);
       }
     }
-    return targetResults;
+    return updatedTargetResults;
   }
 }
