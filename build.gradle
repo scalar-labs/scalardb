@@ -110,7 +110,7 @@ subprojects {
         commonsTextVersion = '1.15.0'
         caffeineVersion = '2.9.3'
         protobufVersion = '4.36.2'
-        junitVersion = '5.14.4'
+        junitVersion = '5.14.5'
         commonsLangVersion = '3.22.0'
         // jacksonVersion, nettyVersion, bouncycastleJdk18onVersion, and micrometerVersion control
         // the versions that the libraries ScalarDB depends on use internally. ScalarDB itself uses
