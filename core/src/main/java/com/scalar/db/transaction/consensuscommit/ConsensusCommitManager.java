@@ -859,15 +859,16 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
   @Override
   public void close() {
     // Close the executors that drive work of their own first, so that what is in flight can finish
-    // while the storage and the parallel executor are still open. The asynchronous executor runs
-    // the commit and rollback phases, the recovery executor recovers records, and the group
-    // committer drains the groups it still holds
-    asyncExecutor.close();
-    recoveryExecutor.close();
+    // while the storage and the parallel executor are still open. They are closed in the order in
+    // which they hand work to each other: the group committer drains the groups it still holds,
+    // whose transactions then commit or roll back their records on the asynchronous executor, and
+    // a rollback there triggers recovery on the recovery executor
     if (isGroupCommitEnabled()) {
       assert groupCommitter != null;
       groupCommitter.close();
     }
+    asyncExecutor.close();
+    recoveryExecutor.close();
     parallelExecutor.close();
     storage.close();
     admin.close();
