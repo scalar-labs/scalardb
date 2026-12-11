@@ -870,15 +870,9 @@ public class Snapshot {
       return next;
     }
 
-    if (!scan.getConjunctions().isEmpty()) {
-      // Because we also get records whose before images match the conjunctions, we need to check if
-      // the current status of the records actually match the conjunctions.
-      next =
-          next.filter(
-              r ->
-                  ScalarDbUtils.columnsMatchAnyOfConjunctions(
-                      r.getColumns(), scan.getConjunctions()));
-    }
+    // Because we also get records whose before images match the conjunctions, we need to check if
+    // the current status of the records actually match the conjunctions.
+    next = next.filter(r -> ConsensusCommitUtils.matchesConjunctions(r.getColumns(), scan));
 
     return next.isPresent() ? next : getNextResult(scanner, scan);
   }
@@ -915,15 +909,10 @@ public class Snapshot {
             .get(ConsensusCommitUtils.prepareGetForStorage(get, metadata))
             .map(TransactionResult::new);
 
-    if (!get.getConjunctions().isEmpty()) {
-      // Because we also get records whose before images match the conjunctions, we need to check if
-      // the current status of the records actually match the conjunctions.
-      latestResult =
-          latestResult.filter(
-              r ->
-                  ScalarDbUtils.columnsMatchAnyOfConjunctions(
-                      r.getColumns(), get.getConjunctions()));
-    }
+    // Because we also get records whose before images match the conjunctions, we need to check if
+    // the current status of the records actually match the conjunctions.
+    latestResult =
+        latestResult.filter(r -> ConsensusCommitUtils.matchesConjunctions(r.getColumns(), get));
 
     if (isChanged(latestResult, originalResult)) {
       throwExceptionDueToAntiDependency();

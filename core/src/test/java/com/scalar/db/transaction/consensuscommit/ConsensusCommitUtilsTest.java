@@ -1856,6 +1856,65 @@ public class ConsensusCommitUtilsTest {
   }
 
   @Test
+  public void matchesConjunctions_SelectionWithoutConjunctionsGiven_shouldReturnTrue() {
+    // Arrange
+    Scan scan =
+        Scan.newBuilder().namespace("ns").table("tbl").partitionKey(Key.ofInt("pk", 0)).build();
+    Map<String, Column<?>> columns = new HashMap<>();
+    columns.put("col1", IntColumn.of("col1", 10));
+
+    // Act
+    boolean actual = ConsensusCommitUtils.matchesConjunctions(columns, scan);
+
+    // Assert
+    assertThat(actual).isTrue();
+  }
+
+  @Test
+  public void matchesConjunctions_ColumnsMatchingOneOfConjunctionsGiven_shouldReturnTrue() {
+    // Arrange
+    Scan scan =
+        Scan.newBuilder()
+            .namespace("ns")
+            .table("tbl")
+            .partitionKey(Key.ofInt("pk", 0))
+            .where(column("col1").isEqualToInt(10))
+            .or(column("col2").isEqualToText("aaa"))
+            .build();
+    Map<String, Column<?>> columns = new HashMap<>();
+    columns.put("col1", IntColumn.of("col1", 20));
+    columns.put("col2", TextColumn.of("col2", "aaa"));
+
+    // Act
+    boolean actual = ConsensusCommitUtils.matchesConjunctions(columns, scan);
+
+    // Assert
+    assertThat(actual).isTrue();
+  }
+
+  @Test
+  public void matchesConjunctions_ColumnsMatchingNoneOfConjunctionsGiven_shouldReturnFalse() {
+    // Arrange
+    Scan scan =
+        Scan.newBuilder()
+            .namespace("ns")
+            .table("tbl")
+            .partitionKey(Key.ofInt("pk", 0))
+            .where(column("col1").isEqualToInt(10))
+            .or(column("col2").isEqualToText("aaa"))
+            .build();
+    Map<String, Column<?>> columns = new HashMap<>();
+    columns.put("col1", IntColumn.of("col1", 20));
+    columns.put("col2", TextColumn.of("col2", "bbb"));
+
+    // Act
+    boolean actual = ConsensusCommitUtils.matchesConjunctions(columns, scan);
+
+    // Assert
+    assertThat(actual).isFalse();
+  }
+
+  @Test
   public void createBeforeIndexScan_ScanWithIndex_shouldCreateScanWithBeforeIndexKey() {
     // Arrange
     Scan scanWithIndex =
