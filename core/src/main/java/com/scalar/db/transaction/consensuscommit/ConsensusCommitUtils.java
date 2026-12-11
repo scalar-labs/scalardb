@@ -548,15 +548,16 @@ public final class ConsensusCommitUtils {
     return builder.build();
   }
 
-  static Scan prepareScanForStorage(Scan scan, TableMetadata metadata) {
+  static Scan prepareScanForStorage(Scan scan, TableMetadata metadata, boolean keepLimit) {
     ScanBuilder.BuildableScanOrScanAllFromExisting builder =
         Scan.newBuilder(scan).clearProjections().consistency(Consistency.LINEARIZABLE);
 
-    if (scan.getLimit() > 0) {
-      // Since the recovery process and the conjunction processing may exclude some records from the
-      // scan result -- and a record's survival is only known after per-row recovery -- the scan
-      // must run without a limit; truncating storage-side could drop a genuinely surviving record.
-      // The limit is instead applied in the app layer after recovery/filtering.
+    if (!keepLimit && scan.getLimit() > 0) {
+      // The recovery process and the conjunction processing may exclude some records from the scan
+      // result, so the first records from the storage are not necessarily the first surviving
+      // ones. Unless the caller keeps the limit for a read whose records it uses only when none of
+      // them can be excluded, the scan runs without a limit, and the limit is applied in the app
+      // layer after recovery and filtering.
       builder.limit(0);
     }
 
@@ -707,6 +708,19 @@ public final class ConsensusCommitUtils {
     }
 
     return ConditionSetBuilder.andConditionSet(conditions).build();
+  }
+
+  /**
+   * Returns whether the specified columns match the conjunctions of the specified selection. A
+   * selection without conjunctions matches any columns.
+   *
+   * @param columns the columns to check
+   * @param selection the selection whose conjunctions the columns are checked against
+   * @return whether the columns match the conjunctions of the selection
+   */
+  static boolean matchesConjunctions(Map<String, Column<?>> columns, Selection selection) {
+    return selection.getConjunctions().isEmpty()
+        || ScalarDbUtils.columnsMatchAnyOfConjunctions(columns, selection.getConjunctions());
   }
 
   /**

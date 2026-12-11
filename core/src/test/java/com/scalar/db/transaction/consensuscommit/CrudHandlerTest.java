@@ -7,11 +7,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
@@ -38,6 +40,7 @@ import com.scalar.db.api.Selection;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.api.TransactionCrudOperable;
 import com.scalar.db.api.TransactionState;
+import com.scalar.db.common.AbstractScanner;
 import com.scalar.db.common.CoreError;
 import com.scalar.db.common.ResultImpl;
 import com.scalar.db.exception.storage.ExecutionException;
@@ -66,8 +69,10 @@ import java.util.concurrent.Future;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
@@ -87,6 +92,7 @@ public class CrudHandlerTest {
   private static final String ANY_TEXT_5 = "text5";
   private static final int ANY_INT_1 = 100;
   private static final int ANY_INT_2 = 200;
+  private static final int SCAN_FETCH_SIZE = 10;
 
   private static final TableMetadata TABLE_METADATA =
       ConsensusCommitUtils.buildTransactionTableMetadata(
@@ -124,6 +130,7 @@ public class CrudHandlerTest {
             tableMetadataManager,
             false,
             false,
+            SCAN_FETCH_SIZE,
             mutationConditionsValidator,
             parallelExecutor);
 
@@ -205,7 +212,7 @@ public class CrudHandlerTest {
   // storage.
   private Scan toIndexScanForStorageFrom(Get getWithIndex) {
     return ConsensusCommitUtils.prepareScanForStorage(
-        ConsensusCommitUtils.createScanWithIndexFromGet(getWithIndex), TABLE_METADATA);
+        ConsensusCommitUtils.createScanWithIndexFromGet(getWithIndex), TABLE_METADATA, false);
   }
 
   // A Scanner over the given results. iterator() yields a fresh iterator on every call, so the same
@@ -232,6 +239,83 @@ public class CrudHandlerTest {
       @Override
       public void close() {}
     };
+  }
+
+  // Makes the storage hold the given records for the given scan, in this order. Every
+  // storage.scan() of the scan returns a new scanner over the records, and a scan issued with a
+  // limit gets only that many records from the start, as from a real storage. The scan is matched
+  // regardless of its limit, so the stub does not depend on whether the limit is passed to the
+  // storage. Returns the scanners in the order they are opened.
+  private List<FakeStorageScanner> stubStorageScan(Scan scanForStorage, Result... records)
+      throws ExecutionException {
+    Scan expected = Scan.newBuilder(scanForStorage).limit(0).build();
+    List<FakeStorageScanner> opened = new ArrayList<>();
+    when(storage.scan(
+            argThat(s -> s != null && Scan.newBuilder(s).limit(0).build().equals(expected))))
+        .thenAnswer(
+            invocation -> {
+              Scan issued = invocation.getArgument(0);
+              List<Result> returned = Arrays.asList(records);
+              if (issued.getLimit() > 0 && issued.getLimit() < returned.size()) {
+                returned = returned.subList(0, issued.getLimit());
+              }
+              FakeStorageScanner storageScanner = new FakeStorageScanner(returned);
+              opened.add(storageScanner);
+              return storageScanner;
+            });
+    return opened;
+  }
+
+  // A storage scanner over fixed records that tells whether it was closed
+  private static final class FakeStorageScanner extends AbstractScanner {
+    private final Iterator<Result> records;
+    private boolean closed;
+
+    FakeStorageScanner(List<Result> records) {
+      this.records = records.iterator();
+    }
+
+    @Override
+    public Optional<Result> one() {
+      return records.hasNext() ? Optional.of(records.next()) : Optional.empty();
+    }
+
+    @Override
+    public List<Result> all() {
+      List<Result> rest = new ArrayList<>();
+      records.forEachRemaining(rest::add);
+      return rest;
+    }
+
+    @Override
+    public void close() {
+      closed = true;
+    }
+
+    boolean isClosed() {
+      return closed;
+    }
+  }
+
+  // A record in the partition of prepareScan() whose ANY_NAME_4 column holds value
+  private TransactionResult prepareResult(
+      String clusteringKeyColumnValue, TransactionState state, int value) {
+    ImmutableMap<String, Column<?>> columns =
+        ImmutableMap.<String, Column<?>>builder()
+            .put(ANY_NAME_1, TextColumn.of(ANY_NAME_1, ANY_TEXT_1))
+            .put(ANY_NAME_2, TextColumn.of(ANY_NAME_2, clusteringKeyColumnValue))
+            .put(ANY_NAME_3, TextColumn.of(ANY_NAME_3, ANY_TEXT_3))
+            .put(ANY_NAME_4, IntColumn.of(ANY_NAME_4, value))
+            .put(Attribute.ID, TextColumn.of(Attribute.ID, ANY_ID_2))
+            .put(Attribute.STATE, IntColumn.of(Attribute.STATE, state.get()))
+            .put(Attribute.VERSION, IntColumn.of(Attribute.VERSION, 2))
+            .put(Attribute.BEFORE_ID, TextColumn.of(Attribute.BEFORE_ID, ANY_ID_1))
+            .put(
+                Attribute.BEFORE_STATE,
+                IntColumn.of(Attribute.BEFORE_STATE, TransactionState.COMMITTED.get()))
+            .put(Attribute.BEFORE_VERSION, IntColumn.of(Attribute.BEFORE_VERSION, 1))
+            .build();
+    return new TransactionResult(new ResultImpl(columns, TABLE_METADATA));
   }
 
   private TransactionResult prepareResult(TransactionState state) {
@@ -1698,7 +1782,8 @@ public class CrudHandlerTest {
       throws CrudException, ExecutionException, IOException {
     // Arrange
     Scan scanWithLimit = Scan.newBuilder(prepareScan()).limit(2).build();
-    Scan scanForStorage = Scan.newBuilder(toScanForStorageFrom(scanWithLimit)).limit(0).build();
+    // The scan is read with its limit first
+    Scan scanForStorage = toScanForStorageFrom(scanWithLimit);
 
     Result result1 = prepareResult(ANY_TEXT_1, ANY_TEXT_2, TransactionState.COMMITTED);
     Result result2 = prepareResult(ANY_TEXT_1, ANY_TEXT_3, TransactionState.COMMITTED);
@@ -1709,15 +1794,12 @@ public class CrudHandlerTest {
     TransactionResult transactionResult1 = new TransactionResult(result1);
     TransactionResult transactionResult2 = new TransactionResult(result2);
 
-    // Set up mock scanner to return two results
-    if (scanType == ScanType.SCAN) {
-      when(scanner.iterator()).thenReturn(Arrays.asList(result1, result2).iterator());
-    } else {
-      when(scanner.one())
-          .thenReturn(Optional.of(result1))
-          .thenReturn(Optional.of(result2))
-          .thenReturn(Optional.empty());
-    }
+    // Set up mock scanner to return two results. Both scan paths read the records of the probe
+    // with one()
+    when(scanner.one())
+        .thenReturn(Optional.of(result1))
+        .thenReturn(Optional.of(result2))
+        .thenReturn(Optional.empty());
     when(storage.scan(scanForStorage)).thenReturn(scanner);
 
     TransactionContext context =
@@ -1736,6 +1818,7 @@ public class CrudHandlerTest {
             new FilteredResult(transactionResult2, Collections.emptyList(), TABLE_METADATA, false));
 
     verify(storage).scan(scanForStorage);
+    verify(storage, never()).scan(Scan.newBuilder(scanForStorage).limit(0).build());
     verify(scanner).close();
     verify(snapshot).putIntoReadSet(key1, Optional.of(transactionResult1));
     verify(snapshot).putIntoReadSet(key2, Optional.of(transactionResult2));
@@ -1757,18 +1840,16 @@ public class CrudHandlerTest {
     // Arrange
     Scan scanWithLimit =
         Scan.newBuilder(prepareScan()).limit(5).build(); // Limit higher than available results
-    Scan scanForStorage = Scan.newBuilder(toScanForStorageFrom(scanWithLimit)).limit(0).build();
+    // The scan is read with its limit first
+    Scan scanForStorage = toScanForStorageFrom(scanWithLimit);
 
     Result result = prepareResult(TransactionState.COMMITTED);
     Snapshot.Key key1 = new Snapshot.Key(scanWithLimit, result, TABLE_METADATA);
     TransactionResult transactionResult1 = new TransactionResult(result);
 
-    // Set up mock scanner to return one result (less than limit)
-    if (scanType == ScanType.SCAN) {
-      when(scanner.iterator()).thenReturn(Collections.singletonList(result).iterator());
-    } else {
-      when(scanner.one()).thenReturn(Optional.of(result)).thenReturn(Optional.empty());
-    }
+    // Set up mock scanner to return one result (less than limit). Both scan paths read the records
+    // of the probe with one()
+    when(scanner.one()).thenReturn(Optional.of(result)).thenReturn(Optional.empty());
     when(storage.scan(scanForStorage)).thenReturn(scanner);
 
     TransactionContext context =
@@ -1780,6 +1861,7 @@ public class CrudHandlerTest {
     // Assert
     assertThat(results).hasSize(1);
     verify(storage).scan(scanForStorage);
+    verify(storage, never()).scan(Scan.newBuilder(scanForStorage).limit(0).build());
     verify(scanner).close();
     verify(snapshot).putIntoReadSet(key1, Optional.of(transactionResult1));
   }
@@ -1791,7 +1873,8 @@ public class CrudHandlerTest {
           ScanType scanType) throws ExecutionException, IOException, CrudException {
     // Arrange
     Scan scanWithLimit = Scan.newBuilder(prepareScan()).limit(2).build();
-    Scan scanForStorage = Scan.newBuilder(toScanForStorageFrom(scanWithLimit)).limit(0).build();
+    Scan probeScanForStorage = toScanForStorageFrom(scanWithLimit);
+    Scan scanForStorage = Scan.newBuilder(probeScanForStorage).limit(0).build();
 
     Result uncommittedResult1 = prepareResult(ANY_TEXT_1, ANY_TEXT_2, TransactionState.DELETED);
     Result uncommittedResult2 = prepareResult(ANY_TEXT_1, ANY_TEXT_3, TransactionState.PREPARED);
@@ -1801,19 +1884,11 @@ public class CrudHandlerTest {
     Snapshot.Key key2 = new Snapshot.Key(scanWithLimit, uncommittedResult2, TABLE_METADATA);
     Snapshot.Key key3 = new Snapshot.Key(scanWithLimit, uncommittedResult3, TABLE_METADATA);
 
-    // Set up mock scanner to return one committed and one uncommitted result
-    if (scanType == ScanType.SCAN) {
-      when(scanner.iterator())
-          .thenReturn(
-              Arrays.asList(uncommittedResult1, uncommittedResult2, uncommittedResult3).iterator());
-    } else {
-      when(scanner.one())
-          .thenReturn(Optional.of(uncommittedResult1))
-          .thenReturn(Optional.of(uncommittedResult2))
-          .thenReturn(Optional.of(uncommittedResult3))
-          .thenReturn(Optional.empty());
-    }
-    when(storage.scan(scanForStorage)).thenReturn(scanner);
+    // The probe reads the first two records, which are uncommitted, so the scan is read again
+    // without the limit
+    List<FakeStorageScanner> storageScanners =
+        stubStorageScan(
+            probeScanForStorage, uncommittedResult1, uncommittedResult2, uncommittedResult3);
 
     TransactionResult recoveredResult1 = mock(TransactionResult.class);
     when(recoveredResult1.getContainedColumnNames()).thenReturn(Collections.singleton(ANY_NAME_3));
@@ -1863,8 +1938,12 @@ public class CrudHandlerTest {
     List<Result> results = scanOrGetScanner(scanWithLimit, scanType, context);
 
     // Assert
-    verify(storage).scan(scanForStorage);
-    verify(scanner).close();
+    InOrder storageInOrder = inOrder(storage);
+    storageInOrder.verify(storage).scan(probeScanForStorage);
+    storageInOrder.verify(storage).scan(scanForStorage);
+    assertThat(storageScanners).hasSize(2).allMatch(FakeStorageScanner::isClosed);
+    // Each record is recovered once, by the read without the limit
+    verify(recoveryExecutor, times(3)).execute(any(), any(), any(), any(), any());
     verify(snapshot).putIntoReadSet(key2, Optional.of(recoveredResult1));
     verify(snapshot).putIntoReadSet(key3, Optional.of(recoveredResult2));
     verify(snapshot)
@@ -1884,6 +1963,570 @@ public class CrudHandlerTest {
         .containsExactly(
             new FilteredResult(recoveredResult1, Collections.emptyList(), TABLE_METADATA, false),
             new FilteredResult(recoveredResult2, Collections.emptyList(), TABLE_METADATA, false));
+  }
+
+  @ParameterizedTest
+  @EnumSource(ScanType.class)
+  void scanOrGetScanner_WithLimitAndMoreRecordsThanLimit_ShouldReturnFirstRecordsInOrder(
+      ScanType scanType) throws CrudException, ExecutionException {
+    // Arrange
+    Scan scan = Scan.newBuilder(prepareScan()).limit(2).build();
+    TransactionResult result1 = prepareResult(ANY_TEXT_1, ANY_TEXT_2, TransactionState.COMMITTED);
+    TransactionResult result2 = prepareResult(ANY_TEXT_1, ANY_TEXT_3, TransactionState.COMMITTED);
+    TransactionResult result3 = prepareResult(ANY_TEXT_1, ANY_TEXT_4, TransactionState.COMMITTED);
+    TransactionResult result4 = prepareResult(ANY_TEXT_1, ANY_TEXT_5, TransactionState.COMMITTED);
+    List<FakeStorageScanner> storageScanners =
+        stubStorageScan(toScanForStorageFrom(scan), result1, result2, result3, result4);
+    Snapshot.Key key1 = new Snapshot.Key(scan, result1, TABLE_METADATA);
+    Snapshot.Key key2 = new Snapshot.Key(scan, result2, TABLE_METADATA);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    // Act
+    List<Result> results = scanOrGetScanner(scan, scanType, context);
+
+    // Assert
+    assertThat(results)
+        .containsExactly(
+            new FilteredResult(result1, Collections.emptyList(), TABLE_METADATA, false),
+            new FilteredResult(result2, Collections.emptyList(), TABLE_METADATA, false));
+    verify(snapshot).putIntoReadSet(key1, Optional.of(result1));
+    verify(snapshot).putIntoReadSet(key2, Optional.of(result2));
+    verify(snapshot, times(2)).putIntoReadSet(any(), any());
+    verify(snapshot)
+        .putIntoScanSet(scan, Maps.newLinkedHashMap(ImmutableMap.of(key1, result1, key2, result2)));
+    verify(snapshot)
+        .verifyNoOverlap(
+            scan,
+            ImmutableMap.of(key1, result1, key2, result2),
+            scanType == ScanType.SCAN
+                ? ImmutableSet.<Snapshot.Key>of()
+                : ImmutableSet.of(key1, key2));
+
+    // The records of the probe are all committed, so the scan is read only once, with its limit
+    verify(storage).scan(toScanForStorageFrom(scan));
+    verify(storage, never()).scan(Scan.newBuilder(toScanForStorageFrom(scan)).limit(0).build());
+    assertThat(storageScanners).hasSize(1).allMatch(FakeStorageScanner::isClosed);
+  }
+
+  @ParameterizedTest
+  @EnumSource(ScanType.class)
+  void scanOrGetScanner_WithLimitAndFirstRecordRolledBack_ShouldReturnNextRecordsInOrder(
+      ScanType scanType) throws CrudException, ExecutionException {
+    // Arrange
+    Scan scan = Scan.newBuilder(prepareScan()).limit(2).build();
+    TransactionResult result1 = prepareResult(ANY_TEXT_1, ANY_TEXT_2, TransactionState.PREPARED);
+    TransactionResult result2 = prepareResult(ANY_TEXT_1, ANY_TEXT_3, TransactionState.COMMITTED);
+    TransactionResult result3 = prepareResult(ANY_TEXT_1, ANY_TEXT_4, TransactionState.COMMITTED);
+    TransactionResult result4 = prepareResult(ANY_TEXT_1, ANY_TEXT_5, TransactionState.COMMITTED);
+    List<FakeStorageScanner> storageScanners =
+        stubStorageScan(toScanForStorageFrom(scan), result1, result2, result3, result4);
+    Snapshot.Key key1 = new Snapshot.Key(scan, result1, TABLE_METADATA);
+    Snapshot.Key key2 = new Snapshot.Key(scan, result2, TABLE_METADATA);
+    Snapshot.Key key3 = new Snapshot.Key(scan, result3, TABLE_METADATA);
+
+    // The first record is a PREPARED insert, which the recovery rolls back to nothing
+    @SuppressWarnings("unchecked")
+    Future<Void> recoveryFuture = mock(Future.class);
+    when(recoveryExecutor.execute(
+            key1,
+            scan,
+            new TransactionResult(result1),
+            ANY_ID_1,
+            RecoveryExecutor.RecoveryType.RETURN_LATEST_RESULT_AND_RECOVER))
+        .thenReturn(new RecoveryExecutor.Result(key1, Optional.empty(), recoveryFuture, true));
+
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    // Act
+    List<Result> results = scanOrGetScanner(scan, scanType, context);
+
+    // Assert
+    assertThat(results)
+        .containsExactly(
+            new FilteredResult(result2, Collections.emptyList(), TABLE_METADATA, false),
+            new FilteredResult(result3, Collections.emptyList(), TABLE_METADATA, false));
+    verify(recoveryExecutor).execute(any(), any(), any(), any(), any());
+    verify(snapshot).putIntoReadSet(key2, Optional.of(result2));
+    verify(snapshot).putIntoReadSet(key3, Optional.of(result3));
+    verify(snapshot, times(2)).putIntoReadSet(any(), any());
+    verify(snapshot)
+        .putIntoScanSet(scan, Maps.newLinkedHashMap(ImmutableMap.of(key2, result2, key3, result3)));
+    verify(snapshot)
+        .verifyNoOverlap(
+            scan,
+            ImmutableMap.of(key2, result2, key3, result3),
+            scanType == ScanType.SCAN
+                ? ImmutableSet.<Snapshot.Key>of()
+                : ImmutableSet.of(key2, key3));
+
+    // The probe read an uncommitted record, so its records are discarded unprocessed, and the scan
+    // is read again without the limit. The record is recovered only once, verified above
+    InOrder storageInOrder = inOrder(storage);
+    storageInOrder.verify(storage).scan(toScanForStorageFrom(scan));
+    storageInOrder
+        .verify(storage)
+        .scan(Scan.newBuilder(toScanForStorageFrom(scan)).limit(0).build());
+    assertThat(storageScanners).hasSize(2).allMatch(FakeStorageScanner::isClosed);
+  }
+
+  @ParameterizedTest
+  @EnumSource(ScanType.class)
+  void scanOrGetScanner_WithLimitAndConjunction_CommittedRecordNotMatchingConjunction_ShouldSkipIt(
+      ScanType scanType) throws CrudException, ExecutionException {
+    // Arrange
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(ANY_NAMESPACE_NAME)
+            .table(ANY_TABLE_NAME)
+            .partitionKey(Key.ofText(ANY_NAME_1, ANY_TEXT_1))
+            .where(column(ANY_NAME_4).isEqualToInt(ANY_INT_1))
+            .limit(2)
+            .build();
+    Scan scanForStorage =
+        Scan.newBuilder()
+            .namespace(ANY_NAMESPACE_NAME)
+            .table(ANY_TABLE_NAME)
+            .partitionKey(Key.ofText(ANY_NAME_1, ANY_TEXT_1))
+            .where(column(ANY_NAME_4).isEqualToInt(ANY_INT_1))
+            .or(column(Attribute.BEFORE_PREFIX + ANY_NAME_4).isEqualToInt(ANY_INT_1))
+            .consistency(Consistency.LINEARIZABLE)
+            .build();
+
+    // The storage returns the first record because its before-image matches the conjunction, but
+    // the record itself no longer does
+    TransactionResult result1 = prepareResult(ANY_TEXT_2, TransactionState.COMMITTED, ANY_INT_2);
+    TransactionResult result2 = prepareResult(ANY_TEXT_3, TransactionState.COMMITTED, ANY_INT_1);
+    TransactionResult result3 = prepareResult(ANY_TEXT_4, TransactionState.COMMITTED, ANY_INT_1);
+    List<FakeStorageScanner> storageScanners =
+        stubStorageScan(scanForStorage, result1, result2, result3);
+    Snapshot.Key key2 = new Snapshot.Key(scan, result2, TABLE_METADATA);
+    Snapshot.Key key3 = new Snapshot.Key(scan, result3, TABLE_METADATA);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    // Act
+    List<Result> results = scanOrGetScanner(scan, scanType, context);
+
+    // Assert
+    assertThat(results)
+        .containsExactly(
+            new FilteredResult(result2, Collections.emptyList(), TABLE_METADATA, false),
+            new FilteredResult(result3, Collections.emptyList(), TABLE_METADATA, false));
+    verify(snapshot).putIntoReadSet(key2, Optional.of(result2));
+    verify(snapshot).putIntoReadSet(key3, Optional.of(result3));
+    verify(snapshot, times(2)).putIntoReadSet(any(), any());
+    verify(snapshot)
+        .putIntoScanSet(scan, Maps.newLinkedHashMap(ImmutableMap.of(key2, result2, key3, result3)));
+    verify(snapshot)
+        .verifyNoOverlap(
+            scan,
+            ImmutableMap.of(key2, result2, key3, result3),
+            scanType == ScanType.SCAN
+                ? ImmutableSet.<Snapshot.Key>of()
+                : ImmutableSet.of(key2, key3));
+    verifyNoInteractions(recoveryExecutor);
+
+    // The probe read a record that does not match the conjunction as it is, so the scan is read
+    // again without the limit
+    InOrder storageInOrder = inOrder(storage);
+    storageInOrder.verify(storage).scan(Scan.newBuilder(scanForStorage).limit(2).build());
+    storageInOrder.verify(storage).scan(scanForStorage);
+    assertThat(storageScanners).hasSize(2).allMatch(FakeStorageScanner::isClosed);
+  }
+
+  @Test
+  void getScanner_WithLimit_ClosedBeforeReachingLimit_ShouldPutOnlyReturnedRecordsIntoScannerSet()
+      throws CrudException, ExecutionException {
+    // Arrange
+    Scan scan = Scan.newBuilder(prepareScan()).limit(3).build();
+    TransactionResult result1 = prepareResult(ANY_TEXT_1, ANY_TEXT_2, TransactionState.COMMITTED);
+    TransactionResult result2 = prepareResult(ANY_TEXT_1, ANY_TEXT_3, TransactionState.COMMITTED);
+    TransactionResult result3 = prepareResult(ANY_TEXT_1, ANY_TEXT_4, TransactionState.COMMITTED);
+    TransactionResult result4 = prepareResult(ANY_TEXT_1, ANY_TEXT_5, TransactionState.COMMITTED);
+    List<FakeStorageScanner> storageScanners =
+        stubStorageScan(toScanForStorageFrom(scan), result1, result2, result3, result4);
+    Snapshot.Key key1 = new Snapshot.Key(scan, result1, TABLE_METADATA);
+    Snapshot.Key key2 = new Snapshot.Key(scan, result2, TABLE_METADATA);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SERIALIZABLE, false, false);
+
+    // Act
+    List<Result> results = new ArrayList<>();
+    try (TransactionCrudOperable.Scanner transactionScanner = handler.getScanner(scan, context)) {
+      results.add(transactionScanner.one().orElseThrow(AssertionError::new));
+      results.add(transactionScanner.one().orElseThrow(AssertionError::new));
+    }
+
+    // Assert
+    assertThat(results)
+        .containsExactly(
+            new FilteredResult(result1, Collections.emptyList(), TABLE_METADATA, false),
+            new FilteredResult(result2, Collections.emptyList(), TABLE_METADATA, false));
+    verify(snapshot).putIntoReadSet(key1, Optional.of(result1));
+    verify(snapshot).putIntoReadSet(key2, Optional.of(result2));
+    verify(snapshot, times(2)).putIntoReadSet(any(), any());
+    verify(snapshot)
+        .putIntoScannerSet(
+            scan, Maps.newLinkedHashMap(ImmutableMap.of(key1, result1, key2, result2)));
+    verify(snapshot, never()).putIntoScanSet(any(), any());
+    verify(snapshot)
+        .verifyNoOverlap(
+            scan, ImmutableMap.of(key1, result1, key2, result2), ImmutableSet.of(key1, key2));
+    verify(storage).scan(toScanForStorageFrom(scan));
+    assertThat(storageScanners).hasSize(1).allMatch(FakeStorageScanner::isClosed);
+  }
+
+  @Test
+  void getScanner_WithLimit_RecordWrittenBeforeItIsReturned_ShouldNotExemptIt()
+      throws CrudException, ExecutionException {
+    // Arrange
+    Scan scan = Scan.newBuilder(prepareScan()).limit(3).build();
+    TransactionResult result1 = prepareResult(ANY_TEXT_1, ANY_TEXT_2, TransactionState.COMMITTED);
+    TransactionResult result2 = prepareResult(ANY_TEXT_1, ANY_TEXT_3, TransactionState.COMMITTED);
+    TransactionResult result3 = prepareResult(ANY_TEXT_1, ANY_TEXT_4, TransactionState.COMMITTED);
+    stubStorageScan(toScanForStorageFrom(scan), result1, result2, result3);
+    Snapshot.Key key1 = new Snapshot.Key(scan, result1, TABLE_METADATA);
+    Snapshot.Key key2 = new Snapshot.Key(scan, result2, TABLE_METADATA);
+    Snapshot.Key key3 = new Snapshot.Key(scan, result3, TABLE_METADATA);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    // Act
+    try (TransactionCrudOperable.Scanner transactionScanner = handler.getScanner(scan, context)) {
+      assertThat(transactionScanner.one()).isPresent();
+      // The transaction writes the second record after seeing the first one, before the scanner
+      // returns the second one
+      when(snapshot.containsKeyInWriteSet(key2)).thenReturn(true);
+      assertThat(transactionScanner.one()).isPresent();
+      assertThat(transactionScanner.one()).isPresent();
+      assertThat(transactionScanner.one()).isNotPresent();
+    }
+
+    // Assert
+    verify(snapshot)
+        .verifyNoOverlap(
+            scan,
+            ImmutableMap.of(key1, result1, key2, result2, key3, result3),
+            ImmutableSet.of(key1, key3));
+  }
+
+  @ParameterizedTest
+  @EnumSource(ScanType.class)
+  void
+      scanOrGetScanner_WithLimitAndRangeReadToTheEnd_UncommittedRecordInProbe_ShouldUseProbeWithoutReadingAgain(
+          ScanType scanType) throws CrudException, ExecutionException {
+    // Arrange
+    Scan scan = Scan.newBuilder(prepareScan()).limit(5).build();
+    TransactionResult result1 = prepareResult(ANY_TEXT_1, ANY_TEXT_2, TransactionState.PREPARED);
+    TransactionResult result2 = prepareResult(ANY_TEXT_1, ANY_TEXT_3, TransactionState.COMMITTED);
+    TransactionResult result3 = prepareResult(ANY_TEXT_1, ANY_TEXT_4, TransactionState.COMMITTED);
+    List<FakeStorageScanner> storageScanners =
+        stubStorageScan(toScanForStorageFrom(scan), result1, result2, result3);
+    Snapshot.Key key1 = new Snapshot.Key(scan, result1, TABLE_METADATA);
+
+    // The first record is a PREPARED insert, which the recovery rolls back to nothing
+    @SuppressWarnings("unchecked")
+    Future<Void> recoveryFuture = mock(Future.class);
+    when(recoveryExecutor.execute(
+            key1,
+            scan,
+            new TransactionResult(result1),
+            ANY_ID_1,
+            RecoveryExecutor.RecoveryType.RETURN_LATEST_RESULT_AND_RECOVER))
+        .thenReturn(new RecoveryExecutor.Result(key1, Optional.empty(), recoveryFuture, true));
+
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    // Act
+    List<Result> results = scanOrGetScanner(scan, scanType, context);
+
+    // Assert
+    assertThat(results)
+        .containsExactly(
+            new FilteredResult(result2, Collections.emptyList(), TABLE_METADATA, false),
+            new FilteredResult(result3, Collections.emptyList(), TABLE_METADATA, false));
+    verify(recoveryExecutor).execute(any(), any(), any(), any(), any());
+
+    // The probe returned fewer records than the limit, so it read every record in the range, and
+    // its records are used even though one of them is uncommitted
+    verify(storage).scan(toScanForStorageFrom(scan));
+    verify(storage, never()).scan(Scan.newBuilder(toScanForStorageFrom(scan)).limit(0).build());
+    assertThat(storageScanners).hasSize(1).allMatch(FakeStorageScanner::isClosed);
+  }
+
+  @ParameterizedTest
+  @EnumSource(ScanType.class)
+  void
+      scanOrGetScanner_WithLimit_RecordChangedBetweenProbeAndReadWithoutLimit_ShouldUseOnlyRecordsReadWithoutLimit(
+          ScanType scanType) throws CrudException, ExecutionException {
+    // Arrange
+    Scan scan = Scan.newBuilder(prepareScan()).limit(2).build();
+    Scan probeScanForStorage = toScanForStorageFrom(scan);
+    Scan scanForStorage = Scan.newBuilder(probeScanForStorage).limit(0).build();
+    TransactionResult result1 = prepareResult(ANY_TEXT_2, TransactionState.PREPARED, ANY_INT_1);
+    TransactionResult result2Old = prepareResult(ANY_TEXT_3, TransactionState.COMMITTED, ANY_INT_1);
+    TransactionResult result2New = prepareResult(ANY_TEXT_3, TransactionState.COMMITTED, ANY_INT_2);
+    TransactionResult result3 = prepareResult(ANY_TEXT_4, TransactionState.COMMITTED, ANY_INT_1);
+
+    // Another transaction updates the second record between the probe and the read without the
+    // limit
+    when(storage.scan(probeScanForStorage))
+        .thenReturn(new FakeStorageScanner(Arrays.asList(result1, result2Old)));
+    when(storage.scan(scanForStorage))
+        .thenReturn(new FakeStorageScanner(Arrays.asList(result1, result2New, result3)));
+    Snapshot.Key key1 = new Snapshot.Key(scan, result1, TABLE_METADATA);
+    Snapshot.Key key2 = new Snapshot.Key(scan, result2New, TABLE_METADATA);
+    Snapshot.Key key3 = new Snapshot.Key(scan, result3, TABLE_METADATA);
+
+    @SuppressWarnings("unchecked")
+    Future<Void> recoveryFuture = mock(Future.class);
+    when(recoveryExecutor.execute(
+            key1,
+            scan,
+            new TransactionResult(result1),
+            ANY_ID_1,
+            RecoveryExecutor.RecoveryType.RETURN_LATEST_RESULT_AND_RECOVER))
+        .thenReturn(new RecoveryExecutor.Result(key1, Optional.empty(), recoveryFuture, true));
+
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    // Act
+    List<Result> results = scanOrGetScanner(scan, scanType, context);
+
+    // Assert
+    assertThat(results)
+        .containsExactly(
+            new FilteredResult(result2New, Collections.emptyList(), TABLE_METADATA, false),
+            new FilteredResult(result3, Collections.emptyList(), TABLE_METADATA, false));
+    verify(snapshot).putIntoReadSet(key2, Optional.of(result2New));
+    verify(snapshot).putIntoReadSet(key3, Optional.of(result3));
+    verify(snapshot, times(2)).putIntoReadSet(any(), any());
+    verify(snapshot)
+        .putIntoScanSet(
+            scan, Maps.newLinkedHashMap(ImmutableMap.of(key2, result2New, key3, result3)));
+    verify(recoveryExecutor).execute(any(), any(), any(), any(), any());
+  }
+
+  @ParameterizedTest
+  @EnumSource(ScanType.class)
+  void scanOrGetScanner_IndexScanWithLimit_UncommittedRecordInProbe_ShouldReadAgainWithoutLimit(
+      ScanType scanType) throws CrudException, ExecutionException {
+    // Arrange
+    Scan scan = Scan.newBuilder(prepareScanWithIndex()).limit(2).build();
+    Scan probeScanForStorage = toScanForStorageFrom(scan);
+    TransactionResult result1 = prepareResult(ANY_TEXT_1, ANY_TEXT_2, TransactionState.PREPARED);
+    TransactionResult result2 = prepareResult(ANY_TEXT_1, ANY_TEXT_3, TransactionState.COMMITTED);
+    TransactionResult result3 = prepareResult(ANY_TEXT_1, ANY_TEXT_4, TransactionState.COMMITTED);
+    List<FakeStorageScanner> storageScanners =
+        stubStorageScan(probeScanForStorage, result1, result2, result3);
+    Snapshot.Key key1 = new Snapshot.Key(scan, result1, TABLE_METADATA);
+
+    // The recovery rolls the first record back to an index value other than the queried one
+    @SuppressWarnings("unchecked")
+    Future<Void> recoveryFuture = mock(Future.class);
+    when(recoveryExecutor.execute(
+            key1,
+            scan,
+            new TransactionResult(result1),
+            ANY_ID_1,
+            RecoveryExecutor.RecoveryType.RETURN_LATEST_RESULT_AND_RECOVER))
+        .thenReturn(
+            new RecoveryExecutor.Result(
+                key1,
+                Optional.of(prepareResultWithIndexColumnValue(ANY_TEXT_4)),
+                recoveryFuture,
+                true));
+
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    // Act
+    List<Result> results = scanOrGetScanner(scan, scanType, context);
+
+    // Assert
+    assertThat(results)
+        .containsExactly(
+            new FilteredResult(result2, Collections.emptyList(), TABLE_METADATA, false),
+            new FilteredResult(result3, Collections.emptyList(), TABLE_METADATA, false));
+    verify(recoveryExecutor).execute(any(), any(), any(), any(), any());
+    InOrder storageInOrder = inOrder(storage);
+    storageInOrder.verify(storage).scan(probeScanForStorage);
+    storageInOrder.verify(storage).scan(Scan.newBuilder(probeScanForStorage).limit(0).build());
+    assertThat(storageScanners).hasSize(2).allMatch(FakeStorageScanner::isClosed);
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "SNAPSHOT, PARTITION, true",
+    "SNAPSHOT, INDEX, true",
+    "SNAPSHOT, CROSS_PARTITION, true",
+    "READ_COMMITTED, PARTITION, true",
+    "READ_COMMITTED, INDEX, true",
+    "READ_COMMITTED, CROSS_PARTITION, true",
+    "SERIALIZABLE, PARTITION, true",
+    "SERIALIZABLE, INDEX, false",
+    "SERIALIZABLE, CROSS_PARTITION, false",
+  })
+  void scan_WithLimit_ShouldProbeUnlessSerializableAndNotPartitionScan(
+      Isolation isolation, String scanKind, boolean probed)
+      throws CrudException, ExecutionException {
+    // Arrange
+    Scan base;
+    switch (scanKind) {
+      case "PARTITION":
+        base = prepareScan();
+        break;
+      case "INDEX":
+        base = prepareScanWithIndex();
+        break;
+      case "CROSS_PARTITION":
+        base = prepareCrossPartitionScan();
+        break;
+      default:
+        throw new AssertionError();
+    }
+    Scan scan = Scan.newBuilder(base).limit(2).build();
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, isolation, false, false);
+
+    // Act
+    handler.scan(scan, context);
+
+    // Assert
+    verify(storage).scan(ConsensusCommitUtils.prepareScanForStorage(scan, TABLE_METADATA, probed));
+    verify(storage, never())
+        .scan(ConsensusCommitUtils.prepareScanForStorage(scan, TABLE_METADATA, !probed));
+  }
+
+  @Test
+  void getScanner_WithLimitEqualToScanFetchSize_ShouldProbe()
+      throws CrudException, ExecutionException {
+    // Arrange
+    Scan scan = Scan.newBuilder(prepareScan()).limit(SCAN_FETCH_SIZE).build();
+    Scan scanForStorage = toScanForStorageFrom(scan);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    // Act
+    try (TransactionCrudOperable.Scanner transactionScanner = handler.getScanner(scan, context)) {
+      transactionScanner.all();
+    }
+
+    // Assert
+    verify(storage).scan(scanForStorage);
+    verify(storage, never()).scan(Scan.newBuilder(scanForStorage).limit(0).build());
+  }
+
+  @Test
+  void getScanner_WithLimitExceedingScanFetchSize_ShouldReadWithoutLimitOnly()
+      throws CrudException, ExecutionException {
+    // Arrange
+    Scan scan = Scan.newBuilder(prepareScan()).limit(SCAN_FETCH_SIZE + 1).build();
+    Scan scanForStorage = toScanForStorageFrom(scan);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    // Act
+    try (TransactionCrudOperable.Scanner transactionScanner = handler.getScanner(scan, context)) {
+      transactionScanner.all();
+    }
+
+    // Assert
+    verify(storage).scan(Scan.newBuilder(scanForStorage).limit(0).build());
+    verify(storage, never()).scan(scanForStorage);
+  }
+
+  @Test
+  void getScanner_WithLimit_ProbeUsed_ShouldPutRecordIntoReadSetOnlyWhenReturningIt()
+      throws CrudException, ExecutionException {
+    // Arrange
+    Scan scan = Scan.newBuilder(prepareScan()).limit(3).build();
+    TransactionResult result1 = prepareResult(ANY_TEXT_1, ANY_TEXT_2, TransactionState.COMMITTED);
+    TransactionResult result2 = prepareResult(ANY_TEXT_1, ANY_TEXT_3, TransactionState.COMMITTED);
+    TransactionResult result3 = prepareResult(ANY_TEXT_1, ANY_TEXT_4, TransactionState.COMMITTED);
+    List<FakeStorageScanner> storageScanners =
+        stubStorageScan(toScanForStorageFrom(scan), result1, result2, result3);
+    Snapshot.Key key1 = new Snapshot.Key(scan, result1, TABLE_METADATA);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    try (TransactionCrudOperable.Scanner transactionScanner = handler.getScanner(scan, context)) {
+      // Act
+      Optional<Result> first = transactionScanner.one();
+
+      // Assert
+      assertThat(first)
+          .hasValue(new FilteredResult(result1, Collections.emptyList(), TABLE_METADATA, false));
+      // The probe has read all three records, but only the returned one is in the read set
+      assertThat(storageScanners).hasSize(1);
+      verify(snapshot).putIntoReadSet(key1, Optional.of(result1));
+      verify(snapshot, times(1)).putIntoReadSet(any(), any());
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(ScanType.class)
+  void scanOrGetScanner_WithLimit_ReadingProbeFails_ShouldThrowCrudExceptionAndCloseStorageScanner(
+      ScanType scanType) throws ExecutionException, IOException {
+    // Arrange
+    Scan scan = Scan.newBuilder(prepareScan()).limit(2).build();
+    Scan scanForStorage = toScanForStorageFrom(scan);
+    when(storage.scan(scanForStorage)).thenReturn(scanner);
+    when(scanner.one()).thenThrow(new ExecutionException("error"));
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    // Act Assert
+    assertThatThrownBy(() -> scanOrGetScanner(scan, scanType, context))
+        .isInstanceOf(CrudException.class)
+        .hasMessageStartingWith(
+            CoreError.CONSENSUS_COMMIT_SCANNING_RECORDS_FROM_STORAGE_FAILED.buildCode());
+    verify(scanner, times(1)).close();
+    verify(storage, never()).scan(Scan.newBuilder(scanForStorage).limit(0).build());
+  }
+
+  @Test
+  void scan_IndexScanWithLimitAndRetryLimitExceeded_ShouldProbeInEveryAttempt() throws Exception {
+    // Arrange
+    Scan scan = Scan.newBuilder(prepareScanWithIndex()).limit(2).build();
+    Scan probeScanForStorage = toScanForStorageFrom(scan);
+    TransactionResult result1 = prepareResult(ANY_TEXT_1, ANY_TEXT_2, TransactionState.COMMITTED);
+    TransactionResult result2 = prepareResult(ANY_TEXT_1, ANY_TEXT_3, TransactionState.COMMITTED);
+    stubStorageScan(probeScanForStorage, result1, result2);
+
+    // The before-index scan always finds a record that the recovery rolls back
+    Scan expectedBeforeIndexScan = prepareExpectedBeforeIndexScan();
+    TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
+    when(storage.scan(expectedBeforeIndexScan)).thenAnswer(i -> scannerOf(preparedResult));
+    @SuppressWarnings("unchecked")
+    Future<Void> recoveryFuture = mock(Future.class);
+    when(recoveryExecutor.execute(
+            any(Snapshot.Key.class),
+            eq(expectedBeforeIndexScan),
+            eq(preparedResult),
+            eq(ANY_ID_1),
+            eq(RecoveryExecutor.RecoveryType.RETURN_LATEST_RESULT_AND_RECOVER)))
+        .thenReturn(
+            new RecoveryExecutor.Result(
+                new Snapshot.Key(expectedBeforeIndexScan, preparedResult, TABLE_METADATA),
+                Optional.of(preparedResult),
+                recoveryFuture,
+                true));
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    // Act Assert
+    assertThatThrownBy(() -> handler.scan(scan, context))
+        .isInstanceOf(CrudConflictException.class)
+        .hasMessageStartingWith(
+            CoreError.CONSENSUS_COMMIT_BEFORE_INDEX_RECOVERY_RETRY_LIMIT_EXCEEDED.buildCode());
+    verify(storage, times(3)).scan(probeScanForStorage);
+    verify(storage, never()).scan(Scan.newBuilder(probeScanForStorage).limit(0).build());
+    verify(snapshot, never()).putIntoReadSet(any(), any());
   }
 
   @Test
@@ -3224,6 +3867,7 @@ public class CrudHandlerTest {
             tableMetadataManager,
             false,
             true,
+            SCAN_FETCH_SIZE,
             mutationConditionsValidator,
             parallelExecutor);
     Get getWithIndex = prepareGetWithIndex();

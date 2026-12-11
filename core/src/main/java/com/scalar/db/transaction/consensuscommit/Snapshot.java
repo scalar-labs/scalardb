@@ -757,8 +757,10 @@ public class Snapshot {
       boolean notFullyScannedScanner,
       TableMetadata metadata)
       throws ExecutionException, ValidationConflictException {
+    // Read without the limit: the records written by this transaction and the records that no
+    // longer match the conjunctions are skipped below, so the records to compare can lie beyond it
     try (Scanner scanner =
-        storage.scan(ConsensusCommitUtils.prepareScanForStorage(scan, metadata))) {
+        storage.scan(ConsensusCommitUtils.prepareScanForStorage(scan, metadata, false))) {
 
       // Initialize the iterator for the latest scan results
       Optional<Result> latestResult = getNextResult(scanner, scan);
@@ -868,15 +870,9 @@ public class Snapshot {
       return next;
     }
 
-    if (!scan.getConjunctions().isEmpty()) {
-      // Because we also get records whose before images match the conjunctions, we need to check if
-      // the current status of the records actually match the conjunctions.
-      next =
-          next.filter(
-              r ->
-                  ScalarDbUtils.columnsMatchAnyOfConjunctions(
-                      r.getColumns(), scan.getConjunctions()));
-    }
+    // Because we also get records whose before images match the conjunctions, we need to check if
+    // the current status of the records actually match the conjunctions.
+    next = next.filter(r -> ConsensusCommitUtils.matchesConjunctions(r.getColumns(), scan));
 
     return next.isPresent() ? next : getNextResult(scanner, scan);
   }
@@ -913,15 +909,10 @@ public class Snapshot {
             .get(ConsensusCommitUtils.prepareGetForStorage(get, metadata))
             .map(TransactionResult::new);
 
-    if (!get.getConjunctions().isEmpty()) {
-      // Because we also get records whose before images match the conjunctions, we need to check if
-      // the current status of the records actually match the conjunctions.
-      latestResult =
-          latestResult.filter(
-              r ->
-                  ScalarDbUtils.columnsMatchAnyOfConjunctions(
-                      r.getColumns(), get.getConjunctions()));
-    }
+    // Because we also get records whose before images match the conjunctions, we need to check if
+    // the current status of the records actually match the conjunctions.
+    latestResult =
+        latestResult.filter(r -> ConsensusCommitUtils.matchesConjunctions(r.getColumns(), get));
 
     if (isChanged(latestResult, originalResult)) {
       throwExceptionDueToAntiDependency();
