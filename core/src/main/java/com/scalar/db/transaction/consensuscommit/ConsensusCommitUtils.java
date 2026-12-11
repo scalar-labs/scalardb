@@ -711,6 +711,19 @@ public final class ConsensusCommitUtils {
   }
 
   /**
+   * Returns whether the specified columns match the conjunctions of the specified selection. A
+   * selection without conjunctions matches any columns.
+   *
+   * @param columns the columns to check
+   * @param selection the selection whose conjunctions the columns are checked against
+   * @return whether the columns match the conjunctions of the selection
+   */
+  static boolean matchesConjunctions(Map<String, Column<?>> columns, Selection selection) {
+    return selection.getConjunctions().isEmpty()
+        || ScalarDbUtils.columnsMatchAnyOfConjunctions(columns, selection.getConjunctions());
+  }
+
+  /**
    * Converts a Get with index into an equivalent Scan with index (same index key, conjunctions,
    * consistency, and attributes, with no limit).
    *
