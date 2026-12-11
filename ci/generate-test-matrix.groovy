@@ -360,10 +360,6 @@ static def selectTests(expandedTests) {
     if (tokens.isEmpty()) {
         failWith("TESTS is empty. Use 'all' to run everything.")
     }
-    if (tokens.contains('all')) {
-        return expandedTests
-    }
-
     def storages = expandedTests.collect { it.storage }.toSet()
     def categories = expandedTests.collect { it.test_category }.toSet()
     def versionsByStorage = expandedTests.groupBy { it.storage }
@@ -372,6 +368,10 @@ static def selectTests(expandedTests) {
     def labelsToKeep = [] as Set
 
     tokens.each { token ->
+        if (token == 'all') {
+            labelsToKeep.addAll(expandedTests*.label)
+            return
+        }
         if (token == 'basic') {
             labelsToKeep.addAll(basicLabels())
             return
