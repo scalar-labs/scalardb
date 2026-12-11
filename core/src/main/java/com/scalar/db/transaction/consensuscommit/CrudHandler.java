@@ -434,13 +434,7 @@ public class CrudHandler {
 
     // Because we also get records whose before images match the conjunctions, we need to check if
     // the current status of the records actually match the conjunctions.
-    if (!selection.getConjunctions().isEmpty()) {
-      ret =
-          ret.filter(
-              r ->
-                  ScalarDbUtils.columnsMatchAnyOfConjunctions(
-                      r.getColumns(), selection.getConjunctions()));
-    }
+    ret = ret.filter(r -> ConsensusCommitUtils.matchesConjunctions(r.getColumns(), selection));
 
     return new RecoveredResult(ret, indexKeyFilteredOut);
   }
@@ -970,9 +964,7 @@ public class CrudHandler {
       if (!new TransactionResult(record).isCommitted()) {
         return false;
       }
-      if (!scan.getConjunctions().isEmpty()
-          && !ScalarDbUtils.columnsMatchAnyOfConjunctions(
-              record.getColumns(), scan.getConjunctions())) {
+      if (!ConsensusCommitUtils.matchesConjunctions(record.getColumns(), scan)) {
         return false;
       }
     }
