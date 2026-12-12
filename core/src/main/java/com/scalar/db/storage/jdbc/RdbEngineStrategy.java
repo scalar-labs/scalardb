@@ -584,6 +584,18 @@ public interface RdbEngineStrategy {
   }
 
   /**
+   * Returns whether the JDBC driver needs a transaction to read the records of a query one fetch at
+   * a time. When this method returns true, a query outside a transaction reads all its records at
+   * once, so a scan that may need more than one fetch is read in a transaction.
+   *
+   * @return true if the driver needs a transaction to read the records of a query one fetch at a
+   *     time, false otherwise
+   */
+  default boolean requiresTransactionToFetchIncrementally() {
+    return false;
+  }
+
+  /**
    * Returns the highest isolation level supported by the underlying database.
    *
    * @return the highest isolation level
