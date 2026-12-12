@@ -84,7 +84,10 @@ public class ScannerImpl extends AbstractScanner {
 
     if (commitAndCloseConnectionOnClose) {
       try {
-        connection.commit();
+        // A scan in autocommit has no transaction to commit
+        if (!connection.getAutoCommit()) {
+          connection.commit();
+        }
       } catch (SQLException e) {
         try {
           connection.rollback();
