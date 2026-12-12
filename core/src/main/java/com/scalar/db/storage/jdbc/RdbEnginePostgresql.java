@@ -513,6 +513,12 @@ class RdbEnginePostgresql extends AbstractRdbEngine {
   }
 
   @Override
+  public boolean requiresTransactionToFetchIncrementally() {
+    // The PostgreSQL driver reads the records of a query with a cursor only when autocommit is off
+    return true;
+  }
+
+  @Override
   public String tryAddIfNotExistsToCreateIndexSql(String createIndexSql) {
     return createIndexSql.replace("CREATE INDEX", "CREATE INDEX IF NOT EXISTS");
   }
