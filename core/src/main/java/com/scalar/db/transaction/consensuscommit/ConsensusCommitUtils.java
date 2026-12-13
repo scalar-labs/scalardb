@@ -665,6 +665,14 @@ public final class ConsensusCommitUtils {
    * Converts a single conjunction to its before-image equivalent. Primary key conditions are kept
    * as-is, while non-primary-key conditions are converted to use before image columns.
    *
+   * <p>A before image column is NULL both when the before image has NULL for the column and when
+   * the record has no before image, as a committed record and a record being inserted do. So a
+   * converted conjunction whose converted conditions are all IS NULL would match every record
+   * without a before image, although such a record has no before image to match it. Such a
+   * conjunction therefore also requires the record to have a before image, which the record has if
+   * and only if {@code before_tx_version} is not NULL: the prepare phase writes {@code
+   * before_tx_version} whenever it writes a before image (see {@code PrepareMutationComposer}).
+   *
    * @param conjunction the conjunction to convert
    * @param metadata the table metadata of the target table
    * @param convertIndexedColumns whether to convert conditions on indexed columns
@@ -672,7 +680,9 @@ public final class ConsensusCommitUtils {
    */
   private static AndConditionSet convertConjunctionToBeforeImage(
       Selection.Conjunction conjunction, TableMetadata metadata, boolean convertIndexedColumns) {
-    Set<ConditionalExpression> conditions = new HashSet<>(conjunction.getConditions().size());
+    Set<ConditionalExpression> conditions = new HashSet<>(conjunction.getConditions().size() + 1);
+    boolean hasConvertedCondition = false;
+    boolean hasConvertedConditionOtherThanIsNull = false;
     for (ConditionalExpression condition : conjunction.getConditions()) {
       String columnName = condition.getColumn().getName();
 
@@ -705,6 +715,16 @@ public final class ConsensusCommitUtils {
       }
 
       conditions.add(convertedCondition);
+      hasConvertedCondition = true;
+      if (condition.getOperator() != ConditionalExpression.Operator.IS_NULL) {
+        hasConvertedConditionOtherThanIsNull = true;
+      }
+    }
+
+    // A conjunction without converted conditions is the same as the original one, so it matches a
+    // record without a before image only when the original one does
+    if (hasConvertedCondition && !hasConvertedConditionOtherThanIsNull) {
+      conditions.add(ConditionBuilder.column(Attribute.BEFORE_VERSION).isNotNullInt());
     }
 
     return ConditionSetBuilder.andConditionSet(conditions).build();
