@@ -200,6 +200,23 @@ public class ConsensusCommitSpecificIntegrationTestWithObjectStorage
   @Override
   @Disabled("Object Storage does not support index-related operations")
   public void
+      scan_ScanAllWithIsNullConditionOnIndexedColumn_ForPreparedRecordWithoutBeforeImageNotMatchingCondition_ShouldNotReturnRecord(
+          Isolation isolation) {}
+
+  @Override
+  @Disabled("Object Storage does not support index-related operations")
+  public void
+      commit_ScanAllWithIsNullConditionOnIndexedColumn_PreparedRecordWithoutBeforeImageNotMatchingConditionWrittenAfterScan_ShouldCommitProperly() {}
+
+  @Override
+  @Disabled("Object Storage does not support index-related operations")
+  public void
+      scan_ScanAllWithIsNullConditionOnIndexedColumn_ForPreparedRecordWhoseBeforeImageMatchesConditionWhenCoordinatorStateAborted_ShouldRollBackAndReturnRecord(
+          Isolation isolation) {}
+
+  @Override
+  @Disabled("Object Storage does not support index-related operations")
+  public void
       getScanner_ScanAllWithIndexConditionForPreparedWhenCoordinatorStateNotExistAndNotExpired_ShouldThrowException(
           Isolation isolation) {}
 
