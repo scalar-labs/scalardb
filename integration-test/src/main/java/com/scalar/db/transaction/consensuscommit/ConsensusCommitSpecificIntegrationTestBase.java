@@ -9324,6 +9324,343 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
   }
 
   @ParameterizedTest
+  @EnumSource(
+      value = Isolation.class,
+      names = {"SNAPSHOT", "SERIALIZABLE"})
+  void
+      scan_WithIsNullConjunction_ForPreparedRecordWithoutBeforeImageNotMatchingConjunction_ShouldNotReturnRecord(
+          Isolation isolation) throws TransactionException, ExecutionException {
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(isolation);
+    manager.insert(
+        Insert.newBuilder()
+            .namespace(namespace1)
+            .table(TABLE_1)
+            .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+            .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 0))
+            .intValue(BALANCE, INITIAL_BALANCE)
+            .build());
+
+    // A record that another transaction is inserting with a value that does not match the
+    // conjunction. Its transaction is neither expired nor has a Coordinator state
+    populatePreparedRecord(
+        Put.newBuilder()
+            .namespace(namespace1)
+            .table(TABLE_1)
+            .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+            .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 1))
+            .intValue(BALANCE, INITIAL_BALANCE)
+            .textValue(SOME_COLUMN, "x")
+            .build(),
+        null,
+        System.currentTimeMillis());
+
+    // Act
+    DistributedTransaction transaction = manager.begin();
+    List<Result> results =
+        transaction.scan(
+            Scan.newBuilder()
+                .namespace(namespace1)
+                .table(TABLE_1)
+                .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+                .where(column(SOME_COLUMN).isNullText())
+                .build());
+    transaction.commit();
+
+    // Assert
+    assertThat(results).hasSize(1);
+    assertThat(results.get(0).getInt(ACCOUNT_ID)).isEqualTo(0);
+    assertThat(results.get(0).getInt(ACCOUNT_TYPE)).isEqualTo(0);
+    assertThat(results.get(0).isNull(SOME_COLUMN)).isTrue();
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = Isolation.class,
+      names = {"SNAPSHOT", "SERIALIZABLE"})
+  void
+      get_WithIsNullConjunction_ForPreparedRecordWithoutBeforeImageNotMatchingConjunction_ShouldNotReturnRecord(
+          Isolation isolation) throws TransactionException, ExecutionException {
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(isolation);
+
+    // A record that another transaction is inserting with a value that does not match the
+    // conjunction. Its transaction is neither expired nor has a Coordinator state
+    populatePreparedRecord(
+        Put.newBuilder()
+            .namespace(namespace1)
+            .table(TABLE_1)
+            .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+            .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 1))
+            .intValue(BALANCE, INITIAL_BALANCE)
+            .textValue(SOME_COLUMN, "x")
+            .build(),
+        null,
+        System.currentTimeMillis());
+
+    // Act
+    DistributedTransaction transaction = manager.begin();
+    Optional<Result> result =
+        transaction.get(
+            Get.newBuilder()
+                .namespace(namespace1)
+                .table(TABLE_1)
+                .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+                .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 1))
+                .where(column(SOME_COLUMN).isNullText())
+                .build());
+    transaction.commit();
+
+    // Assert
+    assertThat(result).isNotPresent();
+  }
+
+  @ParameterizedTest
+  @EnumSource(Isolation.class)
+  public void
+      scan_ScanAllWithIsNullConditionOnIndexedColumn_ForPreparedRecordWithoutBeforeImageNotMatchingCondition_ShouldNotReturnRecord(
+          Isolation isolation) throws TransactionException, ExecutionException {
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(isolation);
+    manager.insert(
+        Insert.newBuilder()
+            .namespace(namespace1)
+            .table(TABLE_1)
+            .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+            .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 0))
+            .build());
+
+    // A record that another transaction is inserting in another partition with a value that does
+    // not match the condition. Its transaction is neither expired nor has a Coordinator state
+    populatePreparedRecord(
+        Put.newBuilder()
+            .namespace(namespace1)
+            .table(TABLE_1)
+            .partitionKey(Key.ofInt(ACCOUNT_ID, 1))
+            .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 0))
+            .intValue(BALANCE, INITIAL_BALANCE)
+            .build(),
+        null,
+        System.currentTimeMillis());
+
+    // Act
+    DistributedTransaction transaction = manager.begin();
+    List<Result> results =
+        transaction.scan(
+            Scan.newBuilder()
+                .namespace(namespace1)
+                .table(TABLE_1)
+                .all()
+                .where(column(BALANCE).isNullInt())
+                .build());
+    // Roll back instead of committing, so that the validation in SERIALIZABLE does not depend on
+    // the order of the records that a cross-partition scan returns
+    transaction.rollback();
+
+    // Assert
+    assertThat(results).hasSize(1);
+    assertThat(results.get(0).getInt(ACCOUNT_ID)).isEqualTo(0);
+    assertThat(results.get(0).getInt(ACCOUNT_TYPE)).isEqualTo(0);
+    assertThat(results.get(0).isNull(BALANCE)).isTrue();
+  }
+
+  @ParameterizedTest
+  @MethodSource("isolationAndReadOnlyMode")
+  void
+      scan_WithIsNullConjunction_ForPreparedRecordWhoseBeforeImageMatchesConjunction_ShouldReturnRecordAfterLazyRecovery(
+          Isolation isolation, boolean readOnly)
+          throws TransactionException, ExecutionException, CoordinatorException {
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(isolation);
+    manager.mutate(
+        Arrays.asList(
+            Insert.newBuilder()
+                .namespace(namespace1)
+                .table(TABLE_1)
+                .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+                .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 0))
+                .intValue(BALANCE, INITIAL_BALANCE)
+                .build(),
+            Insert.newBuilder()
+                .namespace(namespace1)
+                .table(TABLE_1)
+                .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+                .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 1))
+                .intValue(BALANCE, INITIAL_BALANCE)
+                .build()));
+
+    // A record that an aborted transaction updated to a value that does not match the conjunction.
+    // Its before image matches the conjunction
+    populateAbortedUpdateOfSomeColumn(readRecordFromStorage(0, 1));
+
+    // Act
+    DistributedTransaction transaction = begin(manager, readOnly);
+    List<Result> results =
+        transaction.scan(
+            Scan.newBuilder()
+                .namespace(namespace1)
+                .table(TABLE_1)
+                .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+                .where(column(SOME_COLUMN).isNullText())
+                .build());
+    transaction.commit();
+
+    // Assert
+    assertThat(results).hasSize(2);
+    assertThat(results.get(0).getInt(ACCOUNT_TYPE)).isEqualTo(0);
+    assertThat(results.get(0).isNull(SOME_COLUMN)).isTrue();
+    assertThat(results.get(1).getInt(ACCOUNT_TYPE)).isEqualTo(1);
+    assertThat(results.get(1).isNull(SOME_COLUMN)).isTrue();
+  }
+
+  @ParameterizedTest
+  @MethodSource("isolationAndReadOnlyMode")
+  void
+      scan_WithIsNullConjunction_ForPreparedRecordWhoseBeforeImageIsRecordWithoutTransactionMetadata_ShouldReturnRecordAfterLazyRecovery(
+          Isolation isolation, boolean readOnly)
+          throws TransactionException, ExecutionException, CoordinatorException {
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(isolation);
+
+    // A record without transaction metadata, as a table has after it is imported
+    originalStorage.put(
+        Put.newBuilder()
+            .namespace(namespace1)
+            .table(TABLE_1)
+            .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+            .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 1))
+            .intValue(BALANCE, INITIAL_BALANCE)
+            .build());
+
+    // An aborted transaction updated the record to a value that does not match the conjunction.
+    // Its before image has 0 for before_tx_version and NULL for before_tx_id
+    populateAbortedUpdateOfSomeColumn(readRecordFromStorage(0, 1));
+
+    // Act
+    DistributedTransaction transaction = begin(manager, readOnly);
+    List<Result> results =
+        transaction.scan(
+            Scan.newBuilder()
+                .namespace(namespace1)
+                .table(TABLE_1)
+                .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+                .where(column(SOME_COLUMN).isNullText())
+                .build());
+    transaction.commit();
+
+    // Assert
+    assertThat(results).hasSize(1);
+    assertThat(results.get(0).getInt(ACCOUNT_TYPE)).isEqualTo(1);
+    assertThat(results.get(0).isNull(SOME_COLUMN)).isTrue();
+  }
+
+  @Test
+  public void
+      commit_ScanAllWithIsNullConditionOnIndexedColumn_PreparedRecordWithoutBeforeImageNotMatchingConditionWrittenAfterScan_ShouldCommitProperly()
+          throws TransactionException, ExecutionException {
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(Isolation.SERIALIZABLE);
+    manager.insert(
+        Insert.newBuilder()
+            .namespace(namespace1)
+            .table(TABLE_1)
+            .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+            .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 0))
+            .build());
+
+    DistributedTransaction transaction = manager.begin();
+    List<Result> results =
+        transaction.scan(
+            Scan.newBuilder()
+                .namespace(namespace1)
+                .table(TABLE_1)
+                .all()
+                .where(column(BALANCE).isNullInt())
+                .build());
+
+    // After the scan, another transaction starts inserting a record in another partition with a
+    // value that does not match the condition. Its transaction is neither expired nor has a
+    // Coordinator state
+    populatePreparedRecord(
+        Put.newBuilder()
+            .namespace(namespace1)
+            .table(TABLE_1)
+            .partitionKey(Key.ofInt(ACCOUNT_ID, 1))
+            .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 0))
+            .intValue(BALANCE, INITIAL_BALANCE)
+            .build(),
+        null,
+        System.currentTimeMillis());
+
+    // Act Assert
+    assertThatCode(transaction::commit).doesNotThrowAnyException();
+
+    assertThat(results).hasSize(1);
+    assertThat(results.get(0).getInt(ACCOUNT_ID)).isEqualTo(0);
+    assertThat(results.get(0).getInt(ACCOUNT_TYPE)).isEqualTo(0);
+  }
+
+  @ParameterizedTest
+  @EnumSource(Isolation.class)
+  public void
+      scan_ScanAllWithIsNullConditionOnIndexedColumn_ForPreparedRecordWhoseBeforeImageMatchesConditionWhenCoordinatorStateAborted_ShouldRollBackAndReturnRecord(
+          Isolation isolation)
+          throws TransactionException, ExecutionException, CoordinatorException {
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(isolation);
+    manager.mutate(
+        Arrays.asList(
+            Insert.newBuilder()
+                .namespace(namespace1)
+                .table(TABLE_1)
+                .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+                .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 0))
+                .build(),
+            Insert.newBuilder()
+                .namespace(namespace1)
+                .table(TABLE_1)
+                .partitionKey(Key.ofInt(ACCOUNT_ID, 1))
+                .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 0))
+                .build()));
+
+    // An aborted transaction updated the record in partition 1 to a value that does not match the
+    // condition. Only the check on the before-image index finds the record, since the main scan
+    // does not convert the condition on the indexed column
+    String transactionId =
+        populatePreparedRecord(
+            Put.newBuilder()
+                .namespace(namespace1)
+                .table(TABLE_1)
+                .partitionKey(Key.ofInt(ACCOUNT_ID, 1))
+                .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 0))
+                .intValue(BALANCE, INITIAL_BALANCE)
+                .build(),
+            readRecordFromStorage(1, 0),
+            System.currentTimeMillis());
+    coordinator.putState(
+        new CoordinatorStateAccessor.State(
+            transactionId, TransactionState.ABORTED, System.currentTimeMillis()));
+
+    // Act
+    DistributedTransaction transaction = manager.begin();
+    List<Result> results =
+        transaction.scan(
+            Scan.newBuilder()
+                .namespace(namespace1)
+                .table(TABLE_1)
+                .all()
+                .where(column(BALANCE).isNullInt())
+                .build());
+    // Roll back instead of committing, so that the validation in SERIALIZABLE does not depend on
+    // the order of the records that a cross-partition scan returns
+    transaction.rollback();
+
+    // Assert
+    assertThat(results).extracting(r -> r.getInt(ACCOUNT_ID)).containsExactlyInAnyOrder(0, 1);
+    assertThat(results).allMatch(r -> r.isNull(BALANCE));
+  }
+
+  @ParameterizedTest
   @EnumSource(Isolation.class)
   void
       commit_ConflictingExternalUpdate_DifferentGetButSameRecordReturned_ShouldThrowShouldBehaveCorrectly(
@@ -12218,6 +12555,64 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
         // retry
       }
     }
+  }
+
+  /**
+   * Writes the record that a transaction prepares for the given put, as the transaction does in its
+   * prepare phase. No coordinator state record is created for it.
+   *
+   * @param put the put that the transaction prepares
+   * @param current the record that the transaction read for the key, or null if the record does not
+   *     exist, in which case the prepared record has no before image
+   * @param preparedAt the prepared time of the transaction
+   * @return the ID of the transaction
+   */
+  private String populatePreparedRecord(Put put, @Nullable Result current, long preparedAt)
+      throws ExecutionException {
+    String transactionId = UUID.randomUUID().toString();
+    PrepareMutationComposer prepareMutationComposer =
+        new PrepareMutationComposer(
+            transactionId, preparedAt, new TransactionTableMetadataManager(admin, 0));
+    prepareMutationComposer.add(put, current == null ? null : new TransactionResult(current));
+    originalStorage.mutate(prepareMutationComposer.get());
+    return transactionId;
+  }
+
+  /**
+   * Writes the record that a transaction prepares for updating {@code some_column} of the given
+   * record to a non-NULL value, and the ABORTED coordinator state of the transaction.
+   *
+   * @param current the record that the transaction read
+   */
+  private void populateAbortedUpdateOfSomeColumn(Result current)
+      throws ExecutionException, CoordinatorException {
+    String transactionId =
+        populatePreparedRecord(
+            Put.newBuilder()
+                .namespace(namespace1)
+                .table(TABLE_1)
+                .partitionKey(Key.ofInt(ACCOUNT_ID, current.getInt(ACCOUNT_ID)))
+                .clusteringKey(Key.ofInt(ACCOUNT_TYPE, current.getInt(ACCOUNT_TYPE)))
+                .textValue(SOME_COLUMN, "x")
+                .build(),
+            current,
+            System.currentTimeMillis());
+    coordinator.putState(
+        new CoordinatorStateAccessor.State(
+            transactionId, TransactionState.ABORTED, System.currentTimeMillis()));
+  }
+
+  private Result readRecordFromStorage(int accountId, int accountType) throws ExecutionException {
+    Optional<Result> result =
+        originalStorage.get(
+            Get.newBuilder()
+                .namespace(namespace1)
+                .table(TABLE_1)
+                .partitionKey(Key.ofInt(ACCOUNT_ID, accountId))
+                .clusteringKey(Key.ofInt(ACCOUNT_TYPE, accountType))
+                .build());
+    assertThat(result).isPresent();
+    return result.get();
   }
 
   private String populatePreparedRecordAndCoordinatorStateRecord(
