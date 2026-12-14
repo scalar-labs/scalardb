@@ -1,6 +1,10 @@
-// SPIKE: resolves dependencies and plugins from Google's Maven Central mirror first. A module the
-// mirror does not have (404) falls back to the repositories the build declares.
+// SPIKE: points every Maven Central repository at Google's mirror and appends Central after all the
+// repositories a project declares. A module that is not on Central, such as gradle-license-report on the
+// Plugin Portal, then never costs a Central request, and Central serves only what no other repository has,
+// such as a release the mirror has not copied yet. A 429 from Central fails the build where a 404 would
+// fall through to the next repository, so Central has to be the last one asked.
 def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+def central = 'https://repo.maven.apache.org/maven2'
 
 beforeSettings { settings ->
     settings.pluginManagement.repositories {
@@ -12,17 +16,20 @@ beforeSettings { settings ->
     }
 }
 
-allprojects {
-    buildscript.repositories {
-        maven {
-            name = 'MavenCentralMirror'
-            url = mirror
+allprojects { project ->
+    def redirected = false
+    project.repositories.withType(MavenArtifactRepository).configureEach { repository ->
+        if (repository.name != 'MavenCentralLast' && repository.url.toString().startsWith(central)) {
+            repository.url = mirror
+            redirected = true
         }
     }
-    repositories {
-        maven {
-            name = 'MavenCentralMirror'
-            url = mirror
+    project.afterEvaluate {
+        if (redirected) {
+            project.repositories.maven {
+                name = 'MavenCentralLast'
+                url = central
+            }
         }
     }
 }

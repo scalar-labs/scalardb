@@ -168,13 +168,9 @@ jobs:
         if: always()
         shell: bash
         run: |
-          descriptors=$(ls -d "${GRADLE_USER_HOME:-$HOME/.gradle}"/caches/modules-2/metadata-*/descriptors 2>/dev/null | head -n 1)
-          [ -n "$descriptors" ] || { echo "SPIKE-CENSUS no descriptors"; exit 0; }
-          find "$descriptors" -mindepth 4 -maxdepth 4 -type d | awk -F/ '{print $NF}' | sort | uniq -c | while read -r count hash; do
-            sample=$(find "$descriptors" -mindepth 4 -maxdepth 4 -type d -name "$hash" | head -n 1)
-            url=$(grep -aoh -m1 -E 'https?://[a-zA-Z0-9./_-]+' -r "$sample" | head -n 1)
-            echo "SPIKE-CENSUS ${count} modules from repository ${hash} (sample: ${sample#$descriptors/}, url: ${url:-none})"
-          done
+          urls=$(ls "${GRADLE_USER_HOME:-$HOME/.gradle}"/caches/modules-2/metadata-*/resource-at-url.bin 2>/dev/null | head -n 1 || true)
+          [ -n "$urls" ] || { echo "SPIKE-CENSUS no resource-at-url.bin"; exit 0; }
+          grep -aoE "https?://[a-zA-Z0-9.-]+/" "$urls" | sort | uniq -c | sed "s/^ */SPIKE-CENSUS /" || true
 
   dockerfile-lint:
     name: Lint dockerfiles
@@ -212,13 +208,9 @@ jobs:
         if: always()
         shell: bash
         run: |
-          descriptors=$(ls -d "${GRADLE_USER_HOME:-$HOME/.gradle}"/caches/modules-2/metadata-*/descriptors 2>/dev/null | head -n 1)
-          [ -n "$descriptors" ] || { echo "SPIKE-CENSUS no descriptors"; exit 0; }
-          find "$descriptors" -mindepth 4 -maxdepth 4 -type d | awk -F/ '{print $NF}' | sort | uniq -c | while read -r count hash; do
-            sample=$(find "$descriptors" -mindepth 4 -maxdepth 4 -type d -name "$hash" | head -n 1)
-            url=$(grep -aoh -m1 -E 'https?://[a-zA-Z0-9./_-]+' -r "$sample" | head -n 1)
-            echo "SPIKE-CENSUS ${count} modules from repository ${hash} (sample: ${sample#$descriptors/}, url: ${url:-none})"
-          done
+          urls=$(ls "${GRADLE_USER_HOME:-$HOME/.gradle}"/caches/modules-2/metadata-*/resource-at-url.bin 2>/dev/null | head -n 1 || true)
+          [ -n "$urls" ] || { echo "SPIKE-CENSUS no resource-at-url.bin"; exit 0; }
+          grep -aoE "https?://[a-zA-Z0-9.-]+/" "$urls" | sort | uniq -c | sed "s/^ */SPIKE-CENSUS /" || true
 
   # Identify which integration tests to run, then extract the `ci/tests-config.yaml` into a matrix of jobs to be ingested by the `integration-test` job
   integration-test-jobs-planner:
@@ -495,13 +487,9 @@ jobs:
         if: always()
         shell: bash
         run: |
-          descriptors=$(ls -d "${GRADLE_USER_HOME:-$HOME/.gradle}"/caches/modules-2/metadata-*/descriptors 2>/dev/null | head -n 1)
-          [ -n "$descriptors" ] || { echo "SPIKE-CENSUS no descriptors"; exit 0; }
-          find "$descriptors" -mindepth 4 -maxdepth 4 -type d | awk -F/ '{print $NF}' | sort | uniq -c | while read -r count hash; do
-            sample=$(find "$descriptors" -mindepth 4 -maxdepth 4 -type d -name "$hash" | head -n 1)
-            url=$(grep -aoh -m1 -E 'https?://[a-zA-Z0-9./_-]+' -r "$sample" | head -n 1)
-            echo "SPIKE-CENSUS ${count} modules from repository ${hash} (sample: ${sample#$descriptors/}, url: ${url:-none})"
-          done
+          urls=$(ls "${GRADLE_USER_HOME:-$HOME/.gradle}"/caches/modules-2/metadata-*/resource-at-url.bin 2>/dev/null | head -n 1 || true)
+          [ -n "$urls" ] || { echo "SPIKE-CENSUS no resource-at-url.bin"; exit 0; }
+          grep -aoE "https?://[a-zA-Z0-9.-]+/" "$urls" | sort | uniq -c | sed "s/^ */SPIKE-CENSUS /" || true
 
   aggregate-test-reports:
     if: ${{ always() && needs.integration-test-jobs-planner.result == 'success' && needs.integration-test-jobs-planner.outputs.report_groups != '[]' }}
@@ -620,13 +608,9 @@ jobs:
         if: always()
         shell: bash
         run: |
-          descriptors=$(ls -d "${GRADLE_USER_HOME:-$HOME/.gradle}"/caches/modules-2/metadata-*/descriptors 2>/dev/null | head -n 1)
-          [ -n "$descriptors" ] || { echo "SPIKE-CENSUS no descriptors"; exit 0; }
-          find "$descriptors" -mindepth 4 -maxdepth 4 -type d | awk -F/ '{print $NF}' | sort | uniq -c | while read -r count hash; do
-            sample=$(find "$descriptors" -mindepth 4 -maxdepth 4 -type d -name "$hash" | head -n 1)
-            url=$(grep -aoh -m1 -E 'https?://[a-zA-Z0-9./_-]+' -r "$sample" | head -n 1)
-            echo "SPIKE-CENSUS ${count} modules from repository ${hash} (sample: ${sample#$descriptors/}, url: ${url:-none})"
-          done
+          urls=$(ls "${GRADLE_USER_HOME:-$HOME/.gradle}"/caches/modules-2/metadata-*/resource-at-url.bin 2>/dev/null | head -n 1 || true)
+          [ -n "$urls" ] || { echo "SPIKE-CENSUS no resource-at-url.bin"; exit 0; }
+          grep -aoE "https?://[a-zA-Z0-9.-]+/" "$urls" | sort | uniq -c | sed "s/^ */SPIKE-CENSUS /" || true
 
   merge-artifacts:
     if: always()
