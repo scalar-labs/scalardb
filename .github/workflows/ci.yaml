@@ -110,6 +110,15 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6.4.1
+        with:
+          cache-disabled: true
+
+      - name: SPIKE - Use the Maven Central mirror
+        shell: bash
+        run: |
+          init_dir="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$init_dir"
+          cp .github/gradle/maven-central-mirror.init.gradle "$init_dir/a-maven-central-mirror.init.gradle"
 
       - name: Execute Gradle 'check' task
         id: run-gradle-check
@@ -155,6 +164,18 @@ jobs:
           name: ${{ steps.run-gradle-check.outcome == 'success' && 'success' || 'failure' }}_gradle_spotbugs_reports_${{ env.ARTIFACT_SUFFIX }}
           path: /tmp/gradle_spotbugs_reports
 
+      - name: SPIKE - Count resolved modules per repository
+        if: always()
+        shell: bash
+        run: |
+          descriptors=$(ls -d "${GRADLE_USER_HOME:-$HOME/.gradle}"/caches/modules-2/metadata-*/descriptors 2>/dev/null | head -n 1)
+          [ -n "$descriptors" ] || { echo "SPIKE-CENSUS no descriptors"; exit 0; }
+          find "$descriptors" -mindepth 4 -maxdepth 4 -type d | awk -F/ '{print $NF}' | sort | uniq -c | while read -r count hash; do
+            sample=$(find "$descriptors" -mindepth 4 -maxdepth 4 -type d -name "$hash" | head -n 1)
+            url=$(grep -aoh -m1 -E 'https?://[a-zA-Z0-9./_-]+' -r "$sample" | head -n 1)
+            echo "SPIKE-CENSUS ${count} modules from repository ${hash} (sample: ${sample#$descriptors/}, url: ${url:-none})"
+          done
+
   dockerfile-lint:
     name: Lint dockerfiles
     runs-on: ubuntu-latest
@@ -171,12 +192,33 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6.4.1
+        with:
+          cache-disabled: true
+
+      - name: SPIKE - Use the Maven Central mirror
+        shell: bash
+        run: |
+          init_dir="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$init_dir"
+          cp .github/gradle/maven-central-mirror.init.gradle "$init_dir/a-maven-central-mirror.init.gradle"
 
       - name: Dockerfile Lint for ScalarDB Schema Loader
         run: ./gradlew schema-loader:dockerfileLint
 
       - name: Dockerfile Lint for ScalarDB Data Loader CLI
         run: ./gradlew data-loader:cli:dockerfileLint
+
+      - name: SPIKE - Count resolved modules per repository
+        if: always()
+        shell: bash
+        run: |
+          descriptors=$(ls -d "${GRADLE_USER_HOME:-$HOME/.gradle}"/caches/modules-2/metadata-*/descriptors 2>/dev/null | head -n 1)
+          [ -n "$descriptors" ] || { echo "SPIKE-CENSUS no descriptors"; exit 0; }
+          find "$descriptors" -mindepth 4 -maxdepth 4 -type d | awk -F/ '{print $NF}' | sort | uniq -c | while read -r count hash; do
+            sample=$(find "$descriptors" -mindepth 4 -maxdepth 4 -type d -name "$hash" | head -n 1)
+            url=$(grep -aoh -m1 -E 'https?://[a-zA-Z0-9./_-]+' -r "$sample" | head -n 1)
+            echo "SPIKE-CENSUS ${count} modules from repository ${hash} (sample: ${sample#$descriptors/}, url: ${url:-none})"
+          done
 
   # Identify which integration tests to run, then extract the `ci/tests-config.yaml` into a matrix of jobs to be ingested by the `integration-test` job
   integration-test-jobs-planner:
@@ -367,6 +409,15 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6.4.1
+        with:
+          cache-disabled: true
+
+      - name: SPIKE - Use the Maven Central mirror
+        shell: bash
+        run: |
+          init_dir="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$init_dir"
+          cp .github/gradle/maven-central-mirror.init.gradle "$init_dir/a-maven-central-mirror.init.gradle"
 
       - name: Wait for the database to be ready
         if: ${{ env.DB_HEALTHCHECK_CMD != '' }}
@@ -440,6 +491,18 @@ jobs:
           name: ${{ steps.run-integration-test.outcome == 'success' && 'success' || 'failure' }}_${{ matrix.label }}_${{ matrix.group_commit_enabled == 'true' && 'group_commit' || 'default' }}_test_${{ env.ARTIFACT_SUFFIX }}
           path: ${{ steps.detect-report-folder.outputs.report_path }}
 
+      - name: SPIKE - Count resolved modules per repository
+        if: always()
+        shell: bash
+        run: |
+          descriptors=$(ls -d "${GRADLE_USER_HOME:-$HOME/.gradle}"/caches/modules-2/metadata-*/descriptors 2>/dev/null | head -n 1)
+          [ -n "$descriptors" ] || { echo "SPIKE-CENSUS no descriptors"; exit 0; }
+          find "$descriptors" -mindepth 4 -maxdepth 4 -type d | awk -F/ '{print $NF}' | sort | uniq -c | while read -r count hash; do
+            sample=$(find "$descriptors" -mindepth 4 -maxdepth 4 -type d -name "$hash" | head -n 1)
+            url=$(grep -aoh -m1 -E 'https?://[a-zA-Z0-9./_-]+' -r "$sample" | head -n 1)
+            echo "SPIKE-CENSUS ${count} modules from repository ${hash} (sample: ${sample#$descriptors/}, url: ${url:-none})"
+          done
+
   aggregate-test-reports:
     if: ${{ always() && needs.integration-test-jobs-planner.result == 'success' && needs.integration-test-jobs-planner.outputs.report_groups != '[]' }}
     name: Aggregate ${{ matrix.report_group }} test report (${{ matrix.flavor }})
@@ -462,6 +525,15 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6.4.1
+        with:
+          cache-disabled: true
+
+      - name: SPIKE - Use the Maven Central mirror
+        shell: bash
+        run: |
+          init_dir="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          mkdir -p "$init_dir"
+          cp .github/gradle/maven-central-mirror.init.gradle "$init_dir/a-maven-central-mirror.init.gradle"
 
       - name: Download the binary test results of the test groups
         uses: actions/download-artifact@v8
@@ -543,6 +615,18 @@ jobs:
         with:
           name: internal_test-results_${{ env.ARTIFACT_SUFFIX }}_${{ matrix.report_group }}_${{ matrix.flavor }}_*
           failOnError: false
+
+      - name: SPIKE - Count resolved modules per repository
+        if: always()
+        shell: bash
+        run: |
+          descriptors=$(ls -d "${GRADLE_USER_HOME:-$HOME/.gradle}"/caches/modules-2/metadata-*/descriptors 2>/dev/null | head -n 1)
+          [ -n "$descriptors" ] || { echo "SPIKE-CENSUS no descriptors"; exit 0; }
+          find "$descriptors" -mindepth 4 -maxdepth 4 -type d | awk -F/ '{print $NF}' | sort | uniq -c | while read -r count hash; do
+            sample=$(find "$descriptors" -mindepth 4 -maxdepth 4 -type d -name "$hash" | head -n 1)
+            url=$(grep -aoh -m1 -E 'https?://[a-zA-Z0-9./_-]+' -r "$sample" | head -n 1)
+            echo "SPIKE-CENSUS ${count} modules from repository ${hash} (sample: ${sample#$descriptors/}, url: ${url:-none})"
+          done
 
   merge-artifacts:
     if: always()

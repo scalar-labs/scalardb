@@ -1,0 +1,28 @@
+// SPIKE: resolves dependencies and plugins from Google's Maven Central mirror first. A module the
+// mirror does not have (404) falls back to the repositories the build declares.
+def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+
+beforeSettings { settings ->
+    settings.pluginManagement.repositories {
+        maven {
+            name = 'MavenCentralMirror'
+            url = mirror
+        }
+        gradlePluginPortal()
+    }
+}
+
+allprojects {
+    buildscript.repositories {
+        maven {
+            name = 'MavenCentralMirror'
+            url = mirror
+        }
+    }
+    repositories {
+        maven {
+            name = 'MavenCentralMirror'
+            url = mirror
+        }
+    }
+}
