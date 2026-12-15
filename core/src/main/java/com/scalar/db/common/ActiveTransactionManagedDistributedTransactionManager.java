@@ -251,6 +251,13 @@ public class ActiveTransactionManagedDistributedTransactionManager
     }
 
     @Override
+    public synchronized void markRollbackOnly() throws TransactionException {
+      // The mark doesn't end the transaction, so the transaction stays registered
+      registry.touch(getId());
+      super.markRollbackOnly();
+    }
+
+    @Override
     public synchronized void commit() throws CommitException, UnknownTransactionStatusException {
       // A commit ends the transaction whatever its outcome
       try {

@@ -1175,6 +1175,12 @@ public enum CoreError implements ScalarDbError {
       "The storage property is not specified for a storage in the multi-storage configuration. Storage: %s; Property: %s",
       "",
       ""),
+  TRANSACTION_MARKED_AS_ROLLBACK_ONLY(
+      Category.USER_ERROR,
+      "0312",
+      "The transaction can only be rolled back because one of its branches has been ended with FAILURE",
+      "",
+      ""),
 
   //
   // Errors for the concurrency error category

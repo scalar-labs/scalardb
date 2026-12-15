@@ -890,6 +890,138 @@ public class StateManagedDistributedTransactionManagerTest {
           .hasNoCause();
     }
 
+    @Test
+    public void markRollbackOnly_ShouldRollBackWrappedAndRejectFollowingOperationsAndCommit()
+        throws Exception {
+      // Act
+      transaction.markRollbackOnly();
+
+      // Assert: the wrapped transaction is rolled back at that point
+      verify(wrappedTransaction, times(1)).rollback();
+
+      String message = CoreError.TRANSACTION_MARKED_AS_ROLLBACK_ONLY.buildMessage();
+      for (Map.Entry<String, ThrowableConsumer<DistributedTransaction, CrudException>> entry :
+          crudOperations().entrySet()) {
+        assertThatThrownBy(() -> entry.getValue().accept(transaction))
+            .as(entry.getKey())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessage(message)
+            .hasNoCause();
+      }
+      assertThatThrownBy(() -> transaction.commit())
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessage(message)
+          .hasNoCause();
+      verify(wrappedTransaction, never()).get(any());
+      verify(wrappedTransaction, never()).commit();
+
+      // A rollback is accepted, and it doesn't roll back the wrapped transaction again
+      transaction.rollback();
+      verify(wrappedTransaction, times(1)).rollback();
+      assertThatThrownBy(() -> transaction.commit())
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessage(CoreError.TRANSACTION_NOT_ACTIVE.buildMessage("ROLLED_BACK"));
+    }
+
+    @Test
+    public void markRollbackOnly_WrappedTransactionRollbackFails_ShouldStillRejectCommit()
+        throws Exception {
+      for (Exception rollbackException :
+          Arrays.asList(
+              new RollbackException("rollback failed", "txId"),
+              new RuntimeException("unexpected"))) {
+        // Arrange
+        DistributedTransaction wrapped = mock(DistributedTransaction.class);
+        doThrow(rollbackException).when(wrapped).rollback();
+        StateManagedDistributedTransactionManager.StateManagedTransaction marked =
+            new StateManagedDistributedTransactionManager.StateManagedTransaction(wrapped);
+
+        // Act Assert
+        assertThatCode(marked::markRollbackOnly).doesNotThrowAnyException();
+
+        assertThatThrownBy(marked::commit)
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessage(CoreError.TRANSACTION_MARKED_AS_ROLLBACK_ONLY.buildMessage());
+        verify(wrapped, never()).commit();
+      }
+    }
+
+    @Test
+    public void markRollbackOnly_Twice_ShouldDoNothingTheSecondTime() throws Exception {
+      transaction.markRollbackOnly();
+      transaction.markRollbackOnly();
+
+      verify(wrappedTransaction, times(1)).rollback();
+    }
+
+    @Test
+    public void markRollbackOnly_AfterFailure_ShouldKeepFailureAsReason() throws Exception {
+      // Arrange
+      CrudException exception = new CrudException("error", "txId");
+      doThrow(exception).when(wrappedTransaction).get(any());
+      assertThatThrownBy(() -> transaction.get(mock(Get.class))).isSameAs(exception);
+
+      // Act
+      transaction.markRollbackOnly();
+
+      // Assert
+      verify(wrappedTransaction, times(1)).rollback();
+      assertThatThrownBy(() -> transaction.commit())
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessage(CoreError.TRANSACTION_ALREADY_FAILED.buildMessage(exception))
+          .hasCauseReference(exception);
+    }
+
+    @Test
+    public void markRollbackOnly_AfterTransactionEnded_ShouldThrowIllegalStateException()
+        throws Exception {
+      // Arrange
+      DistributedTransaction failingToCommit = mock(DistributedTransaction.class);
+      doThrow(new CommitException("commit failed", "txId")).when(failingToCommit).commit();
+
+      StateManagedDistributedTransactionManager.StateManagedTransaction committed =
+          new StateManagedDistributedTransactionManager.StateManagedTransaction(wrappedTransaction);
+      committed.commit();
+      StateManagedDistributedTransactionManager.StateManagedTransaction commitFailed =
+          new StateManagedDistributedTransactionManager.StateManagedTransaction(failingToCommit);
+      assertThatThrownBy(commitFailed::commit).isInstanceOf(CommitException.class);
+      StateManagedDistributedTransactionManager.StateManagedTransaction rolledBack =
+          new StateManagedDistributedTransactionManager.StateManagedTransaction(
+              mock(DistributedTransaction.class));
+      rolledBack.rollback();
+
+      // Act Assert
+      assertThatThrownBy(committed::markRollbackOnly)
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessage(CoreError.TRANSACTION_NOT_ACTIVE.buildMessage("COMMITTED"));
+      assertThatThrownBy(commitFailed::markRollbackOnly)
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessage(CoreError.TRANSACTION_NOT_ACTIVE.buildMessage("COMMIT_FAILED"));
+      assertThatThrownBy(rolledBack::markRollbackOnly)
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessage(CoreError.TRANSACTION_NOT_ACTIVE.buildMessage("ROLLED_BACK"));
+      verify(wrappedTransaction, never()).rollback();
+      verify(failingToCommit, never()).rollback();
+    }
+
+    @Test
+    public void scanner_AfterMarkRollbackOnly_ShouldRejectReadsAndIgnoreClose() throws Exception {
+      // Arrange
+      TransactionCrudOperable.Scanner scanner = transaction.getScanner(mock(Scan.class));
+      transaction.markRollbackOnly();
+
+      // Act Assert
+      for (Map.Entry<String, ThrowableConsumer<TransactionCrudOperable.Scanner, CrudException>>
+          entry : scannerReads().entrySet()) {
+        assertThatThrownBy(() -> entry.getValue().accept(scanner))
+            .as(entry.getKey())
+            .isInstanceOf(IllegalStateException.class)
+            .hasMessage(CoreError.TRANSACTION_MARKED_AS_ROLLBACK_ONLY.buildMessage());
+      }
+      assertThatCode(scanner::close).doesNotThrowAnyException();
+      verify(wrappedScanner, never()).close();
+    }
+
     private Map<String, ThrowableConsumer<DistributedTransaction, CrudException>> crudOperations() {
       Get get = mock(Get.class);
       Scan scan = mock(Scan.class);

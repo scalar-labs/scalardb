@@ -398,6 +398,15 @@ class AttributePropagatingTwoPhaseCommitParticipantTest {
   }
 
   @Test
+  void markRollbackOnly_ShouldForward() throws Exception {
+    participant.join(TX, false, attrs("k", "v"));
+
+    participant.markRollbackOnly(TX);
+
+    verify(delegate).markRollbackOnly(TX);
+  }
+
+  @Test
   void validateRecords_ShouldForwardWithoutAttributeLogic() throws Exception {
     participant.join(TX, false, attrs("k", "v"));
 
