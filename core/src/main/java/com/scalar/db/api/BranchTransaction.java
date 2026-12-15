@@ -21,32 +21,34 @@ import com.scalar.db.exception.transaction.CrudException;
  *   <li><b>On whoever drives the outcome</b> — do not {@linkplain GlobalTransaction#commit()
  *       commit} until every branch has been ended with {@link Status#SUCCESS}; a branch ended with
  *       {@link Status#FAILURE} obliges you to {@linkplain GlobalTransaction#rollback() roll back}
- *       instead. <b>Nothing enforces this.</b> No check detects a commit that follows a branch
- *       ended with {@code FAILURE}, and committing while a branch is still working may commit that
- *       branch's partial work.
+ *       instead. Once every branch has been ended, a commit is rejected if any of them was ended
+ *       with {@code FAILURE}, unless the failure may not have been recorded (see {@link
+ *       #end(Status)}). <b>Nothing detects a branch that has not been ended</b>, however:
+ *       committing while a branch is still working may commit that branch's partial work.
  * </ul>
  *
  * <p>The two often fall to different processes. One that runs a branch but holds no {@link
  * GlobalTransaction} carries the first and cannot carry the second; one that holds both carries
  * each in turn, for the branches it began.
  *
- * <p>Close the scanners a branch handed out <em>before</em> ending it. {@link Status#FAILURE} will
- * not close them for you, and closing one afterwards is worse than leaving it open: an
- * implementation may count a scanner's {@code close()} as part of the transaction's work, so
- * performing it as part of a branch's cleanup can affect the outcome of the transaction as a whole.
- * A scanner left open is closed when the owning transaction is rolled back.
+ * <p>Close the scanners a branch handed out <em>before</em> ending it with {@link Status#SUCCESS}:
+ * while any of them is open, {@code SUCCESS} is rejected and ends the branch with {@link
+ * Status#FAILURE} instead. {@code FAILURE} doesn't require it: the scanners left open are closed or
+ * discarded along with the transaction. Closing one afterwards is harmless, because the transaction
+ * can only be rolled back by then.
  *
  * <p>When an operation of a branch throws an exception that leaves the transaction only able to be
- * rolled back, as described in {@link TransactionCrudOperable}, the branch rejects any further CRUD
- * with an {@link IllegalStateException}, and {@link GlobalTransaction#commit()} is rejected too, as
- * described there. Whether the other branches of the global transaction still accept CRUD after
- * that depends on the implementation. End the branch with {@link Status#FAILURE}, as the idioms
- * below do, and roll back the global transaction.
+ * rolled back, as described in {@link TransactionCrudOperable}, the branch has failed. It rejects
+ * any further CRUD with an {@link IllegalStateException}. End it with {@link Status#FAILURE}, as
+ * the idioms below do, and roll back the global transaction; {@link Status#SUCCESS} is rejected
+ * with an {@link IllegalStateException} and ends the branch with {@code FAILURE} all the same.
+ * {@link GlobalTransaction#commit()} is rejected after that, as described there. Whether the other
+ * branches of the global transaction still accept CRUD after a branch has failed or been ended with
+ * {@code FAILURE} depends on the implementation.
  *
- * <p>Ending a branch grants it no lifetime guarantee. Ending does not keep the transaction alive; a
- * branch that ends early while waiting for slower branches may still have its state reclaimed by
- * expiry before the owner commits. "Every branch has ended" is necessary for a safe commit, not
- * sufficient.
+ * <p>Ending a branch grants it no lifetime guarantee. Ending does not keep the transaction alive;
+ * the state of a branch that ends early while waiting for slower branches may still be lost before
+ * the owner commits. "Every branch has ended" is necessary for a safe commit, not sufficient.
  *
  * <p>A branch handle is not thread-safe, and {@link #end(Status)} is no exception. Ending a branch
  * from a timeout or cancellation handler on another thread while CRUD is in flight is a data race
@@ -85,9 +87,9 @@ import com.scalar.db.exception.transaction.CrudException;
  * }</pre>
  *
  * <p>A process that also drives the outcome ends its own branch the same way, then drives the
- * transaction. Declaring {@code FAILURE} after a successful {@code SUCCESS} is a no-op, as is a
- * rollback after a commit, whether or not it succeeded (see {@link GlobalTransaction#commit()}), so
- * both cleanup calls can run whatever failed:
+ * transaction. Declaring {@code FAILURE} after {@code SUCCESS} is a no-op, as is a rollback after a
+ * commit, whether or not either succeeded (see {@link #end(Status)} and {@link
+ * GlobalTransaction#commit()}), so both cleanup calls can run whatever failed:
  *
  * <pre>{@code
  * // In a method that declares throws TransactionException.
@@ -143,21 +145,37 @@ public interface BranchTransaction extends TransactionCrudOperable {
    * Ends the branch, declaring the outcome of its work. This does not commit the transaction; the
    * outcome of the transaction as a whole is still driven by the owning global transaction.
    *
+   * <p>Ending is final whatever the outcome, as a commit is. Unless {@code status} is null, the
+   * branch has been ended when this method returns, including when it throws an exception, so it
+   * never needs to be ended again: {@link Status#FAILURE} then does nothing, and {@link
+   * Status#SUCCESS} is rejected.
+   *
    * <p>Issuing CRUD on a branch that has been ended is not allowed and is rejected with {@link
    * IllegalStateException}, whichever outcome was declared.
    *
-   * <p>{@link Status#SUCCESS} rejects a branch that has already been ended, and requires that every
-   * scanner obtained from this branch has been closed. {@link Status#FAILURE} is lenient so that it
-   * can be called from a failure path without masking the original failure: an already-ended branch
-   * is a no-op, and an open scanner is accepted rather than refused.
+   * <p>{@link Status#SUCCESS} rejects a branch that has already been ended. It also rejects a
+   * branch that has failed, as described in the class-level documentation, and requires that every
+   * scanner obtained from this branch has been closed. When it rejects the branch for either of
+   * these reasons, or ending the branch fails, the branch is ended with {@link Status#FAILURE}
+   * instead, as described below, and the exception is thrown. If ending it with {@code FAILURE}
+   * fails as well, that failure is added to the exception as a suppressed exception.
+   *
+   * <p>{@link Status#FAILURE} leaves the transaction only able to be rolled back, so that {@link
+   * GlobalTransaction#commit()} is rejected. It is lenient so that it can be called from a failure
+   * path: an already-ended branch is a no-op, and a failed branch and an open scanner are accepted
+   * rather than refused. It throws a {@link CrudException}, however, when the failure may not have
+   * been recorded, for example because the transaction has already been committed or rolled back. A
+   * commit may not be rejected in that case, so roll back the global transaction all the same.
    *
    * @param status the outcome of this branch's work
    * @throws NullPointerException if {@code status} is null. The branch is left un-ended
    * @throws IllegalStateException if {@code status} is {@link Status#SUCCESS} and the branch has
-   *     already been ended, or a scanner obtained from this branch has not been closed
+   *     failed or has already been ended, or a scanner obtained from this branch has not been
+   *     closed
    * @throws CrudConflictException if ending the branch fails due to transient faults (e.g., a
    *     conflict). You can retry the transaction from the beginning
-   * @throws CrudException if ending the branch fails due to transient or nontransient faults
+   * @throws CrudException if ending the branch fails due to transient or nontransient faults,
+   *     including when {@link Status#FAILURE} may not have been recorded
    */
   void end(Status status) throws CrudConflictException, CrudException;
 

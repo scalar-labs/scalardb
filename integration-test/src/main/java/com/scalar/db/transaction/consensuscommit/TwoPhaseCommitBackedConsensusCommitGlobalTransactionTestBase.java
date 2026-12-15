@@ -1,14 +1,17 @@
 package com.scalar.db.transaction.consensuscommit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.scalar.db.api.BranchTransaction;
 import com.scalar.db.api.GlobalTransaction;
 import com.scalar.db.api.GlobalTransactionTestBase;
 import com.scalar.db.api.TwoPhaseCommitCoordinator;
 import com.scalar.db.api.TwoPhaseCommitParticipant;
+import com.scalar.db.common.CoreError;
 import com.scalar.db.common.TwoPhaseCommitBackedGlobalTransactionManager;
 import com.scalar.db.config.DatabaseConfig;
+import com.scalar.db.exception.transaction.TransactionException;
 import com.scalar.db.service.TwoPhaseCommitFactory;
 import java.util.Properties;
 import java.util.concurrent.TimeUnit;
@@ -86,6 +89,38 @@ public abstract class TwoPhaseCommitBackedConsensusCommitGlobalTransactionTestBa
     } catch (Exception ignored) {
       // Best-effort close during teardown.
     }
+  }
+
+  /**
+   * Backing-specific scenario, so it lives here rather than in the shared corpus: ending a branch
+   * with {@code FAILURE} is recorded only on the participant that the branch fronts, so a branch on
+   * another participant goes on accepting CRUD until the commit.
+   *
+   * @throws TransactionException if an error occurs
+   */
+  @Test
+  public void
+      commit_BranchOnOtherParticipantContinuingAfterBranchEndedWithFailure_ShouldThrowIllegalStateException()
+          throws TransactionException {
+    // Arrange
+    putThenCommit(1, 1, INITIAL_BALANCE);
+
+    // Act
+    GlobalTransaction global = manager1.begin();
+    BranchTransaction branch1 = manager1.beginBranch(global.getId());
+    BranchTransaction branch2 = manager2.beginBranch(global.getId());
+    branch1.put(preparePut(0, 0, 100));
+    branch1.end(BranchTransaction.Status.FAILURE);
+    assertThat(branch2.get(prepareGet(1, 1))).isPresent();
+    branch2.put(preparePut(1, 1, 999));
+    branch2.end(BranchTransaction.Status.SUCCESS);
+
+    // Assert: the commit is rejected, and neither branch's write is persisted.
+    assertThatThrownBy(global::commit)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining(CoreError.TRANSACTION_MARKED_AS_ROLLBACK_ONLY.buildCode());
+    assertThat(get(0, 0)).isNotPresent();
+    assertThat(get(1, 1).get().getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
   }
 
   /**

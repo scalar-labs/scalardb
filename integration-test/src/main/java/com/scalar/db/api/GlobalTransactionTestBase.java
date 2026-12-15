@@ -4,8 +4,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.scalar.db.common.CoreError;
 import com.scalar.db.exception.storage.ExecutionException;
 import com.scalar.db.exception.transaction.CommitConflictException;
+import com.scalar.db.exception.transaction.CrudException;
 import com.scalar.db.exception.transaction.TransactionException;
 import com.scalar.db.exception.transaction.UnsatisfiedConditionException;
 import com.scalar.db.io.DataType;
@@ -371,10 +373,8 @@ public abstract class GlobalTransactionTestBase {
     putThenCommit(0, 0, INITIAL_BALANCE);
     putThenCommit(1, 1, INITIAL_BALANCE);
 
-    // Act: branch1 opens a scanner and never closes it, then declares FAILURE. end(FAILURE)
-    // deliberately does not close the scanner — closing participates in the transaction's read-set
-    // bookkeeping, so doing it as part of a branch's cleanup could affect the whole transaction's
-    // outcome. Releasing it is the rollback's job, which is what this test pins down.
+    // Act: branch1 opens a scanner and never closes it, then declares FAILURE. end(FAILURE) accepts
+    // the open scanner, which is closed or discarded along with the transaction.
     GlobalTransaction global = manager1.begin();
     BranchTransaction branch1 = manager1.beginBranch(global.getId());
     BranchTransaction branch2 = manager2.beginBranch(global.getId());
@@ -398,24 +398,54 @@ public abstract class GlobalTransactionTestBase {
     // Arrange
     putThenCommit(1, 1, INITIAL_BALANCE);
 
-    // Act: branch2 reads a record and updates it, so that the record can be prepared. branch1 scans
-    // a partition and inserts a record into the scanned range while the scanner is open, so closing
-    // the scanner fails. The failure is ignored, and the branches are ended successfully.
+    // Act: branch2 reads a record and updates it, so that the record can be prepared, and ends
+    // successfully. branch1 then scans a partition and inserts a record into the scanned range
+    // while the scanner is open, so closing the scanner fails. The failure is ignored.
     GlobalTransaction global = manager1.begin();
     BranchTransaction branch1 = manager1.beginBranch(global.getId());
     BranchTransaction branch2 = manager2.beginBranch(global.getId());
     assertThat(branch2.get(prepareGet(1, 1))).isPresent();
     branch2.put(preparePut(1, 1, 999));
+    branch2.end(BranchTransaction.Status.SUCCESS);
     TransactionCrudOperable.Scanner scanner = branch1.getScanner(prepareScan(0));
     scanner.all();
     branch1.insert(prepareInsert(0, 0, 100));
     assertThatThrownBy(scanner::close).isInstanceOf(IllegalArgumentException.class);
-    branch1.end(BranchTransaction.Status.SUCCESS);
-    branch2.end(BranchTransaction.Status.SUCCESS);
 
-    // Assert: the commit is rejected, and neither branch's write is persisted, including the record
-    // that branch2 may have prepared before the commit was rejected.
+    // Assert: SUCCESS is rejected on the failed branch and ends it with FAILURE all the same, so
+    // the FAILURE that follows, as in the idioms, does nothing.
+    assertThatThrownBy(() -> branch1.end(BranchTransaction.Status.SUCCESS))
+        .isInstanceOf(IllegalStateException.class);
+    branch1.end(BranchTransaction.Status.FAILURE);
+
+    // The commit is rejected, and neither branch's write is persisted, including the record that
+    // branch2 may have prepared before the commit was rejected.
     assertThatThrownBy(global::commit).isInstanceOf(IllegalStateException.class);
+    assertThatCode(global::rollback).doesNotThrowAnyException();
+    assertThat(get(0, 0)).isNotPresent();
+    assertThat(get(1, 1).get().getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
+  }
+
+  @Test
+  public void commit_AfterBranchEndedWithFailure_ShouldThrowIllegalStateException()
+      throws TransactionException {
+    // Arrange
+    putThenCommit(1, 1, INITIAL_BALANCE);
+
+    // Act: no operation fails. branch1 ends with FAILURE only because its owner decided so.
+    GlobalTransaction global = manager1.begin();
+    BranchTransaction branch1 = manager1.beginBranch(global.getId());
+    BranchTransaction branch2 = manager2.beginBranch(global.getId());
+    assertThat(branch2.get(prepareGet(1, 1))).isPresent();
+    branch2.put(preparePut(1, 1, 999));
+    branch2.end(BranchTransaction.Status.SUCCESS);
+    branch1.put(preparePut(0, 0, 100));
+    branch1.end(BranchTransaction.Status.FAILURE);
+
+    // Assert: the commit is rejected, and neither branch's write is persisted.
+    assertThatThrownBy(global::commit)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining(CoreError.TRANSACTION_MARKED_AS_ROLLBACK_ONLY.buildCode());
     assertThatCode(global::rollback).doesNotThrowAnyException();
     assertThat(get(0, 0)).isNotPresent();
     assertThat(get(1, 1).get().getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
@@ -536,6 +566,40 @@ public abstract class GlobalTransactionTestBase {
   }
 
   @Test
+  public void end_WithFailureAfterGlobalTransactionCommitted_ShouldThrowCrudExceptionAndEndBranch()
+      throws TransactionException {
+    // Act: the transaction is committed before the branch is ended, which the contract forbids.
+    GlobalTransaction global = manager1.begin();
+    BranchTransaction branch = manager1.beginBranch(global.getId());
+    branch.put(preparePut(0, 0, 100));
+    global.commit();
+
+    // Assert: the commit can no longer be rejected, so FAILURE must not be accepted silently. The
+    // branch has been ended all the same, so it never needs to be ended again.
+    assertThatThrownBy(() -> branch.end(BranchTransaction.Status.FAILURE))
+        .isInstanceOf(CrudException.class);
+    assertThatCode(() -> branch.end(BranchTransaction.Status.FAILURE)).doesNotThrowAnyException();
+    assertThatThrownBy(() -> branch.get(prepareGet(0, 0)))
+        .isInstanceOf(IllegalStateException.class);
+  }
+
+  @Test
+  public void end_WithFailureAfterGlobalTransactionRolledBack_ShouldThrowCrudException()
+      throws TransactionException {
+    // Act
+    GlobalTransaction global = manager1.begin();
+    BranchTransaction branch = manager1.beginBranch(global.getId());
+    branch.put(preparePut(0, 0, 100));
+    global.rollback();
+
+    // Assert: the transaction is gone, so whether it was committed or rolled back cannot always be
+    // told. FAILURE is not accepted silently in either case.
+    assertThatThrownBy(() -> branch.end(BranchTransaction.Status.FAILURE))
+        .isInstanceOf(CrudException.class);
+    assertThat(get(0, 0)).isNotPresent();
+  }
+
+  @Test
   public void end_WithNull_ShouldThrowNullPointerExceptionAndLeaveBranchUnended()
       throws TransactionException {
     // Act
@@ -552,7 +616,7 @@ public abstract class GlobalTransactionTestBase {
   }
 
   @Test
-  public void end_WithSuccessAndOpenScannerThenClosed_ShouldRejectThenAccept()
+  public void end_WithSuccessAndOpenScanner_ShouldEndBranchWithFailure()
       throws TransactionException {
     // Arrange
     putThenCommit(0, 0, INITIAL_BALANCE);
@@ -560,16 +624,20 @@ public abstract class GlobalTransactionTestBase {
     // Act
     GlobalTransaction global = manager1.begin();
     BranchTransaction branch = manager1.beginBranch(global.getId());
+    branch.put(preparePut(1, 0, 100));
     TransactionCrudOperable.Scanner scanner = branch.getScanner(prepareScan(0));
     scanner.one();
 
-    // Assert: SUCCESS requires every scanner the branch handed out to be closed first, and the
-    // refusal leaves the branch endable once it is.
+    // Assert: SUCCESS requires every scanner the branch handed out to be closed first. Refused, it
+    // ends the branch with FAILURE instead, so the commit is rejected without the branch being
+    // ended again. The scanner left open can still be closed.
     assertThatThrownBy(() -> branch.end(BranchTransaction.Status.SUCCESS))
         .isInstanceOf(IllegalStateException.class);
     scanner.close();
-    branch.end(BranchTransaction.Status.SUCCESS);
-    global.commit();
+    assertThatThrownBy(() -> branch.end(BranchTransaction.Status.SUCCESS))
+        .isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(global::commit).isInstanceOf(IllegalStateException.class);
+    assertThat(get(1, 0)).isNotPresent();
   }
 
   @Test
