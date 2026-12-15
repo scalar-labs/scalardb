@@ -321,6 +321,11 @@ public class CrudHandler {
    * <p>Unlike {@link #scan}, this does not apply {@code verifyNoOverlap}, so a same-transaction
    * write followed by an index Get behaves exactly as a non-index {@link #read} does.
    *
+   * <p>The Scan with index is read through {@link #scanEveryRecordFromStorage}, which reads it with
+   * the scan fetch size as its limit first. Every matched row is processed, and the result does not
+   * depend on the order of the rows, so unlike a scan (see {@link #shouldProbe}), it is read this
+   * way also in a serializable transaction.
+   *
    * @param get the Get with index to resolve
    * @param context the current transaction context
    * @param metadata the table metadata
@@ -338,7 +343,10 @@ public class CrudHandler {
     @Nullable Snapshot.Key survivorKey = null;
     boolean indexKeyFilteredOut = false;
 
-    try (Scanner scanner = scanFromStorage(indexScan, metadata, context.transactionId, false)) {
+    try (Scanner scanner =
+        scanEveryRecordFromStorage(
+            ConsensusCommitUtils.prepareScanForStorage(indexScan, metadata, false),
+            context.transactionId)) {
       for (Result r : scanner) {
         TransactionResult result = new TransactionResult(r);
         Snapshot.Key key = new Snapshot.Key(get, r, metadata);
@@ -842,8 +850,13 @@ public class CrudHandler {
   private Scanner scanFromStorage(
       Scan scan, TableMetadata metadata, String transactionId, boolean keepLimit)
       throws CrudException {
+    return openStorageScanner(
+        ConsensusCommitUtils.prepareScanForStorage(scan, metadata, keepLimit), transactionId);
+  }
+
+  private Scanner openStorageScanner(Scan storageScan, String transactionId) throws CrudException {
     try {
-      return storage.scan(ConsensusCommitUtils.prepareScanForStorage(scan, metadata, keepLimit));
+      return storage.scan(storageScan);
     } catch (ExecutionException e) {
       throw new CrudException(
           CoreError.CONSENSUS_COMMIT_SCANNING_RECORDS_FROM_STORAGE_FAILED.buildMessage(
@@ -916,9 +929,28 @@ public class CrudHandler {
   private Scanner resolveProbe(
       Scanner probeScanner, Scan scan, TableMetadata metadata, String transactionId)
       throws CrudException {
+    List<Result> records = readProbe(probeScanner, scan.getLimit(), transactionId);
+    if (isProbeUsable(scan, records)) {
+      return new ProbedRecordsScanner(records);
+    }
+    return scanFromStorage(scan, metadata, transactionId, false);
+  }
+
+  /**
+   * Reads the records of a probe up to its limit and closes the scanner of the probe, also when
+   * this throws.
+   *
+   * @param probeScanner the storage scanner of the probe
+   * @param limit the limit of the probe
+   * @param transactionId the transaction ID
+   * @return the records of the probe
+   * @throws CrudException if reading the probe fails
+   */
+  private List<Result> readProbe(Scanner probeScanner, int limit, String transactionId)
+      throws CrudException {
     List<Result> records = new ArrayList<>();
     try {
-      while (records.size() < scan.getLimit()) {
+      while (records.size() < limit) {
         Optional<Result> record = probeScanner.one();
         if (!record.isPresent()) {
           break;
@@ -938,11 +970,7 @@ public class CrudHandler {
         logger.warn("Failed to close the scanner. Transaction ID: {}", transactionId, e);
       }
     }
-
-    if (isProbeUsable(scan, records)) {
-      return new ProbedRecordsScanner(records);
-    }
-    return scanFromStorage(scan, metadata, transactionId, false);
+    return records;
   }
 
   /**
@@ -969,6 +997,35 @@ public class CrudHandler {
       }
     }
     return true;
+  }
+
+  /**
+   * Opens a scanner over every record of the given storage scan, for a read that processes every
+   * record that the scan returns: the scan of a Get with index and the before-index scan. These
+   * scans usually return at most one record, so the scan is read with the scan fetch size as its
+   * limit first, which the storage reads in one round trip. The records of that read are used only
+   * when they are fewer than the limit, that is, when they are every record of the scan. Otherwise,
+   * they are discarded without being processed, and the scan is read again without the limit.
+   *
+   * @param storageScan the scan to pass to the storage, without a limit
+   * @param transactionId the transaction ID
+   * @return the scanner to read every record of the scan through
+   * @throws CrudException if reading the scan fails
+   */
+  private Scanner scanEveryRecordFromStorage(Scan storageScan, String transactionId)
+      throws CrudException {
+    if (scanFetchSize <= 0) {
+      // A scan fetch size below 1 gives no limit to read the scan with
+      return openStorageScanner(storageScan, transactionId);
+    }
+
+    Scan probe = Scan.newBuilder(storageScan).limit(scanFetchSize).build();
+    List<Result> records =
+        readProbe(openStorageScanner(probe, transactionId), scanFetchSize, transactionId);
+    if (records.size() < scanFetchSize) {
+      return new ProbedRecordsScanner(records);
+    }
+    return openStorageScanner(storageScan, transactionId);
   }
 
   private TransactionTableMetadata getTransactionTableMetadata(
@@ -1061,10 +1118,12 @@ public class CrudHandler {
    * the current (after-image) values are committed as-is, so the original query's results are
    * unaffected.
    *
-   * <p>Note: This method calls {@code storage.scan()} directly instead of {@code scanFromStorage()}
-   * because the before-index scan is already prepared with the correct consistency and conditions.
-   * Passing it through {@code prepareScanForStorage()} would incorrectly double-convert the
-   * before-image column conditions.
+   * <p>Note: This method passes the before-index scan to the storage as it is, through {@link
+   * #scanEveryRecordFromStorage} instead of {@code scanFromStorage()}, because the before-index
+   * scan is already prepared with the correct consistency and conditions. Passing it through {@code
+   * prepareScanForStorage()} would incorrectly double-convert the before-image column conditions.
+   * Every record of the scan is processed, and the result does not depend on the order of the
+   * records, so it is read this way also in a serializable transaction.
    *
    * @param selection the original selection operation
    * @param context the transaction context
@@ -1088,7 +1147,7 @@ public class CrudHandler {
     boolean needsRetry = false;
     List<RecoveryExecutor.Result> rolledBackRecoveryResults = new ArrayList<>();
 
-    try (Scanner scanner = storage.scan(beforeIndexScan)) {
+    try (Scanner scanner = scanEveryRecordFromStorage(beforeIndexScan, context.transactionId)) {
       for (Result r : scanner) {
         TransactionResult result = new TransactionResult(r);
         if (!result.isCommitted()) {
@@ -1124,12 +1183,6 @@ public class CrudHandler {
             context.transactionId);
       }
       throw e;
-    } catch (ExecutionException e) {
-      throw new CrudException(
-          CoreError.CONSENSUS_COMMIT_SCANNING_RECORDS_FROM_STORAGE_FAILED.buildMessage(
-              e.getMessage()),
-          e,
-          context.transactionId);
     } catch (IOException e) {
       logger.warn("Failed to close the scanner. Transaction ID: {}", context.transactionId, e);
     }

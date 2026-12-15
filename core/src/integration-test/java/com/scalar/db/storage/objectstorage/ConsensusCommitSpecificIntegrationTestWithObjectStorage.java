@@ -350,4 +350,16 @@ public class ConsensusCommitSpecificIntegrationTestWithObjectStorage
   public void
       getScanner_ScanWithIndexAndLimitGivenForPreparedRecordsRolledBackToAnotherIndexValue_ShouldReturnCommittedRecord(
           Isolation isolation) {}
+
+  @Override
+  @Disabled("Object Storage does not support index-related operations")
+  public void
+      get_GetWithIndexGivenForMorePreparedRecordsThanScanFetchSizeRolledBackToAnotherIndexValue_ShouldReturnCommittedRecord(
+          Isolation isolation) {}
+
+  @Override
+  @Disabled("Object Storage does not support index-related operations")
+  public void
+      scan_ScanWithIndexGivenForMorePreparedRecordsThanScanFetchSizeWithBeforeImageOfIndexValue_ShouldReturnRolledBackRecords(
+          Isolation isolation) {}
 }
