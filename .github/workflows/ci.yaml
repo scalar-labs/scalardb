@@ -14,7 +14,7 @@ on:
         type: boolean
         default: true
       BASIC:
-        description: Run basic integration tests covering DynamoDB, PostgreSQL 17, and multi-storage
+        description: Run basic integration tests covering DynamoDB, PostgreSQL 19, and multi-storage
         type: boolean
         default: false
       BLOB_STORAGE:
