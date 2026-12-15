@@ -47,7 +47,10 @@ import javax.annotation.concurrent.ThreadSafe;
  *
  * <p>{@code beginBranch} resolves the shared transaction through {@link
  * ResumableDistributedTransactionManager#resume(String)}, so where the branches of a global
- * transaction can be begun is where the manager can resume the transaction. For example, with an
+ * transaction can be begun is where the manager can resume the transaction. The transactions that
+ * the manager resumes must implement {@link RollbackOnlyMarkableDistributedTransaction}, so that
+ * ending a branch with {@link BranchTransaction.Status#FAILURE} can make the commit be rejected;
+ * otherwise, {@code beginBranch} throws {@link IllegalArgumentException}. For example, with an
  * {@link ActiveTransactionManagedDistributedTransactionManager}, which resumes the transactions it
  * began itself, a global transaction and all of its branches must be driven within one process. The
  * separated, multi-participant arrangement is what {@link

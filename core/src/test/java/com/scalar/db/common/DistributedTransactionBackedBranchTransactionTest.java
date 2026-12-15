@@ -1,9 +1,12 @@
 package com.scalar.db.common;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.scalar.db.api.BranchTransaction.Status;
@@ -14,6 +17,9 @@ import com.scalar.db.api.Mutation;
 import com.scalar.db.api.Result;
 import com.scalar.db.api.Scan;
 import com.scalar.db.api.TransactionCrudOperable;
+import com.scalar.db.exception.transaction.CrudException;
+import com.scalar.db.exception.transaction.TransactionException;
+import com.scalar.db.exception.transaction.TransactionNotFoundException;
 import com.scalar.db.io.Key;
 import java.util.Arrays;
 import java.util.List;
@@ -28,7 +34,7 @@ class DistributedTransactionBackedBranchTransactionTest {
   private static final String NS = "ns";
   private static final String TBL = "tbl";
 
-  @Mock private DistributedTransaction transaction;
+  @Mock private RollbackOnlyMarkableDistributedTransaction transaction;
   @Mock private Result result;
 
   private DistributedTransactionBackedBranchTransaction branch;
@@ -54,6 +60,14 @@ class DistributedTransactionBackedBranchTransactionTest {
         .partitionKey(Key.ofInt("pk", pk))
         .intValue("v", 1)
         .build();
+  }
+
+  @Test
+  void constructor_TransactionCannotBeMarkedAsRollbackOnly_ShouldThrowIllegalArgumentException() {
+    DistributedTransaction unmarkable = mock(DistributedTransaction.class);
+
+    assertThatThrownBy(() -> new DistributedTransactionBackedBranchTransaction(unmarkable))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test
@@ -117,9 +131,33 @@ class DistributedTransactionBackedBranchTransactionTest {
   }
 
   @Test
-  void end_WithFailure_ShouldNotTouchTransaction() throws Exception {
+  void end_WithFailure_ShouldMarkTransactionAsRollbackOnly() throws Exception {
     branch.end(Status.FAILURE);
 
-    verifyNoInteractions(transaction);
+    verify(transaction).markRollbackOnly();
+    verifyNoMoreInteractions(transaction);
+  }
+
+  @Test
+  void end_WithFailure_WhenMarkingFails_ShouldThrowCrudExceptionWithCause() throws Exception {
+    when(transaction.getId()).thenReturn("tx-1");
+
+    for (Exception exception :
+        Arrays.asList(
+            new IllegalStateException("already committed"),
+            new TransactionNotFoundException("not found", "tx-1"),
+            new TransactionException("failed", "tx-1"),
+            // An exception without a message, such as a NullPointerException
+            new RuntimeException())) {
+      doThrow(exception).when(transaction).markRollbackOnly();
+
+      assertThatThrownBy(() -> branch.end(Status.FAILURE))
+          .isInstanceOf(CrudException.class)
+          .hasCauseReference(exception)
+          .hasMessageStartingWith(
+              CoreError.MARKING_TRANSACTION_AS_ROLLBACK_ONLY_FAILED.buildMessage(
+                  exception.getMessage()))
+          .hasMessageEndingWith("Transaction ID: tx-1");
+    }
   }
 }

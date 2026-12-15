@@ -151,8 +151,7 @@ class BranchTransactionIdiomTest {
     assertThatThrownBy(() -> joiningProcess(TX_ID)).isSameAs(cause);
 
     assertThat(cause.getSuppressed()).isEmpty();
-    // Ended with FAILURE, so the handle rejects further work.
-    assertThatThrownBy(() -> branch.insert(insert())).isInstanceOf(IllegalStateException.class);
+    verify(participant).markRollbackOnly(TX_ID);
   }
 
   @Test
@@ -177,6 +176,8 @@ class BranchTransactionIdiomTest {
     assertThatThrownBy(() -> joiningProcessUnchecked(branch))
         .isInstanceOf(IllegalStateException.class)
         .hasCause(cause);
+
+    verify(participant).markRollbackOnly(TX_ID);
   }
 
   @Test
@@ -215,6 +216,7 @@ class BranchTransactionIdiomTest {
 
     assertThatThrownBy(this::initiator).isSameAs(cause);
 
+    verify(participant).markRollbackOnly(TX_ID);
     verify(global).rollback();
     verify(global, never()).commit();
   }
@@ -224,7 +226,7 @@ class BranchTransactionIdiomTest {
     return new StateManagedBranchTransaction(
         new TwoPhaseCommitBackedBranchTransaction(participant, TX_ID) {
           @Override
-          public void end(Status status) {
+          public void end(Status status) throws CrudException {
             if (status == Status.FAILURE) {
               throw new IllegalStateException("cleanup failed");
             }

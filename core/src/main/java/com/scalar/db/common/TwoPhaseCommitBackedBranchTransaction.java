@@ -28,12 +28,13 @@ import javax.annotation.concurrent.NotThreadSafe;
  * <p>This is a per-participant branch of a distributed transaction. CRUD is delegated to the
  * participant (keyed by the global transaction's ID); the record-level two-phase commit steps
  * (prepare/validate/commit/rollback) are not exposed here — they are driven by the coordinator
- * behind {@link com.scalar.db.api.GlobalTransaction#commit()}. {@link
- * #end(BranchTransaction.Status)} triggers no backing action for this backing, which buffers
- * nothing to flush — it only marks the branch ended (see {@link
- * BranchTransaction#end(BranchTransaction.Status)} for what an ended branch accepts); the
- * participant's local context is released by the coordinator-driven commit/rollback (or reclaimed
- * by idle expiry), not by {@code end}.
+ * behind {@link com.scalar.db.api.GlobalTransaction#commit()}. Ending the branch with {@link
+ * BranchTransaction.Status#FAILURE} marks the transaction as rollback-only on the participant, and
+ * ending it with {@link BranchTransaction.Status#SUCCESS} triggers no backing action, because
+ * nothing is buffered to flush. The participant's local context is released by the
+ * coordinator-driven commit/rollback (or reclaimed by idle expiry), not by {@link
+ * #end(BranchTransaction.Status)}. The state of the branch itself is managed by {@link
+ * StateManagedBranchTransaction}.
  *
  * <p>Operations must be fully qualified with their namespace and table; this handle carries no
  * default target. See {@link TwoPhaseCommitBackedGlobalTransactionManager} for how the participant
@@ -132,8 +133,22 @@ public class TwoPhaseCommitBackedBranchTransaction implements BranchTransaction 
   }
 
   @Override
-  public void end(Status status) {
-    // Nothing to do: every operation has already been executed on the participant
+  public void end(Status status) throws CrudException {
+    if (status != Status.FAILURE) {
+      // Nothing to do: every operation has already been executed on the participant
+      return;
+    }
+
+    try {
+      participant.markRollbackOnly(transactionId);
+    } catch (Exception e) {
+      // The transaction may not have been marked, so the caller must not take the commit as
+      // rejected
+      throw new CrudException(
+          CoreError.MARKING_TRANSACTION_AS_ROLLBACK_ONLY_FAILED.buildMessage(e.getMessage()),
+          e,
+          transactionId);
+    }
   }
 
   @FunctionalInterface

@@ -25,9 +25,10 @@ import javax.annotation.concurrent.NotThreadSafe;
  * to the underlying {@link DistributedTransaction}, which every branch of the global transaction
  * shares (see {@link DistributedTransactionBackedGlobalTransactionManager} for the concurrency
  * implications); the commit/rollback outcome is driven by the owning {@link
- * com.scalar.db.api.GlobalTransaction}. {@link #end(BranchTransaction.Status)} triggers no backing
- * action for this backing — it only marks the branch ended; see {@link
- * BranchTransaction#end(BranchTransaction.Status)} for what an ended branch accepts.
+ * com.scalar.db.api.GlobalTransaction}. Ending the branch with {@link
+ * BranchTransaction.Status#FAILURE} marks the shared transaction as rollback-only, and ending it
+ * with {@link BranchTransaction.Status#SUCCESS} triggers no backing action. The state of the branch
+ * itself is managed by {@link StateManagedBranchTransaction}.
  *
  * <p>Operations must be fully qualified with their namespace and table; this handle carries no
  * default target. See {@link DistributedTransactionBackedGlobalTransactionManager} for how the
@@ -36,11 +37,24 @@ import javax.annotation.concurrent.NotThreadSafe;
 @NotThreadSafe
 public class DistributedTransactionBackedBranchTransaction implements BranchTransaction {
 
-  private final DistributedTransaction transaction;
+  private final RollbackOnlyMarkableDistributedTransaction transaction;
 
+  /**
+   * Creates a branch of the specified transaction, which every branch of the global transaction
+   * shares.
+   *
+   * @param transaction the shared transaction. It must implement {@link
+   *     RollbackOnlyMarkableDistributedTransaction}, so that ending the branch with {@link
+   *     BranchTransaction.Status#FAILURE} can make the commit of the transaction be rejected
+   * @throws IllegalArgumentException if the transaction cannot be marked as rollback-only
+   */
   @SuppressFBWarnings("EI_EXPOSE_REP2")
   public DistributedTransactionBackedBranchTransaction(DistributedTransaction transaction) {
-    this.transaction = transaction;
+    if (!(transaction instanceof RollbackOnlyMarkableDistributedTransaction)) {
+      throw new IllegalArgumentException(
+          "The transaction cannot be marked as rollback-only: " + transaction.getClass());
+    }
+    this.transaction = (RollbackOnlyMarkableDistributedTransaction) transaction;
   }
 
   @Override
@@ -126,7 +140,21 @@ public class DistributedTransactionBackedBranchTransaction implements BranchTran
   }
 
   @Override
-  public void end(Status status) {
-    // Nothing to do: every operation has already been executed in the underlying transaction
+  public void end(Status status) throws CrudException {
+    if (status != Status.FAILURE) {
+      // Nothing to do: every operation has already been executed in the underlying transaction
+      return;
+    }
+
+    try {
+      transaction.markRollbackOnly();
+    } catch (Exception e) {
+      // The transaction may not have been marked, so the caller must not take the commit as
+      // rejected
+      throw new CrudException(
+          CoreError.MARKING_TRANSACTION_AS_ROLLBACK_ONLY_FAILED.buildMessage(e.getMessage()),
+          e,
+          transaction.getId());
+    }
   }
 }

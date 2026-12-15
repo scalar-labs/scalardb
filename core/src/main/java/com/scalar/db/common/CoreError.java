@@ -1557,6 +1557,12 @@ public enum CoreError implements ScalarDbError {
       "The mutation may have been applied because the AWS SDK retried the request, so its outcome is unknown. Details: %s",
       "",
       ""),
+  MARKING_TRANSACTION_AS_ROLLBACK_ONLY_FAILED(
+      Category.INTERNAL_ERROR,
+      "0071",
+      "Marking the transaction as rollback-only failed. Details: %s",
+      "",
+      ""),
 
   //
   // Errors for the unknown transaction status error category

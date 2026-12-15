@@ -2,9 +2,11 @@ package com.scalar.db.common;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.scalar.db.api.BranchTransaction.Status;
@@ -15,6 +17,8 @@ import com.scalar.db.api.Scan;
 import com.scalar.db.api.TransactionCrudOperable;
 import com.scalar.db.api.TwoPhaseCommitParticipant;
 import com.scalar.db.exception.transaction.CrudConflictException;
+import com.scalar.db.exception.transaction.CrudException;
+import com.scalar.db.exception.transaction.TransactionException;
 import com.scalar.db.exception.transaction.TransactionNotFoundException;
 import com.scalar.db.io.Key;
 import java.util.Arrays;
@@ -126,9 +130,31 @@ class TwoPhaseCommitBackedBranchTransactionTest {
   }
 
   @Test
-  void end_WithFailure_ShouldNotInteractWithParticipant() throws Exception {
+  void end_WithFailure_ShouldMarkTransactionAsRollbackOnlyOnParticipant() throws Exception {
     branch().end(Status.FAILURE);
 
-    verifyNoInteractions(participant);
+    verify(participant).markRollbackOnly(TX_ID);
+    verifyNoMoreInteractions(participant);
+  }
+
+  @Test
+  void end_WithFailure_WhenMarkingFails_ShouldThrowCrudExceptionWithCause() throws Exception {
+    for (Exception exception :
+        Arrays.asList(
+            new TransactionNotFoundException("expired", TX_ID),
+            new IllegalStateException("already prepared"),
+            new TransactionException("failed", TX_ID),
+            // An exception without a message, such as a NullPointerException
+            new RuntimeException())) {
+      doThrow(exception).when(participant).markRollbackOnly(TX_ID);
+
+      assertThatThrownBy(() -> branch().end(Status.FAILURE))
+          .isInstanceOf(CrudException.class)
+          .hasCauseReference(exception)
+          .hasMessageStartingWith(
+              CoreError.MARKING_TRANSACTION_AS_ROLLBACK_ONLY_FAILED.buildMessage(
+                  exception.getMessage()))
+          .hasMessageEndingWith("Transaction ID: " + TX_ID);
+    }
   }
 }

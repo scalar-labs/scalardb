@@ -2,6 +2,7 @@ package com.scalar.db.common;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -22,7 +23,7 @@ import org.mockito.MockitoAnnotations;
 class DistributedTransactionBackedGlobalTransactionManagerTest {
 
   @Mock private ResumableDistributedTransactionManager manager;
-  @Mock private DistributedTransaction transaction;
+  @Mock private RollbackOnlyMarkableDistributedTransaction transaction;
 
   private DistributedTransactionBackedGlobalTransactionManager globalManager;
 
@@ -103,6 +104,15 @@ class DistributedTransactionBackedGlobalTransactionManagerTest {
 
     assertThatThrownBy(() -> globalManager.beginBranch("tx-1", Collections.emptyMap()))
         .isSameAs(exception);
+  }
+
+  @Test
+  void beginBranch_ResumedTransactionCannotBeMarked_ShouldThrowIllegalArgumentException()
+      throws Exception {
+    when(manager.resume("tx-1")).thenReturn(mock(DistributedTransaction.class));
+
+    assertThatThrownBy(() -> globalManager.beginBranch("tx-1", Collections.emptyMap()))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test
