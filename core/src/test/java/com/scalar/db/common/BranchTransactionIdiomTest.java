@@ -30,9 +30,10 @@ import org.mockito.MockitoAnnotations;
  * <p>A Javadoc code block is never compiled, so without this test a published sample can drift from
  * the API, or stop compiling, without anything noticing. The bodies below are those samples, with
  * the values a sample leaves to the reader supplied by helpers here; the control flow and the calls
- * under test are unchanged. The branch is a real {@link TwoPhaseCommitBackedBranchTransaction}
- * rather than a mock, so the {@code end} semantics the samples rely on — notably that {@code
- * FAILURE} after a successful {@code SUCCESS} is a no-op — are exercised for real.
+ * under test are unchanged. The branch is a real {@link TwoPhaseCommitBackedBranchTransaction} in a
+ * real {@link StateManagedBranchTransaction}, as a manager returns it, rather than a mock, so the
+ * {@code end} semantics the samples rely on — notably that {@code FAILURE} after a successful
+ * {@code SUCCESS} is a no-op — are exercised for real.
  */
 class BranchTransactionIdiomTest {
 
@@ -44,12 +45,14 @@ class BranchTransactionIdiomTest {
   @Mock private GlobalTransactionManager manager;
   @Mock private GlobalTransaction global;
 
-  private TwoPhaseCommitBackedBranchTransaction branch;
+  private BranchTransaction branch;
 
   @BeforeEach
   void setUp() throws Exception {
     MockitoAnnotations.openMocks(this).close();
-    branch = new TwoPhaseCommitBackedBranchTransaction(participant, TX_ID);
+    branch =
+        new StateManagedBranchTransaction(
+            new TwoPhaseCommitBackedBranchTransaction(participant, TX_ID));
     when(manager.beginBranch(TX_ID)).thenReturn(branch);
     when(manager.begin()).thenReturn(global);
     when(global.getId()).thenReturn(TX_ID);
@@ -218,14 +221,15 @@ class BranchTransactionIdiomTest {
 
   /** A branch whose failure-path cleanup throws, to prove the idiom's guard actually suppresses. */
   private BranchTransaction branchWhoseFailureCleanupThrows() {
-    return new TwoPhaseCommitBackedBranchTransaction(participant, TX_ID) {
-      @Override
-      public void end(Status status) throws CrudException {
-        if (status == Status.FAILURE) {
-          throw new IllegalStateException("cleanup failed");
-        }
-        super.end(status);
-      }
-    };
+    return new StateManagedBranchTransaction(
+        new TwoPhaseCommitBackedBranchTransaction(participant, TX_ID) {
+          @Override
+          public void end(Status status) {
+            if (status == Status.FAILURE) {
+              throw new IllegalStateException("cleanup failed");
+            }
+            super.end(status);
+          }
+        });
   }
 }

@@ -26,8 +26,8 @@ import javax.annotation.concurrent.ThreadSafe;
  *       DistributedTransactionBackedGlobalTransaction} — the overall handle used to drive
  *       commit/rollback.
  *   <li>{@code beginBranch} begins a branch served by that same shared transaction, looked up by
- *       the global transaction ID, and returns a {@link
- *       DistributedTransactionBackedBranchTransaction} — the CRUD handle for that branch.
+ *       the global transaction ID, and returns a {@link StateManagedBranchTransaction} over a
+ *       {@link DistributedTransactionBackedBranchTransaction} — the CRUD handle for that branch.
  * </ul>
  *
  * <p>All branches share the single underlying distributed transaction (one snapshot). This backing
@@ -86,12 +86,14 @@ public class DistributedTransactionBackedGlobalTransactionManager
       throws TransactionException {
     // Look up the shared underlying transaction by the global transaction ID and front it with a
     // branch handle; per-branch attributes are applied client-side by
-    // AttributePropagatingBranchTransaction.
+    // AttributePropagatingBranchTransaction. The state of the branch is managed outside all of
+    // them, so that a failure in any of them makes the branch fail.
     BranchTransaction branch =
         new DistributedTransactionBackedBranchTransaction(manager.resume(transactionId));
-    return attributes.isEmpty()
-        ? branch
-        : new AttributePropagatingBranchTransaction(branch, attributes);
+    if (!attributes.isEmpty()) {
+      branch = new AttributePropagatingBranchTransaction(branch, attributes);
+    }
+    return new StateManagedBranchTransaction(branch);
   }
 
   @Override

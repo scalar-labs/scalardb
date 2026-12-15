@@ -1,10 +1,7 @@
 package com.scalar.db.common;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -87,6 +84,14 @@ class DistributedTransactionBackedBranchTransactionTest {
   }
 
   @Test
+  void getScanner_ShouldReturnScannerOfTransaction() throws Exception {
+    TransactionCrudOperable.Scanner scanner = mock(TransactionCrudOperable.Scanner.class);
+    when(transaction.getScanner(scan())).thenReturn(scanner);
+
+    assertThat(branch.getScanner(scan())).isSameAs(scanner);
+  }
+
+  @Test
   void insert_ShouldDelegateToTransaction() throws Exception {
     Insert insert = insert(1);
 
@@ -116,112 +121,5 @@ class DistributedTransactionBackedBranchTransactionTest {
     branch.end(Status.FAILURE);
 
     verifyNoInteractions(transaction);
-  }
-
-  @Test
-  void end_WithSuccessTwice_ShouldThrowIllegalStateException() throws Exception {
-    branch.end(Status.SUCCESS);
-
-    assertThatThrownBy(() -> branch.end(Status.SUCCESS)).isInstanceOf(IllegalStateException.class);
-  }
-
-  @Test
-  void end_WithFailureAfterSuccess_ShouldBeNoOp() throws Exception {
-    branch.end(Status.SUCCESS);
-
-    branch.end(Status.FAILURE);
-
-    // No-op means nothing reached the underlying transaction and the branch stays ended. Verify
-    // the delegate first: the rejection below builds its message from transaction.getId().
-    verifyNoInteractions(transaction);
-    assertThatThrownBy(() -> branch.get(get())).isInstanceOf(IllegalStateException.class);
-  }
-
-  @Test
-  void end_WithFailureTwice_ShouldBeIdempotent() throws Exception {
-    branch.end(Status.FAILURE);
-
-    branch.end(Status.FAILURE);
-
-    // The second call leaves the branch ended rather than resetting it. Verify the delegate first:
-    // the rejection below builds its message from transaction.getId().
-    verifyNoInteractions(transaction);
-    assertThatThrownBy(() -> branch.get(get())).isInstanceOf(IllegalStateException.class);
-  }
-
-  @Test
-  void end_WithSuccessAfterFailure_ShouldThrowIllegalStateException() throws Exception {
-    branch.end(Status.FAILURE);
-
-    assertThatThrownBy(() -> branch.end(Status.SUCCESS)).isInstanceOf(IllegalStateException.class);
-  }
-
-  @Test
-  void end_WithNull_ShouldThrowNullPointerExceptionAndLeaveBranchUnended() throws Exception {
-    assertThatThrownBy(() -> branch.end(null)).isInstanceOf(NullPointerException.class);
-
-    // The branch was left un-ended, so it can still be ended normally.
-    branch.end(Status.SUCCESS);
-  }
-
-  @Test
-  void end_ShouldBeScopedToTheHandle_NotTheTransaction() throws Exception {
-    DistributedTransactionBackedBranchTransaction second =
-        new DistributedTransactionBackedBranchTransaction(transaction);
-    branch.end(Status.SUCCESS);
-
-    // A second handle over the same underlying transaction has its own ended state.
-    second.end(Status.SUCCESS);
-  }
-
-  @Test
-  void end_WithSuccessAndOpenScanner_ShouldThrowIllegalStateException_ThenSucceedAfterClose()
-      throws Exception {
-    TransactionCrudOperable.Scanner delegateScanner = mock(TransactionCrudOperable.Scanner.class);
-    when(transaction.getScanner(scan())).thenReturn(delegateScanner);
-    TransactionCrudOperable.Scanner scanner = branch.getScanner(scan());
-
-    assertThatThrownBy(() -> branch.end(Status.SUCCESS)).isInstanceOf(IllegalStateException.class);
-
-    scanner.close();
-    verify(delegateScanner).close();
-    branch.end(Status.SUCCESS);
-  }
-
-  @Test
-  void end_WithFailureAndOpenScanner_ShouldNotThrowAndShouldLeaveScannerOpen() throws Exception {
-    TransactionCrudOperable.Scanner delegateScanner = mock(TransactionCrudOperable.Scanner.class);
-    when(transaction.getScanner(scan())).thenReturn(delegateScanner);
-    branch.getScanner(scan());
-
-    branch.end(Status.FAILURE);
-
-    // The scanner is deliberately left open: closing it here would write into the shared snapshot's
-    // scan/scanner sets, which are re-validated at commit. The owning transaction's rollback closes
-    // it instead.
-    verify(delegateScanner, never()).close();
-    assertThatThrownBy(() -> branch.get(get())).isInstanceOf(IllegalStateException.class);
-  }
-
-  @Test
-  void crud_AfterEndWithSuccess_ShouldThrowIllegalStateExceptionWithoutDelegating()
-      throws Exception {
-    branch.end(Status.SUCCESS);
-
-    assertThatThrownBy(() -> branch.get(get())).isInstanceOf(IllegalStateException.class);
-    assertThatThrownBy(() -> branch.insert(insert(1))).isInstanceOf(IllegalStateException.class);
-    verify(transaction, never()).get(any(Get.class));
-    verify(transaction, never()).insert(any(Insert.class));
-  }
-
-  @Test
-  void crud_AfterEndWithFailure_ShouldThrowIllegalStateExceptionWithoutDelegating()
-      throws Exception {
-    branch.end(Status.FAILURE);
-
-    assertThatThrownBy(() -> branch.get(get())).isInstanceOf(IllegalStateException.class);
-    assertThatThrownBy(() -> branch.insert(insert(1))).isInstanceOf(IllegalStateException.class);
-    verify(transaction, never()).get(any(Get.class));
-    verify(transaction, never()).insert(any(Insert.class));
   }
 }
