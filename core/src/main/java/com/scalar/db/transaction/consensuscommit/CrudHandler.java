@@ -130,8 +130,8 @@ public class CrudHandler {
    * results, a concurrent list, while the write set and the delete set stay unchanged. Two Gets on
    * the same record, however, would race on the read set, so a Get on a record that another Get of
    * the list already reads, and a Get with index, whose record is unknown until it is read, run one
-   * by one after the others. When parallel batch Gets are disabled, the Gets all run one by one in
-   * order.
+   * by one after the others. When parallel batch Gets are disabled, the Gets on distinct records
+   * run one by one on the calling thread instead, still before the others.
    *
    * <p>When some of the parallel Gets fail, the ones that have not started yet are skipped, and
    * this waits for the running ones to finish, so that none of them is left running on the
@@ -148,7 +148,7 @@ public class CrudHandler {
       throws CrudException {
     @SuppressWarnings("unchecked")
     Optional<Result>[] results = new Optional[gets.size()];
-    if (gets.size() < 2 || !parallelExecutor.isParallelBatchGetEnabled()) {
+    if (gets.size() < 2) {
       for (int i = 0; i < gets.size(); i++) {
         results[i] = get(gets.get(i), context);
       }

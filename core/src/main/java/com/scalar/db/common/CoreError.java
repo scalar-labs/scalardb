@@ -1157,6 +1157,12 @@ public enum CoreError implements ScalarDbError {
       "Importing a table with an auto-increment column (e.g., AUTO_INCREMENT, IDENTITY, or AUTO_RANDOM) is not supported. Table: %s; Column: %s",
       "",
       ""),
+  TRANSACTION_ALREADY_FAILED(
+      Category.USER_ERROR,
+      "0309",
+      "The transaction has already failed due to an error in a previous operation and can only be rolled back. Previous error: %s",
+      "",
+      ""),
 
   //
   // Errors for the concurrency error category

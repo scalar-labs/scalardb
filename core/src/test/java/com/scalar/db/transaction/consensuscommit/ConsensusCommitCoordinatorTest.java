@@ -2,18 +2,25 @@ package com.scalar.db.transaction.consensuscommit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.google.common.util.concurrent.Uninterruptibles;
+import com.scalar.db.api.DistributedStorage;
 import com.scalar.db.api.TwoPhaseCommitParticipant;
 import com.scalar.db.api.TwoPhaseCommitParticipant.PreparationResult;
 import com.scalar.db.api.TwoPhaseCommitParticipant.WriteSetDetailLevel;
@@ -30,13 +37,22 @@ import com.scalar.db.exception.transaction.ValidationException;
 import com.scalar.db.io.Key;
 import com.scalar.db.transaction.consensuscommit.proto.v1.EntryGroup;
 import com.scalar.db.transaction.consensuscommit.proto.v1.WriteSet;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.annotation.Nullable;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
@@ -45,8 +61,11 @@ class ConsensusCommitCoordinatorTest {
 
   @Mock private CoordinatorCommitHandler coordinatorCommitHandler;
   @Mock private ConsensusCommitConfig config;
+  @Mock private DistributedStorage storage;
 
   private ConsensusCommitCoordinator consensusCommitCoordinator;
+  // A Coordinator with thread pools, closed after each test
+  @Nullable private ConsensusCommitCoordinator coordinatorWithPools;
 
   @BeforeEach
   void setUp() throws Exception {
@@ -56,6 +75,13 @@ class ConsensusCommitCoordinatorTest {
     // row with it); the orchestrator drives commitRecords with that returned value.
     when(coordinatorCommitHandler.commitState(anyString(), any())).thenReturn(ANY_COMMITTED_AT);
     consensusCommitCoordinator = new ConsensusCommitCoordinator(coordinatorCommitHandler, config);
+  }
+
+  @AfterEach
+  void tearDown() {
+    if (coordinatorWithPools != null) {
+      coordinatorWithPools.close();
+    }
   }
 
   @Test
@@ -719,6 +745,33 @@ class ConsensusCommitCoordinatorTest {
   }
 
   @Test
+  void
+      commit_WhenPrepareThrowsIllegalStateExceptionOnSecondParticipant_ShouldAbortRollBackAndRethrowIt()
+          throws Exception {
+    // Arrange — the second participant rejects the preparation, e.g. because an earlier operation
+    // of the transaction failed on it, after the first one has prepared its records.
+    consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
+    TwoPhaseCommitParticipant p1 = enlistedWritingParticipant("tx-1", "participant-1");
+    TwoPhaseCommitParticipant p2 = enlistedParticipant("tx-1", "participant-2");
+    IllegalStateException failure = new IllegalStateException("failed earlier");
+    doThrow(failure)
+        .when(p2)
+        .prepareRecords(eq("tx-1"), anyLong(), eq(WriteSetDetailLevel.KEYS_ONLY));
+
+    // Act Assert — the exception surfaces as-is ...
+    assertThatThrownBy(() -> consensusCommitCoordinator.commit("tx-1")).isSameAs(failure);
+
+    // ... after the transaction is aborted: ABORTED state is written and rollbackRecords is driven
+    // on every participant, so the records PREPARED on the first one do not remain ...
+    verify(coordinatorCommitHandler).abortState("tx-1", null);
+    verify(p1).rollbackRecords("tx-1");
+    verify(p2).rollbackRecords("tx-1");
+    // ... and commitState / commitRecords are never reached.
+    verify(coordinatorCommitHandler, never()).commitState(anyString(), any());
+    verify(p1, never()).commitRecords(anyString(), anyLong());
+  }
+
+  @Test
   void commit_WhenValidateFails_ShouldWriteAbortedAndDriveRollback() throws Exception {
     // Arrange — the participant requires validation, and validation fails.
     consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
@@ -1212,6 +1265,729 @@ class ConsensusCommitCoordinatorTest {
     verify(coordinatorCommitHandler).abortState("tx-1", null);
     verify(p1).rollbackRecords("tx-1");
     verify(p2).rollbackRecords("tx-1");
+  }
+
+  @Test
+  void commit_ParallelEnabled_ShouldPrepareParticipantsConcurrently() throws Exception {
+    // Arrange
+    useParallelCoordinator(false);
+    consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
+    CountDownLatch allStarted = new CountDownLatch(3);
+    AtomicBoolean concurrent = new AtomicBoolean(true);
+    for (int i = 1; i <= 3; i++) {
+      TwoPhaseCommitParticipant participant = participant("participant-" + i);
+      doAnswer(
+              invocation -> {
+                allStarted.countDown();
+                if (!Uninterruptibles.awaitUninterruptibly(allStarted, 10, TimeUnit.SECONDS)) {
+                  concurrent.set(false);
+                }
+                return writePreparation();
+              })
+          .when(participant)
+          .prepareRecords(anyString(), anyLong(), any());
+      consensusCommitCoordinator.enlist("tx-1", participant);
+    }
+
+    // Act
+    consensusCommitCoordinator.commit("tx-1");
+
+    // Assert
+    assertThat(concurrent).isTrue();
+  }
+
+  @Test
+  void commit_ParallelEnabled_WhenLaterParticipantFinishesPreparingFirst_ShouldKeepEnlistOrder()
+      throws Exception {
+    // Arrange — participant-1 finishes preparing after participant-2.
+    useParallelCoordinator(false);
+    consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
+    TwoPhaseCommitParticipant p1 = participant("participant-1");
+    doAnswer(
+            invocation -> {
+              Uninterruptibles.sleepUninterruptibly(300, TimeUnit.MILLISECONDS);
+              return writePreparation();
+            })
+        .when(p1)
+        .prepareRecords(anyString(), anyLong(), any());
+    consensusCommitCoordinator.enlist("tx-1", p1);
+    enlistedWritingParticipant("tx-1", "participant-2");
+
+    // Act
+    consensusCommitCoordinator.commit("tx-1");
+
+    // Assert — the write set lists the participants in enlist order, not in completion order.
+    ArgumentCaptor<WriteSet> captor = ArgumentCaptor.forClass(WriteSet.class);
+    verify(coordinatorCommitHandler).commitState(eq("tx-1"), captor.capture());
+    List<EntryGroup> groups = captor.getValue().getEntryGroups().getEntryGroupsList();
+    assertThat(groups).hasSize(2);
+    assertThat(groups.get(0).getEntries(0).getParticipantId()).isEqualTo("participant-1");
+    assertThat(groups.get(1).getEntries(0).getParticipantId()).isEqualTo("participant-2");
+  }
+
+  @Test
+  void commit_ParallelEnabled_WhenPrepareConflictsOnOne_ShouldAbortOnlyAfterAllPreparesFinish()
+      throws Exception {
+    // Arrange — participant-2 fails right away, while the others take a while to prepare.
+    useParallelCoordinator(false);
+    consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
+    AtomicInteger finishedPrepares = new AtomicInteger();
+    TwoPhaseCommitParticipant p1 = slowlyPreparingParticipant("participant-1", finishedPrepares);
+    TwoPhaseCommitParticipant p2 = participant("participant-2");
+    when(p2.prepareRecords(anyString(), anyLong(), any()))
+        .thenThrow(new PreparationConflictException("conflict", "tx-1"));
+    consensusCommitCoordinator.enlist("tx-1", p2);
+    TwoPhaseCommitParticipant p3 = slowlyPreparingParticipant("participant-3", finishedPrepares);
+    AtomicInteger finishedPreparesAtAbort = new AtomicInteger(-1);
+    doAnswer(
+            invocation -> {
+              finishedPreparesAtAbort.set(finishedPrepares.get());
+              return null;
+            })
+        .when(coordinatorCommitHandler)
+        .abortState(anyString(), any());
+
+    // Act Assert
+    assertThatThrownBy(() -> consensusCommitCoordinator.commit("tx-1"))
+        .isInstanceOf(CommitConflictException.class)
+        .hasCauseInstanceOf(PreparationConflictException.class);
+    assertThat(finishedPreparesAtAbort).hasValue(2);
+    verify(p1).rollbackRecords("tx-1");
+    verify(p2).rollbackRecords("tx-1");
+    verify(p3).rollbackRecords("tx-1");
+    verify(coordinatorCommitHandler, never()).commitState(anyString(), any());
+  }
+
+  @Test
+  void
+      commit_ParallelEnabled_WhenConflictFinishesBeforeOtherPrepareFailure_ShouldThrowCommitConflictException()
+          throws Exception {
+    // Arrange
+    useParallelCoordinator(false);
+    consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
+    PreparationConflictException first = new PreparationConflictException("first", "tx-1");
+    PreparationException second = new PreparationException("second", "tx-1");
+    failingPreparingParticipant("participant-1", first, 0);
+    failingPreparingParticipant("participant-2", second, 300);
+
+    // Act
+    Throwable thrown = catchThrowable(() -> consensusCommitCoordinator.commit("tx-1"));
+
+    // Assert — the failure that finished first decides the category; the other is suppressed.
+    assertThat(thrown).isExactlyInstanceOf(CommitConflictException.class).hasCause(first);
+    assertThat(first.getSuppressed()).containsExactly(second);
+  }
+
+  @Test
+  void
+      commit_ParallelEnabled_WhenOtherPrepareFailureFinishesBeforeConflict_ShouldThrowCommitException()
+          throws Exception {
+    // Arrange
+    useParallelCoordinator(false);
+    consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
+    PreparationException first = new PreparationException("first", "tx-1");
+    PreparationConflictException second = new PreparationConflictException("second", "tx-1");
+    failingPreparingParticipant("participant-1", first, 0);
+    failingPreparingParticipant("participant-2", second, 300);
+
+    // Act
+    Throwable thrown = catchThrowable(() -> consensusCommitCoordinator.commit("tx-1"));
+
+    // Assert
+    assertThat(thrown).isExactlyInstanceOf(CommitException.class).hasCause(first);
+    assertThat(first.getSuppressed()).containsExactly(second);
+  }
+
+  @Test
+  void
+      commit_ParallelEnabled_WhenPrepareThrowsIllegalStateException_ShouldAbortOnlyAfterAllPreparesFinishAndRethrowIt()
+          throws Exception {
+    // Arrange — participant-2 rejects the preparation right away, while the others take a while to
+    // prepare.
+    useParallelCoordinator(false);
+    consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
+    AtomicInteger finishedPrepares = new AtomicInteger();
+    TwoPhaseCommitParticipant p1 = slowlyPreparingParticipant("participant-1", finishedPrepares);
+    TwoPhaseCommitParticipant p2 = participant("participant-2");
+    IllegalStateException failure = new IllegalStateException("failed earlier");
+    when(p2.prepareRecords(anyString(), anyLong(), any())).thenThrow(failure);
+    consensusCommitCoordinator.enlist("tx-1", p2);
+    TwoPhaseCommitParticipant p3 = slowlyPreparingParticipant("participant-3", finishedPrepares);
+    AtomicInteger finishedPreparesAtAbort = new AtomicInteger(-1);
+    doAnswer(
+            invocation -> {
+              finishedPreparesAtAbort.set(finishedPrepares.get());
+              return null;
+            })
+        .when(coordinatorCommitHandler)
+        .abortState(anyString(), any());
+
+    // Act Assert
+    assertThatThrownBy(() -> consensusCommitCoordinator.commit("tx-1")).isSameAs(failure);
+    assertThat(finishedPreparesAtAbort).hasValue(2);
+    verify(p1).rollbackRecords("tx-1");
+    verify(p2).rollbackRecords("tx-1");
+    verify(p3).rollbackRecords("tx-1");
+    verify(coordinatorCommitHandler, never()).commitState(anyString(), any());
+  }
+
+  @Test
+  void commit_ParallelEnabled_WhenValidateConflicts_ShouldAbortWithoutWaitingForOtherValidates()
+      throws Exception {
+    // Arrange — participant-1 fails validation, while participant-2's validation is blocked.
+    useParallelCoordinator(false);
+    consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
+    TwoPhaseCommitParticipant p1 =
+        enlistedParticipant("tx-1", "participant-1", preparation(writeSet(), true));
+    doThrow(new ValidationConflictException("conflict", "tx-1")).when(p1).validateRecords("tx-1");
+    TwoPhaseCommitParticipant p2 =
+        enlistedParticipant("tx-1", "participant-2", preparation(writeSet(), true));
+    CountDownLatch release = new CountDownLatch(1);
+    CountDownLatch blockedValidateFinished = new CountDownLatch(1);
+    doAnswer(
+            invocation -> {
+              try {
+                if (!Uninterruptibles.awaitUninterruptibly(release, 10, TimeUnit.SECONDS)) {
+                  throw new AssertionError("The call was not released");
+                }
+              } finally {
+                blockedValidateFinished.countDown();
+              }
+              return null;
+            })
+        .when(p2)
+        .validateRecords("tx-1");
+
+    // Act
+    Throwable thrown = catchThrowable(() -> consensusCommitCoordinator.commit("tx-1"));
+
+    // Assert — the commit is aborted while participant-2 is still validating.
+    assertThat(thrown)
+        .isInstanceOf(CommitConflictException.class)
+        .hasCauseInstanceOf(ValidationConflictException.class);
+    assertThat(blockedValidateFinished.getCount()).isEqualTo(1);
+    verify(coordinatorCommitHandler).abortState(eq("tx-1"), any());
+    verify(p1).rollbackRecords("tx-1");
+    verify(p2).rollbackRecords("tx-1");
+    release.countDown();
+    assertThat(blockedValidateFinished.await(10, TimeUnit.SECONDS)).isTrue();
+  }
+
+  @Test
+  void commit_ParallelEnabled_WhenValidateThrowsTransactionNotFound_ShouldAbortAndThrowIt()
+      throws Exception {
+    // Arrange
+    useParallelCoordinator(false);
+    consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
+    TwoPhaseCommitParticipant p1 =
+        enlistedParticipant("tx-1", "participant-1", preparation(writeSet(), true));
+    TwoPhaseCommitParticipant p2 =
+        enlistedParticipant("tx-1", "participant-2", preparation(writeSet(), true));
+    TransactionNotFoundException failure = new TransactionNotFoundException("not found", "tx-1");
+    doThrow(failure).when(p2).validateRecords("tx-1");
+
+    // Act Assert
+    assertThatThrownBy(() -> consensusCommitCoordinator.commit("tx-1")).isSameAs(failure);
+    verify(coordinatorCommitHandler).abortState(eq("tx-1"), any());
+    verify(p1).rollbackRecords("tx-1");
+    verify(p2).rollbackRecords("tx-1");
+  }
+
+  @Test
+  void commit_ParallelEnabled_ShouldCommitRecordsConcurrentlyEvenIfOneFails() throws Exception {
+    // Arrange
+    useParallelCoordinator(false);
+    consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
+    CountDownLatch allStarted = new CountDownLatch(3);
+    AtomicBoolean concurrent = new AtomicBoolean(true);
+    List<TwoPhaseCommitParticipant> participants = new ArrayList<>();
+    for (int i = 1; i <= 3; i++) {
+      TwoPhaseCommitParticipant participant =
+          enlistedWritingParticipant("tx-1", "participant-" + i);
+      boolean fails = i == 2;
+      doAnswer(
+              invocation -> {
+                allStarted.countDown();
+                if (!Uninterruptibles.awaitUninterruptibly(allStarted, 10, TimeUnit.SECONDS)) {
+                  concurrent.set(false);
+                }
+                if (fails) {
+                  throw new CommitException("failed", "tx-1");
+                }
+                return null;
+              })
+          .when(participant)
+          .commitRecords(anyString(), anyLong());
+      participants.add(participant);
+    }
+
+    // Act
+    consensusCommitCoordinator.commit("tx-1");
+
+    // Assert — the failure of one is best-effort and does not affect the others.
+    assertThat(concurrent).isTrue();
+    for (TwoPhaseCommitParticipant participant : participants) {
+      verify(participant).commitRecords("tx-1", ANY_COMMITTED_AT);
+    }
+  }
+
+  @Test
+  void commit_ParallelEnabled_WhenCommitStateConflicts_ShouldRollBackWritersConcurrently()
+      throws Exception {
+    // Arrange
+    useParallelCoordinator(false);
+    consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
+    CountDownLatch allStarted = new CountDownLatch(2);
+    AtomicBoolean concurrent = new AtomicBoolean(true);
+    for (int i = 1; i <= 2; i++) {
+      TwoPhaseCommitParticipant participant =
+          enlistedWritingParticipant("tx-1", "participant-" + i);
+      doAnswer(
+              invocation -> {
+                allStarted.countDown();
+                if (!Uninterruptibles.awaitUninterruptibly(allStarted, 10, TimeUnit.SECONDS)) {
+                  concurrent.set(false);
+                }
+                return null;
+              })
+          .when(participant)
+          .rollbackRecords(anyString());
+    }
+    doThrow(new CommitConflictException("conflict", "tx-1"))
+        .when(coordinatorCommitHandler)
+        .commitState(anyString(), any());
+
+    // Act Assert
+    assertThatThrownBy(() -> consensusCommitCoordinator.commit("tx-1"))
+        .isInstanceOf(CommitConflictException.class);
+    assertThat(concurrent).isTrue();
+  }
+
+  @Test
+  void
+      commit_ParallelEnabled_WhenCommitStateWriteFailsUnknown_ShouldReleaseContextsOnCallingThread()
+          throws Exception {
+    // Arrange
+    useParallelCoordinator(true);
+    consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
+    Thread caller = Thread.currentThread();
+    AtomicInteger releasesOnCaller = new AtomicInteger();
+    List<TwoPhaseCommitParticipant> participants = new ArrayList<>();
+    for (int i = 1; i <= 2; i++) {
+      TwoPhaseCommitParticipant participant =
+          enlistedWritingParticipant("tx-1", "participant-" + i);
+      doAnswer(
+              invocation -> {
+                if (Thread.currentThread() == caller) {
+                  releasesOnCaller.incrementAndGet();
+                }
+                return null;
+              })
+          .when(participant)
+          .releaseTransactionContext(anyString());
+      participants.add(participant);
+    }
+    doThrow(new UnknownTransactionStatusException("unknown", "tx-1"))
+        .when(coordinatorCommitHandler)
+        .commitState(anyString(), any());
+
+    // Act Assert — the release stays serial and synchronous, even with asynchronous commit.
+    assertThatThrownBy(() -> consensusCommitCoordinator.commit("tx-1"))
+        .isInstanceOf(UnknownTransactionStatusException.class);
+    assertThat(releasesOnCaller).hasValue(2);
+    for (TwoPhaseCommitParticipant participant : participants) {
+      verify(participant, never()).commitRecords(anyString(), anyLong());
+      verify(participant, never()).rollbackRecords(anyString());
+    }
+  }
+
+  @Test
+  void rollback_ParallelEnabled_ShouldRollBackParticipantsConcurrently() throws Exception {
+    // Arrange
+    useParallelCoordinator(false);
+    consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
+    CountDownLatch allStarted = new CountDownLatch(3);
+    AtomicBoolean concurrent = new AtomicBoolean(true);
+    for (int i = 1; i <= 3; i++) {
+      TwoPhaseCommitParticipant participant = enlistedParticipant("tx-1", "participant-" + i);
+      doAnswer(
+              invocation -> {
+                allStarted.countDown();
+                if (!Uninterruptibles.awaitUninterruptibly(allStarted, 10, TimeUnit.SECONDS)) {
+                  concurrent.set(false);
+                }
+                return null;
+              })
+          .when(participant)
+          .rollbackRecords(anyString());
+    }
+
+    // Act
+    consensusCommitCoordinator.rollback("tx-1");
+
+    // Assert
+    assertThat(concurrent).isTrue();
+  }
+
+  @Test
+  void commit_ParallelEnabled_SingleParticipant_ShouldDriveItOnCallingThread() throws Exception {
+    // Arrange
+    useParallelCoordinator(false);
+    consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
+    Thread caller = Thread.currentThread();
+    List<Thread> threads = Collections.synchronizedList(new ArrayList<>());
+    TwoPhaseCommitParticipant participant = participant("participant-1");
+    doAnswer(
+            invocation -> {
+              threads.add(Thread.currentThread());
+              return preparation(writeSet(), true);
+            })
+        .when(participant)
+        .prepareRecords(anyString(), anyLong(), any());
+    doAnswer(
+            invocation -> {
+              threads.add(Thread.currentThread());
+              return null;
+            })
+        .when(participant)
+        .validateRecords(anyString());
+    doAnswer(
+            invocation -> {
+              threads.add(Thread.currentThread());
+              return null;
+            })
+        .when(participant)
+        .commitRecords(anyString(), anyLong());
+    consensusCommitCoordinator.enlist("tx-1", participant);
+
+    // Act
+    consensusCommitCoordinator.commit("tx-1");
+
+    // Assert
+    assertThat(threads).containsExactly(caller, caller, caller);
+  }
+
+  @Test
+  void commit_NoWritingParticipant_ShouldNotHandCommitStepToAsyncExecutor() throws Exception {
+    // Arrange
+    when(config.isAsyncCommitEnabled()).thenReturn(true);
+    when(config.getParallelExecutorCount()).thenReturn(16);
+    AsyncExecutor asyncExecutor = spy(new AsyncExecutor(config));
+    consensusCommitCoordinator =
+        new ConsensusCommitCoordinator(
+            storage, coordinatorCommitHandler, config, new ParallelExecutor(config), asyncExecutor);
+    coordinatorWithPools = consensusCommitCoordinator;
+    consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
+    enlistedParticipant("tx-1", "participant-1");
+    enlistedParticipant("tx-1", "participant-2");
+
+    // Act
+    consensusCommitCoordinator.commit("tx-1");
+
+    // Assert
+    verify(asyncExecutor, never()).commitRecords(any(), anyString());
+  }
+
+  @Test
+  void commit_AsyncCommitEnabled_ShouldReturnBeforeCommitRecordsCompletes() throws Exception {
+    // Arrange
+    useParallelCoordinator(true);
+    consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
+    TwoPhaseCommitParticipant p1 = enlistedWritingParticipant("tx-1", "participant-1");
+    TwoPhaseCommitParticipant p2 = enlistedWritingParticipant("tx-1", "participant-2");
+    CountDownLatch release = new CountDownLatch(1);
+    CountDownLatch commitRecordsFinished = new CountDownLatch(2);
+    for (TwoPhaseCommitParticipant participant : Arrays.asList(p1, p2)) {
+      doAnswer(
+              invocation -> {
+                try {
+                  if (!Uninterruptibles.awaitUninterruptibly(release, 10, TimeUnit.SECONDS)) {
+                    throw new AssertionError("The call was not released");
+                  }
+                } finally {
+                  commitRecordsFinished.countDown();
+                }
+                return null;
+              })
+          .when(participant)
+          .commitRecords(anyString(), anyLong());
+    }
+
+    // Act
+    consensusCommitCoordinator.commit("tx-1");
+
+    // Assert — commit() returned while the records are still being committed in the background.
+    assertThat(commitRecordsFinished.getCount()).isEqualTo(2);
+    release.countDown();
+    assertThat(commitRecordsFinished.await(10, TimeUnit.SECONDS)).isTrue();
+    verify(p1).commitRecords("tx-1", ANY_COMMITTED_AT);
+    verify(p2).commitRecords("tx-1", ANY_COMMITTED_AT);
+  }
+
+  @Test
+  void commit_AsyncCommitDisabled_ShouldWaitForCommitRecords() throws Exception {
+    // Arrange
+    useParallelCoordinator(false);
+    consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
+    AtomicInteger committed = new AtomicInteger();
+    for (int i = 1; i <= 2; i++) {
+      TwoPhaseCommitParticipant participant =
+          enlistedWritingParticipant("tx-1", "participant-" + i);
+      doAnswer(
+              invocation -> {
+                Uninterruptibles.sleepUninterruptibly(200, TimeUnit.MILLISECONDS);
+                committed.incrementAndGet();
+                return null;
+              })
+          .when(participant)
+          .commitRecords(anyString(), anyLong());
+    }
+
+    // Act
+    consensusCommitCoordinator.commit("tx-1");
+
+    // Assert
+    assertThat(committed).hasValue(2);
+  }
+
+  @Test
+  void commit_AsyncRollbackEnabled_WhenPrepareFails_ShouldThrowBeforeRollbackRecordsCompletes()
+      throws Exception {
+    // Arrange
+    useParallelCoordinator(true);
+    consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
+    TwoPhaseCommitParticipant p1 = enlistedWritingParticipant("tx-1", "participant-1");
+    TwoPhaseCommitParticipant p2 = participant("participant-2");
+    when(p2.prepareRecords(anyString(), anyLong(), any()))
+        .thenThrow(new PreparationConflictException("conflict", "tx-1"));
+    consensusCommitCoordinator.enlist("tx-1", p2);
+    CountDownLatch release = new CountDownLatch(1);
+    CountDownLatch rollbackFinished = blockRollbackRecords(release, p1, p2);
+
+    // Act Assert — the ABORTED state is written synchronously, and the exception is thrown while
+    // the records are still being rolled back in the background.
+    assertThatThrownBy(() -> consensusCommitCoordinator.commit("tx-1"))
+        .isInstanceOf(CommitConflictException.class);
+    verify(coordinatorCommitHandler).abortState(eq("tx-1"), any());
+    assertThat(rollbackFinished.getCount()).isEqualTo(2);
+    release.countDown();
+    assertThat(rollbackFinished.await(10, TimeUnit.SECONDS)).isTrue();
+  }
+
+  @Test
+  void
+      commit_AsyncRollbackEnabled_WhenCommitStateConflicts_ShouldThrowBeforeRollbackRecordsCompletes()
+          throws Exception {
+    // Arrange
+    useParallelCoordinator(true);
+    consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
+    TwoPhaseCommitParticipant p1 = enlistedWritingParticipant("tx-1", "participant-1");
+    TwoPhaseCommitParticipant p2 = enlistedWritingParticipant("tx-1", "participant-2");
+    doThrow(new CommitConflictException("conflict", "tx-1"))
+        .when(coordinatorCommitHandler)
+        .commitState(anyString(), any());
+    CountDownLatch release = new CountDownLatch(1);
+    CountDownLatch rollbackFinished = blockRollbackRecords(release, p1, p2);
+
+    // Act Assert
+    assertThatThrownBy(() -> consensusCommitCoordinator.commit("tx-1"))
+        .isInstanceOf(CommitConflictException.class);
+    assertThat(rollbackFinished.getCount()).isEqualTo(2);
+    release.countDown();
+    assertThat(rollbackFinished.await(10, TimeUnit.SECONDS)).isTrue();
+  }
+
+  @Test
+  void rollback_AsyncRollbackEnabled_ShouldReturnBeforeRollbackRecordsCompletes() throws Exception {
+    // Arrange
+    useParallelCoordinator(true);
+    consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
+    TwoPhaseCommitParticipant p1 = enlistedParticipant("tx-1", "participant-1");
+    TwoPhaseCommitParticipant p2 = enlistedParticipant("tx-1", "participant-2");
+    CountDownLatch release = new CountDownLatch(1);
+    CountDownLatch rollbackFinished = blockRollbackRecords(release, p1, p2);
+
+    // Act
+    consensusCommitCoordinator.rollback("tx-1");
+
+    // Assert
+    assertThat(rollbackFinished.getCount()).isEqualTo(2);
+    release.countDown();
+    assertThat(rollbackFinished.await(10, TimeUnit.SECONDS)).isTrue();
+  }
+
+  @Test
+  void commit_AsyncCommitEnabled_WhenCommitRecordsFails_ShouldNotThrow() throws Exception {
+    // Arrange
+    useParallelCoordinator(true);
+    consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
+    TwoPhaseCommitParticipant p1 = enlistedWritingParticipant("tx-1", "participant-1");
+    TwoPhaseCommitParticipant p2 = enlistedWritingParticipant("tx-1", "participant-2");
+    doThrow(new CommitException("failed", "tx-1")).when(p1).commitRecords(anyString(), anyLong());
+
+    // Act
+    consensusCommitCoordinator.commit("tx-1");
+
+    // Assert
+    verify(p1, timeout(10_000)).commitRecords("tx-1", ANY_COMMITTED_AT);
+    verify(p2, timeout(10_000)).commitRecords("tx-1", ANY_COMMITTED_AT);
+  }
+
+  @Test
+  void close_ShouldWaitForAsyncCommitRecordsAndThenCloseStorage() throws Exception {
+    // Arrange
+    useParallelCoordinator(true);
+    consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
+    TwoPhaseCommitParticipant p1 = enlistedWritingParticipant("tx-1", "participant-1");
+    TwoPhaseCommitParticipant p2 = enlistedWritingParticipant("tx-1", "participant-2");
+    CountDownLatch release = new CountDownLatch(1);
+    AtomicInteger committed = new AtomicInteger();
+    for (TwoPhaseCommitParticipant participant : Arrays.asList(p1, p2)) {
+      doAnswer(
+              invocation -> {
+                if (!Uninterruptibles.awaitUninterruptibly(release, 10, TimeUnit.SECONDS)) {
+                  throw new AssertionError("The call was not released");
+                }
+                committed.incrementAndGet();
+                return null;
+              })
+          .when(participant)
+          .commitRecords(anyString(), anyLong());
+    }
+    AtomicInteger committedAtStorageClose = new AtomicInteger(-1);
+    doAnswer(
+            invocation -> {
+              committedAtStorageClose.set(committed.get());
+              return null;
+            })
+        .when(storage)
+        .close();
+    consensusCommitCoordinator.commit("tx-1");
+
+    // Act
+    CompletableFuture<Void> closing = CompletableFuture.runAsync(consensusCommitCoordinator::close);
+
+    // Assert — close() waits for the records to be committed before it closes the storage.
+    Uninterruptibles.sleepUninterruptibly(300, TimeUnit.MILLISECONDS);
+    assertThat(closing).isNotDone();
+    release.countDown();
+    closing.get(10, TimeUnit.SECONDS);
+    assertThat(committedAtStorageClose).hasValue(2);
+  }
+
+  @Test
+  void close_ShouldCloseAsyncExecutorThenParallelExecutorThenStorage() {
+    // Arrange
+    ParallelExecutor parallelExecutor = mock(ParallelExecutor.class);
+    AsyncExecutor asyncExecutor = mock(AsyncExecutor.class);
+    ConsensusCommitCoordinator coordinator =
+        new ConsensusCommitCoordinator(
+            storage, coordinatorCommitHandler, config, parallelExecutor, asyncExecutor);
+
+    // Act
+    coordinator.close();
+
+    // Assert
+    InOrder inOrder = inOrder(asyncExecutor, parallelExecutor, storage);
+    inOrder.verify(asyncExecutor).close();
+    inOrder.verify(parallelExecutor).close();
+    inOrder.verify(storage).close();
+  }
+
+  @Test
+  void commit_AfterClose_WithSingleParticipant_ShouldStillCommitRecords() throws Exception {
+    // Arrange
+    useParallelCoordinator(true);
+    consensusCommitCoordinator.close();
+    consensusCommitCoordinator.begin("tx-1", false, Collections.emptyMap());
+    TwoPhaseCommitParticipant participant = enlistedWritingParticipant("tx-1", "participant-1");
+
+    // Act
+    consensusCommitCoordinator.commit("tx-1");
+
+    // Assert — the closed executors run the step on the calling thread instead of dropping it.
+    verify(participant).commitRecords("tx-1", ANY_COMMITTED_AT);
+  }
+
+  // Replaces consensusCommitCoordinator with one that calls the participants of every step in
+  // parallel on a real thread pool, and that commits and rolls back the records asynchronously
+  // when async is true.
+  private void useParallelCoordinator(boolean async) {
+    when(config.isParallelPreparationEnabled()).thenReturn(true);
+    when(config.isParallelValidationEnabled()).thenReturn(true);
+    when(config.isParallelCommitEnabled()).thenReturn(true);
+    when(config.isParallelRollbackEnabled()).thenReturn(true);
+    when(config.isAsyncCommitEnabled()).thenReturn(async);
+    when(config.isAsyncRollbackEnabled()).thenReturn(async);
+    when(config.getParallelExecutorCount()).thenReturn(16);
+    consensusCommitCoordinator =
+        new ConsensusCommitCoordinator(
+            storage,
+            coordinatorCommitHandler,
+            config,
+            new ParallelExecutor(config),
+            new AsyncExecutor(config));
+    coordinatorWithPools = consensusCommitCoordinator;
+  }
+
+  // A participant that is not enlisted yet, so that its steps can be stubbed before enlisting it.
+  private static TwoPhaseCommitParticipant participant(String participantId) {
+    TwoPhaseCommitParticipant participant = mock(TwoPhaseCommitParticipant.class);
+    when(participant.getId()).thenReturn(participantId);
+    return participant;
+  }
+
+  // An enlisted writing participant that takes a while to prepare, and counts when it finishes.
+  private TwoPhaseCommitParticipant slowlyPreparingParticipant(
+      String participantId, AtomicInteger finishedPrepares) throws Exception {
+    TwoPhaseCommitParticipant participant = participant(participantId);
+    doAnswer(
+            invocation -> {
+              Uninterruptibles.sleepUninterruptibly(300, TimeUnit.MILLISECONDS);
+              finishedPrepares.incrementAndGet();
+              return writePreparation();
+            })
+        .when(participant)
+        .prepareRecords(anyString(), anyLong(), any());
+    consensusCommitCoordinator.enlist("tx-1", participant);
+    return participant;
+  }
+
+  // An enlisted participant whose prepareRecords throws the failure after the delay.
+  private void failingPreparingParticipant(
+      String participantId, PreparationException failure, long delayMillis) throws Exception {
+    TwoPhaseCommitParticipant participant = participant(participantId);
+    doAnswer(
+            invocation -> {
+              Uninterruptibles.sleepUninterruptibly(delayMillis, TimeUnit.MILLISECONDS);
+              throw failure;
+            })
+        .when(participant)
+        .prepareRecords(anyString(), anyLong(), any());
+    consensusCommitCoordinator.enlist("tx-1", participant);
+  }
+
+  // Makes rollbackRecords of the participants block until the latch is released, and returns a
+  // latch that counts down as each of them finishes.
+  private static CountDownLatch blockRollbackRecords(
+      CountDownLatch release, TwoPhaseCommitParticipant... participants) throws Exception {
+    CountDownLatch finished = new CountDownLatch(participants.length);
+    for (TwoPhaseCommitParticipant participant : participants) {
+      doAnswer(
+              invocation -> {
+                try {
+                  if (!Uninterruptibles.awaitUninterruptibly(release, 10, TimeUnit.SECONDS)) {
+                    throw new AssertionError("The call was not released");
+                  }
+                } finally {
+                  finished.countDown();
+                }
+                return null;
+              })
+          .when(participant)
+          .rollbackRecords(anyString());
+    }
+    return finished;
   }
 
   private TwoPhaseCommitParticipant enlistedParticipant(String transactionId) throws Exception {
