@@ -1,5 +1,6 @@
 package com.scalar.db.storage.multistorage;
 
+import static com.scalar.db.config.ConfigUtils.getItemNames;
 import static com.scalar.db.config.ConfigUtils.getString;
 import static com.scalar.db.config.ConfigUtils.getStringArray;
 
@@ -45,14 +46,9 @@ public class MultiStorageConfig {
   }
 
   private ImmutableMap<String, Properties> loadDatabasePropertiesMapping(Properties properties) {
-    String[] storages = getStringArray(properties, STORAGES, null);
-    if (storages == null) {
-      return ImmutableMap.of();
-    }
-
     // Create a new Properties object for each storage
     ImmutableMap.Builder<String, Properties> builder = ImmutableMap.builder();
-    for (String storage : storages) {
+    for (String storage : getItemNames(properties, STORAGES)) {
       Properties dbProps = new Properties();
 
       // Put all properties unrelated to multi-storage first for global properties for all storages
