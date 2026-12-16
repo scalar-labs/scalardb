@@ -42,9 +42,9 @@ subprojects {
         // RdbEngineMysql too -- the AWS wrapper names its MariaDB dialect after the driver's major
         // version, and only defines one for v3.
         mariadDbDriverVersion = '3.5.11'
-        alloyDbJdbcConnectorVersion = '1.4.1'
-        googleCloudStorageVersion = '2.80.0'
-        spannerDriverVersion = '2.51.0'
+        alloyDbJdbcConnectorVersion = '1.5.0'
+        googleCloudStorageVersion = '2.81.0'
+        spannerDriverVersion = '2.52.0'
         awsAdvancedJdbcWrapperVersion = '4.8.0'
         picocliVersion = '4.7.7'
         commonsTextVersion = '1.15.0'
