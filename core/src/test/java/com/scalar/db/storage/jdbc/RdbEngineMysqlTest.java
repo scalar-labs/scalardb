@@ -404,7 +404,10 @@ class RdbEngineMysqlTest {
     ResultSet resultSet = mockImportColumnAttributes("col", extra);
 
     // Act Assert
-    assertThatThrownBy(() -> rdbEngineMysql.validateImportColumnAttributes(resultSet, "ns", "tbl"))
+    assertThatThrownBy(
+            () ->
+                rdbEngineMysql.validateImportColumnAttributes(
+                    resultSet, "ns", "tbl", Collections.singleton("pk")))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage(
             CoreError.JDBC_IMPORT_GENERATED_COLUMN_NOT_SUPPORTED.buildMessage("ns.tbl", "col"));
@@ -424,7 +427,10 @@ class RdbEngineMysqlTest {
     ResultSet resultSet = mockImportColumnAttributes("col", extra);
 
     // Act Assert
-    assertThatThrownBy(() -> rdbEngineMysql.validateImportColumnAttributes(resultSet, "ns", "tbl"))
+    assertThatThrownBy(
+            () ->
+                rdbEngineMysql.validateImportColumnAttributes(
+                    resultSet, "ns", "tbl", Collections.singleton("pk")))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage(
             CoreError.JDBC_IMPORT_AUTO_INCREMENT_COLUMN_NOT_SUPPORTED.buildMessage(
@@ -449,8 +455,54 @@ class RdbEngineMysqlTest {
     ResultSet resultSet = mockImportColumnAttributes("col", extra);
 
     // Act Assert
-    assertThatCode(() -> rdbEngineMysql.validateImportColumnAttributes(resultSet, "ns", "tbl"))
+    assertThatCode(
+            () ->
+                rdbEngineMysql.validateImportColumnAttributes(
+                    resultSet, "ns", "tbl", Collections.singleton("pk")))
         .doesNotThrowAnyException();
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "on update CURRENT_TIMESTAMP",
+        "DEFAULT_GENERATED on update CURRENT_TIMESTAMP",
+        // For MariaDB
+        "on update current_timestamp()"
+      })
+  void
+      validateImportColumnAttributes_PrimaryKeyColumnWithOnUpdateGiven_ShouldThrowIllegalArgumentException(
+          String extra) throws SQLException {
+    // Arrange
+    ResultSet resultSet = mockImportColumnAttributes("pk", extra);
+
+    // Act Assert
+    assertThatThrownBy(
+            () ->
+                rdbEngineMysql.validateImportColumnAttributes(
+                    resultSet, "ns", "tbl", Collections.singleton("pk")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(
+            CoreError.JDBC_IMPORT_PRIMARY_KEY_COLUMN_WITH_ON_UPDATE_NOT_SUPPORTED.buildMessage(
+                "ns.tbl", "pk"));
+  }
+
+  @Test
+  void
+      validateImportColumnAttributes_PrimaryKeyColumnWithOnUpdateInDifferentCaseGiven_ShouldThrowIllegalArgumentException()
+          throws SQLException {
+    // Arrange
+    ResultSet resultSet = mockImportColumnAttributes("PK", "on update CURRENT_TIMESTAMP");
+
+    // Act Assert
+    assertThatThrownBy(
+            () ->
+                rdbEngineMysql.validateImportColumnAttributes(
+                    resultSet, "ns", "tbl", Collections.singleton("pk")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(
+            CoreError.JDBC_IMPORT_PRIMARY_KEY_COLUMN_WITH_ON_UPDATE_NOT_SUPPORTED.buildMessage(
+                "ns.tbl", "PK"));
   }
 
   private ResultSet mockImportColumnAttributes(String columnName, String extra)
