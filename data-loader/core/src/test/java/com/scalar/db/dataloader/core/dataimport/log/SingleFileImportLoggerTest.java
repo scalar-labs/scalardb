@@ -6,10 +6,14 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.scalar.db.dataloader.core.Constants;
 import com.scalar.db.dataloader.core.DataLoaderObjectMapper;
 import com.scalar.db.dataloader.core.dataimport.datachunk.ImportDataChunkStatus;
 import com.scalar.db.dataloader.core.dataimport.log.writer.DefaultLogWriterFactory;
 import com.scalar.db.dataloader.core.dataimport.log.writer.LogWriterFactory;
+import com.scalar.db.dataloader.core.dataimport.task.result.ImportTargetResult;
+import com.scalar.db.dataloader.core.dataimport.task.result.ImportTargetResultStatus;
 import com.scalar.db.dataloader.core.dataimport.task.result.ImportTaskResult;
 import com.scalar.db.dataloader.core.dataimport.transactionbatch.ImportTransactionBatchResult;
 import java.io.IOException;
@@ -18,6 +22,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -213,6 +218,63 @@ class SingleFileImportLoggerTest {
     } else {
       assertNull(importTaskResult.getRawRecord());
     }
+  }
+
+  @Test
+  void onTransactionBatchCompleted_HasErrorsWithSavedTargetInUnmodifiableList_ShouldLogItAsAborted()
+      throws IOException {
+    // Arrange
+    ImportLoggerConfig config =
+        ImportLoggerConfig.builder()
+            .logDirectoryPath(tempDir.toString() + "/")
+            .isLogRawSourceRecordsEnabled(false)
+            .isLogSuccessRecordsEnabled(false)
+            .build();
+    SingleFileImportLogger importLogger = new SingleFileImportLogger(config, logWriterFactory);
+
+    // A record imported into multiple tables holds its targets in an unmodifiable list
+    ImportTargetResult savedTarget =
+        ImportTargetResult.builder()
+            .namespace("ns")
+            .tableName("table1")
+            .status(ImportTargetResultStatus.SAVED)
+            .build();
+    ImportTargetResult failedTarget =
+        ImportTargetResult.builder()
+            .namespace("ns")
+            .tableName("table2")
+            .status(ImportTargetResultStatus.SAVE_FAILED)
+            .errors(Collections.singletonList("error"))
+            .build();
+    List<ImportTargetResult> targets =
+        Collections.unmodifiableList(Arrays.asList(savedTarget, failedTarget));
+    ImportTransactionBatchResult batchResult =
+        ImportTransactionBatchResult.builder()
+            .dataChunkId(1)
+            .transactionBatchId(1)
+            .records(
+                Collections.singletonList(
+                    ImportTaskResult.builder().rowNumber(1).targets(targets).build()))
+            .success(false)
+            .build();
+
+    // Act
+    importLogger.onTransactionBatchCompleted(batchResult);
+    importLogger.onDataChunkCompleted(ImportDataChunkStatus.builder().dataChunkId(1).build());
+    importLogger.onAllDataChunksCompleted();
+
+    // Assert
+    Path logFileName = tempDir.resolve(SingleFileImportLogger.FAILURE_LOG_FILE_NAME);
+    String logContent = new String(Files.readAllBytes(logFileName), StandardCharsets.UTF_8);
+    JsonNode loggedTargets =
+        OBJECT_MAPPER.readTree(logContent).get(0).get("records").get(0).get("targets");
+    assertEquals(2, loggedTargets.size());
+    assertEquals(
+        ImportTargetResultStatus.ABORTED.name(), loggedTargets.get(0).get("status").asText());
+    assertEquals(
+        Constants.ABORT_TRANSACTION_STATUS, loggedTargets.get(0).get("errors").get(0).asText());
+    assertEquals(
+        ImportTargetResultStatus.SAVE_FAILED.name(), loggedTargets.get(1).get("status").asText());
   }
 
   private void assertTransactionBatchResult(

@@ -67,6 +67,14 @@ import java.util.Optional;
  * passed to {@link TwoPhaseCommitCoordinator#begin} / {@link #join}) — throws {@link
  * IllegalStateException}.
  *
+ * <p>When a CRUD operation invoked while the transaction is open throws an exception other than
+ * {@link UnsatisfiedConditionException}, the transaction can only be rolled back after that. The
+ * same applies when reading from or closing a scanner throws an exception. CRUD operations, reading
+ * from a scanner, and {@link #prepareRecords} for the transaction then throw {@link
+ * IllegalStateException}, and closing a scanner of the transaction does nothing. {@link
+ * #rollbackRecords} and {@link #releaseTransactionContext} work as they do for any other
+ * transaction.
+ *
  * <p><b>Concurrency.</b> The per-transaction serialization contract stated in the {@link
  * TwoPhaseCommitCoordinator} Concurrency section applies to this role as well: for one transaction
  * ID the methods here must be mutually exclusive, while calls for different transaction IDs may
@@ -304,8 +312,10 @@ public interface TwoPhaseCommitParticipant extends AutoCloseable {
    * @throws TransactionNotFoundException if the transaction is not found on this participant (e.g.,
    *     it expired). You can retry the transaction from the beginning
    * @throws IllegalStateException if a scanner opened via {@link #getScanner} is still open (a
-   *     programming error); being unchecked, it propagates out of {@link
-   *     TwoPhaseCommitCoordinator#commit} rather than being reported as a commit-level exception
+   *     programming error), or if a CRUD operation of the transaction has thrown an exception that
+   *     leaves the transaction only able to be rolled back; being unchecked, it propagates out of
+   *     {@link TwoPhaseCommitCoordinator#commit} rather than being reported as a commit-level
+   *     exception
    */
   PreparationResult prepareRecords(
       String transactionId, long preparedAt, WriteSetDetailLevel detailLevel)

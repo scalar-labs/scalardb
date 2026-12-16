@@ -5,31 +5,52 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.scalar.db.api.DistributedTransaction;
 import com.scalar.db.api.DistributedTransactionManager;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.dataloader.core.TransactionMode;
 import com.scalar.db.dataloader.core.UnitTestUtils;
 import com.scalar.db.dataloader.core.dataimport.ImportEventListener;
+import com.scalar.db.dataloader.core.dataimport.ImportMode;
 import com.scalar.db.dataloader.core.dataimport.ImportOptions;
+import com.scalar.db.dataloader.core.dataimport.controlfile.ControlFile;
+import com.scalar.db.dataloader.core.dataimport.controlfile.ControlFileTable;
 import com.scalar.db.dataloader.core.dataimport.dao.ScalarDbDao;
+import com.scalar.db.dataloader.core.dataimport.dao.ScalarDbDaoException;
 import com.scalar.db.dataloader.core.dataimport.datachunk.ImportDataChunk;
 import com.scalar.db.dataloader.core.dataimport.datachunk.ImportDataChunkStatus;
 import com.scalar.db.dataloader.core.dataimport.datachunk.ImportRow;
+import com.scalar.db.dataloader.core.dataimport.log.ImportLoggerConfig;
+import com.scalar.db.dataloader.core.dataimport.log.SingleFileImportLogger;
+import com.scalar.db.dataloader.core.dataimport.log.writer.DefaultLogWriterFactory;
+import com.scalar.db.dataloader.core.dataimport.task.result.ImportTargetResult;
+import com.scalar.db.dataloader.core.dataimport.task.result.ImportTargetResultStatus;
 import com.scalar.db.dataloader.core.dataimport.task.result.ImportTaskResult;
 import com.scalar.db.dataloader.core.dataimport.transactionbatch.ImportTransactionBatchResult;
 import com.scalar.db.dataloader.core.dataimport.transactionbatch.ImportTransactionBatchStatus;
+import com.scalar.db.dataloader.core.util.TableMetadataUtil;
 import com.scalar.db.exception.transaction.TransactionException;
+import com.scalar.db.io.Key;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,11 +59,13 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 import lombok.Getter;
 import lombok.Setter;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -280,6 +303,346 @@ class ImportProcessorTest {
     assertEquals(0, result.getTransactionBatchId());
     assertEquals(1, result.getDataChunkId());
     assertTrue(result.getErrors().get(0).contains("Unexpected error"));
+  }
+
+  @Test
+  void process_withAllRowsSaved_shouldCommitTransaction() throws Exception {
+    // Arrange
+    ImportProcessor processor = createSingleTableImportProcessor();
+
+    // Act
+    processor.process(5, 5, createJsonLinesReader(createSourceRecords(5)));
+
+    // Assert
+    ImportTransactionBatchResult result = captureTransactionBatchResult();
+    assertTrue(result.isSuccess());
+    assertEquals(
+        Collections.nCopies(5, Collections.singletonList(ImportTargetResultStatus.SAVED)),
+        getStatuses(result));
+    verify(distributedTransaction).commit();
+    verify(distributedTransaction, never()).abort();
+  }
+
+  @Test
+  void process_withGetFailingInSecondRow_shouldAbortRemainingRowsWithoutDataOperations()
+      throws Exception {
+    // Arrange
+    ImportProcessor processor = createSingleTableImportProcessor();
+    lenient()
+        .when(
+            dao.get(
+                eq(UnitTestUtils.TEST_NAMESPACE),
+                eq(UnitTestUtils.TEST_TABLE_NAME),
+                eq(UnitTestUtils.getPartitionKey(2)),
+                any(Key.class),
+                eq(distributedTransaction)))
+        .thenThrow(new ScalarDbDaoException("get failed", new RuntimeException()));
+
+    // Act
+    processor.process(5, 5, createJsonLinesReader(createSourceRecords(5)));
+
+    // Assert
+    ImportTransactionBatchResult result = captureTransactionBatchResult();
+    assertFalse(result.isSuccess());
+    assertEquals(
+        Arrays.asList(
+            Collections.singletonList(ImportTargetResultStatus.SAVED),
+            Collections.singletonList(ImportTargetResultStatus.RETRIEVAL_FAILED),
+            Collections.singletonList(ImportTargetResultStatus.ABORTED),
+            Collections.singletonList(ImportTargetResultStatus.ABORTED),
+            Collections.singletonList(ImportTargetResultStatus.ABORTED)),
+        getStatuses(result));
+    verify(dao, times(2))
+        .get(any(), any(), any(Key.class), any(Key.class), eq(distributedTransaction));
+    verify(dao, times(1))
+        .put(any(), any(), any(Key.class), any(Key.class), anyList(), eq(distributedTransaction));
+    verify(distributedTransaction).abort();
+    verify(distributedTransaction, never()).commit();
+
+    ArgumentCaptor<ImportDataChunkStatus> statusCaptor =
+        ArgumentCaptor.forClass(ImportDataChunkStatus.class);
+    verify(eventListener).onDataChunkCompleted(statusCaptor.capture());
+    assertEquals(5, statusCaptor.getValue().getFailureCount());
+    assertEquals(0, statusCaptor.getValue().getSuccessCount());
+  }
+
+  @Test
+  void process_withPutFailingInSecondRow_shouldAbortRemainingRowsWithoutDataOperations()
+      throws Exception {
+    // Arrange
+    ImportProcessor processor = createSingleTableImportProcessor();
+    lenient()
+        .doThrow(new ScalarDbDaoException("put failed", new RuntimeException()))
+        .when(dao)
+        .put(
+            eq(UnitTestUtils.TEST_NAMESPACE),
+            eq(UnitTestUtils.TEST_TABLE_NAME),
+            eq(UnitTestUtils.getPartitionKey(2)),
+            any(Key.class),
+            anyList(),
+            eq(distributedTransaction));
+
+    // Act
+    processor.process(5, 5, createJsonLinesReader(createSourceRecords(5)));
+
+    // Assert
+    ImportTransactionBatchResult result = captureTransactionBatchResult();
+    assertFalse(result.isSuccess());
+    assertEquals(
+        Arrays.asList(
+            Collections.singletonList(ImportTargetResultStatus.SAVED),
+            Collections.singletonList(ImportTargetResultStatus.SAVE_FAILED),
+            Collections.singletonList(ImportTargetResultStatus.ABORTED),
+            Collections.singletonList(ImportTargetResultStatus.ABORTED),
+            Collections.singletonList(ImportTargetResultStatus.ABORTED)),
+        getStatuses(result));
+    verify(dao, times(2))
+        .get(any(), any(), any(Key.class), any(Key.class), eq(distributedTransaction));
+    verify(dao, times(2))
+        .put(any(), any(), any(Key.class), any(Key.class), anyList(), eq(distributedTransaction));
+    verify(distributedTransaction).abort();
+    verify(distributedTransaction, never()).commit();
+  }
+
+  @Test
+  void process_withGetFailingInLastRow_shouldNotAbortAnyRow() throws Exception {
+    // Arrange
+    ImportProcessor processor = createSingleTableImportProcessor();
+    lenient()
+        .when(
+            dao.get(
+                eq(UnitTestUtils.TEST_NAMESPACE),
+                eq(UnitTestUtils.TEST_TABLE_NAME),
+                eq(UnitTestUtils.getPartitionKey(5)),
+                any(Key.class),
+                eq(distributedTransaction)))
+        .thenThrow(new ScalarDbDaoException("get failed", new RuntimeException()));
+
+    // Act
+    processor.process(5, 5, createJsonLinesReader(createSourceRecords(5)));
+
+    // Assert
+    ImportTransactionBatchResult result = captureTransactionBatchResult();
+    assertFalse(result.isSuccess());
+    assertEquals(
+        Arrays.asList(
+            Collections.singletonList(ImportTargetResultStatus.SAVED),
+            Collections.singletonList(ImportTargetResultStatus.SAVED),
+            Collections.singletonList(ImportTargetResultStatus.SAVED),
+            Collections.singletonList(ImportTargetResultStatus.SAVED),
+            Collections.singletonList(ImportTargetResultStatus.RETRIEVAL_FAILED)),
+        getStatuses(result));
+    verify(distributedTransaction).abort();
+  }
+
+  @Test
+  void process_withValidationFailingInSecondRow_shouldProcessRemainingRows() throws Exception {
+    // Arrange
+    ImportProcessor processor = createSingleTableImportProcessor();
+    List<ObjectNode> sourceRecords = createSourceRecords(5);
+    sourceRecords.get(1).remove(UnitTestUtils.TEST_COLUMN_1_PK);
+
+    // Act
+    processor.process(5, 5, createJsonLinesReader(sourceRecords));
+
+    // Assert
+    ImportTransactionBatchResult result = captureTransactionBatchResult();
+    assertFalse(result.isSuccess());
+    assertEquals(
+        Arrays.asList(
+            Collections.singletonList(ImportTargetResultStatus.SAVED),
+            Collections.singletonList(ImportTargetResultStatus.VALIDATION_FAILED),
+            Collections.singletonList(ImportTargetResultStatus.SAVED),
+            Collections.singletonList(ImportTargetResultStatus.SAVED),
+            Collections.singletonList(ImportTargetResultStatus.SAVED)),
+        getStatuses(result));
+    verify(dao, times(4))
+        .put(any(), any(), any(Key.class), any(Key.class), anyList(), eq(distributedTransaction));
+    verify(distributedTransaction).abort();
+  }
+
+  @Test
+  void process_withGetFailingInFirstTransactionBatch_shouldProcessRowsOfNextTransactionBatch()
+      throws Exception {
+    // Arrange
+    ImportProcessor processor = createSingleTableImportProcessor();
+    lenient()
+        .when(
+            dao.get(
+                eq(UnitTestUtils.TEST_NAMESPACE),
+                eq(UnitTestUtils.TEST_TABLE_NAME),
+                eq(UnitTestUtils.getPartitionKey(1)),
+                any(Key.class),
+                eq(distributedTransaction)))
+        .thenThrow(new ScalarDbDaoException("get failed", new RuntimeException()));
+
+    // Act
+    // The four rows are split into two transaction batches of two rows each
+    processor.process(4, 2, createJsonLinesReader(createSourceRecords(4)));
+
+    // Assert
+    ArgumentCaptor<ImportTransactionBatchResult> resultCaptor =
+        ArgumentCaptor.forClass(ImportTransactionBatchResult.class);
+    verify(eventListener, times(2)).onTransactionBatchCompleted(resultCaptor.capture());
+    ImportTransactionBatchResult firstResult = resultCaptor.getAllValues().get(0);
+    ImportTransactionBatchResult secondResult = resultCaptor.getAllValues().get(1);
+
+    assertEquals(0, firstResult.getTransactionBatchId());
+    assertFalse(firstResult.isSuccess());
+    assertEquals(
+        Arrays.asList(
+            Collections.singletonList(ImportTargetResultStatus.RETRIEVAL_FAILED),
+            Collections.singletonList(ImportTargetResultStatus.ABORTED)),
+        getStatuses(firstResult));
+
+    // The failure in the first transaction batch doesn't abort the rows of the second one
+    assertEquals(1, secondResult.getTransactionBatchId());
+    assertTrue(secondResult.isSuccess());
+    assertEquals(
+        Collections.nCopies(2, Collections.singletonList(ImportTargetResultStatus.SAVED)),
+        getStatuses(secondResult));
+    verify(dao, times(3))
+        .get(any(), any(), any(Key.class), any(Key.class), eq(distributedTransaction));
+    verify(dao, times(2))
+        .put(any(), any(), any(Key.class), any(Key.class), anyList(), eq(distributedTransaction));
+    verify(distributedTransaction).abort();
+    verify(distributedTransaction).commit();
+  }
+
+  @Test
+  void process_withMultipleTablesAndPutFailingInSecondRow_shouldLogAllRowsToFailureLogFile(
+      @TempDir Path tempDir) throws Exception {
+    // Arrange
+    String anotherTable = "another_table";
+    TableColumnDataTypes tableColumnDataTypes = new TableColumnDataTypes();
+    for (String table : Arrays.asList(UnitTestUtils.TEST_TABLE_NAME, anotherTable)) {
+      String tableLookupKey =
+          TableMetadataUtil.getTableLookupKey(UnitTestUtils.TEST_NAMESPACE, table);
+      TableMetadata tableMetadata = UnitTestUtils.createTestTableMetadata();
+      tableMetadataByTableName.put(tableLookupKey, tableMetadata);
+      tableMetadata
+          .getColumnDataTypes()
+          .forEach(
+              (columnName, dataType) ->
+                  tableColumnDataTypes.addColumnDataType(tableLookupKey, columnName, dataType));
+    }
+    when(importOptions.getControlFile())
+        .thenReturn(
+            new ControlFile(
+                Arrays.asList(
+                    new ControlFileTable(
+                        UnitTestUtils.TEST_NAMESPACE, UnitTestUtils.TEST_TABLE_NAME),
+                    new ControlFileTable(UnitTestUtils.TEST_NAMESPACE, anotherTable))));
+    ImportProcessor processor = createImportProcessor(tableColumnDataTypes);
+    lenient()
+        .doThrow(new ScalarDbDaoException("put failed", new RuntimeException()))
+        .when(dao)
+        .put(
+            eq(UnitTestUtils.TEST_NAMESPACE),
+            eq(UnitTestUtils.TEST_TABLE_NAME),
+            eq(UnitTestUtils.getPartitionKey(2)),
+            any(Key.class),
+            anyList(),
+            eq(distributedTransaction));
+
+    ImportLoggerConfig importLoggerConfig =
+        ImportLoggerConfig.builder()
+            .logDirectoryPath(tempDir.toString() + "/")
+            .isLogRawSourceRecordsEnabled(false)
+            .isLogSuccessRecordsEnabled(false)
+            .build();
+    processor.addListener(
+        new SingleFileImportLogger(
+            importLoggerConfig, new DefaultLogWriterFactory(importLoggerConfig)));
+
+    // Act
+    processor.process(3, 3, createJsonLinesReader(createSourceRecords(3)));
+
+    // Assert
+    ImportTransactionBatchResult result = captureTransactionBatchResult();
+    assertFalse(result.isSuccess());
+    assertEquals(
+        Arrays.asList(
+            Arrays.asList(ImportTargetResultStatus.SAVED, ImportTargetResultStatus.SAVED),
+            Arrays.asList(ImportTargetResultStatus.SAVE_FAILED, ImportTargetResultStatus.ABORTED),
+            Arrays.asList(ImportTargetResultStatus.ABORTED, ImportTargetResultStatus.ABORTED)),
+        getStatuses(result));
+    verify(distributedTransaction).abort();
+
+    // In the failure log file, the targets saved in the aborted transaction are logged as aborted
+    String logContent =
+        new String(Files.readAllBytes(tempDir.resolve("failure.json")), StandardCharsets.UTF_8);
+    JsonNode loggedBatchResults = new ObjectMapper().readTree(logContent);
+    assertEquals(1, loggedBatchResults.size());
+    List<List<String>> loggedStatuses = new ArrayList<>();
+    for (JsonNode loggedRecord : loggedBatchResults.get(0).get("records")) {
+      List<String> statuses = new ArrayList<>();
+      for (JsonNode loggedTarget : loggedRecord.get("targets")) {
+        statuses.add(loggedTarget.get("status").asText());
+      }
+      loggedStatuses.add(statuses);
+    }
+    assertEquals(
+        Arrays.asList(
+            Arrays.asList("ABORTED", "ABORTED"),
+            Arrays.asList("SAVE_FAILED", "ABORTED"),
+            Arrays.asList("ABORTED", "ABORTED")),
+        loggedStatuses);
+  }
+
+  private ImportProcessor createSingleTableImportProcessor() throws TransactionException {
+    when(importOptions.getNamespace()).thenReturn(UnitTestUtils.TEST_NAMESPACE);
+    when(importOptions.getTableName()).thenReturn(UnitTestUtils.TEST_TABLE_NAME);
+    return createImportProcessor(UnitTestUtils.getTableColumnData());
+  }
+
+  private ImportProcessor createImportProcessor(TableColumnDataTypes tableColumnDataTypes)
+      throws TransactionException {
+    when(importOptions.getImportMode()).thenReturn(ImportMode.UPSERT);
+    when(params.getTransactionMode()).thenReturn(TransactionMode.CONSENSUS_COMMIT);
+    when(params.getDao()).thenReturn(dao);
+    when(params.getTableColumnDataTypes()).thenReturn(tableColumnDataTypes);
+    when(params.getTableMetadataByTableName()).thenReturn(tableMetadataByTableName);
+    when(params.getDistributedTransactionManager()).thenReturn(distributedTransactionManager);
+    when(distributedTransactionManager.start()).thenReturn(distributedTransaction);
+
+    ImportProcessor processor = new JsonLinesImportProcessor(params);
+    processor.addListener(eventListener);
+    return processor;
+  }
+
+  private List<ObjectNode> createSourceRecords(int count) {
+    List<ObjectNode> sourceRecords = new ArrayList<>();
+    for (int i = 1; i <= count; i++) {
+      ObjectNode sourceRecord = UnitTestUtils.getOutputDataWithoutMetadata();
+      sourceRecord.put(UnitTestUtils.TEST_COLUMN_1_PK, i);
+      sourceRecords.add(sourceRecord);
+    }
+    return sourceRecords;
+  }
+
+  private BufferedReader createJsonLinesReader(List<ObjectNode> sourceRecords) {
+    return new BufferedReader(
+        new StringReader(
+            sourceRecords.stream().map(ObjectNode::toString).collect(Collectors.joining("\n"))));
+  }
+
+  private ImportTransactionBatchResult captureTransactionBatchResult() {
+    ArgumentCaptor<ImportTransactionBatchResult> resultCaptor =
+        ArgumentCaptor.forClass(ImportTransactionBatchResult.class);
+    verify(eventListener).onTransactionBatchCompleted(resultCaptor.capture());
+    return resultCaptor.getValue();
+  }
+
+  private List<List<ImportTargetResultStatus>> getStatuses(ImportTransactionBatchResult result) {
+    List<List<ImportTargetResultStatus>> statuses = new ArrayList<>();
+    for (ImportTaskResult record : result.getRecords()) {
+      statuses.add(
+          record.getTargets().stream()
+              .map(ImportTargetResult::getStatus)
+              .collect(Collectors.toList()));
+    }
+    return statuses;
   }
 
   /**
