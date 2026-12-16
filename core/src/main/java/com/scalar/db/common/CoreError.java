@@ -1163,6 +1163,12 @@ public enum CoreError implements ScalarDbError {
       "The transaction has already failed due to an error in a previous operation and can only be rolled back. Previous error: %s",
       "",
       ""),
+  MULTI_STORAGE_STORAGE_PROPERTY_NOT_SPECIFIED(
+      Category.USER_ERROR,
+      "0310",
+      "The storage property is not specified for a storage in the multi-storage configuration. Storage: %s; Property: %s",
+      "",
+      ""),
 
   //
   // Errors for the concurrency error category
