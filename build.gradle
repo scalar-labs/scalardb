@@ -74,6 +74,12 @@ subprojects {
     }
 
     repositories {
+        // Maven Central rate-limits the shared IPs of CI runners, so dependencies come from Google's mirror
+        // of it. Central stays last: a 429 from it fails the build, where a 404 moves on to the next repository.
+        maven {
+            name = 'MavenCentralMirror'
+            url = 'https://maven-central.storage-download.googleapis.com/maven2/'
+        }
         mavenCentral()
     }
 
