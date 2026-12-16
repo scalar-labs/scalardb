@@ -210,39 +210,32 @@ public class JdbcCrudService {
       return executeSingleMutation(mutations.get(0), connection);
     }
 
-    // Group queries by SQL for batching
-    Map<String, List<Query>> batchableGroups = new LinkedHashMap<>();
-    List<Query> nonBatchable = new ArrayList<>();
+    // Group queries by SQL for batching. The INSERTs for PutIfNotExists are executed last, so that
+    // a caller that waits to update a record has inserted nothing that another caller may wait for
+    Map<String, List<Query>> groups = new LinkedHashMap<>();
+    Map<String, List<Query>> insertGroups = new LinkedHashMap<>();
     for (Mutation mutation : mutations) {
       TableMetadata tableMetadata = tableMetadataManager.getTableMetadata(mutation);
       Query query = buildMutationQuery(mutation, tableMetadata);
-      if (isBatchable(query)) {
-        batchableGroups.computeIfAbsent(query.sql(), k -> new ArrayList<>()).add(query);
-      } else {
-        nonBatchable.add(query);
-      }
+      (isForPutIfNotExists(query) ? insertGroups : groups)
+          .computeIfAbsent(query.sql(), k -> new ArrayList<>())
+          .add(query);
     }
 
-    // Execute batchable groups
-    for (Map.Entry<String, List<Query>> entry : batchableGroups.entrySet()) {
+    return executeGroups(groups, connection) && executeGroups(insertGroups, connection);
+  }
+
+  private boolean isForPutIfNotExists(Query query) {
+    return query instanceof ConditionalMutationQuery
+        && ((ConditionalMutationQuery) query).isForPutIfNotExists();
+  }
+
+  private boolean executeGroups(Map<String, List<Query>> groups, Connection connection)
+      throws SQLException {
+    for (Map.Entry<String, List<Query>> entry : groups.entrySet()) {
       if (!executeBatch(entry.getKey(), entry.getValue(), connection)) {
         return false;
       }
-    }
-
-    // Execute non-batchable queries individually
-    for (Query query : nonBatchable) {
-      if (!executeSingleMutationQuery(query, connection)) {
-        return false;
-      }
-    }
-
-    return true;
-  }
-
-  private boolean isBatchable(Query query) {
-    if (query instanceof ConditionalMutationQuery) {
-      return ((ConditionalMutationQuery) query).isBatchable();
     }
 
     return true;
@@ -264,11 +257,20 @@ public class JdbcCrudService {
 
       for (int i = 0; i < results.length; i++) {
         Query query = queries.get(i);
-        boolean isConditional = query instanceof ConditionalMutationQuery;
-        if (isConditional && results[i] <= 0) {
+        if (query instanceof ConditionalMutationQuery
+            && !((ConditionalMutationQuery) query).isApplied(results[i])) {
           return false;
         }
       }
+    } catch (SQLException e) {
+      // The queries of a batch have the same SQL, so if one of them is for PutIfNotExists, all of
+      // them are, and the first one can handle the exception for the batch
+      Query query = queries.get(0);
+      if (query instanceof ConditionalMutationQuery) {
+        return ((ConditionalMutationQuery) query).handleSQLException(e);
+      }
+
+      throw e;
     }
 
     return true;
@@ -282,7 +284,7 @@ public class JdbcCrudService {
 
       // For conditional mutations, we need to check whether the mutation was applied
       if (mutationQuery instanceof ConditionalMutationQuery) {
-        return updateCount > 0;
+        return ((ConditionalMutationQuery) mutationQuery).isApplied(updateCount);
       }
 
       return true;

@@ -14,6 +14,7 @@ import com.scalar.db.storage.jdbc.query.SelectQuery;
 import com.scalar.db.storage.jdbc.query.SelectWithLimitQuery;
 import com.scalar.db.storage.jdbc.query.UpsertQuery;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
+import java.sql.BatchUpdateException;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.JDBCType;
@@ -25,6 +26,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneOffset;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -307,14 +309,10 @@ class RdbEngineMysql extends AbstractRdbEngine {
 
   @Override
   public boolean isDuplicateKeyError(SQLException e) {
-    if (e.getSQLState() == null) {
-      return false;
-    }
-
     // https://dev.mysql.com/doc/mysql-errors/8.0/en/server-error-reference.html
     // Error number: 1022; Symbol: ER_DUP_KEY; SQLSTATE: 23000
     // Message: Can't write; duplicate key in table '%s'
-    return e.getSQLState().equals("23000");
+    return "23000".equals(getStatementError(e).getSQLState());
   }
 
   @Override
@@ -331,7 +329,21 @@ class RdbEngineMysql extends AbstractRdbEngine {
     // caller the operation definitely did not apply and is safe to retry. A failover gives no such
     // guarantee: the outcome may be unknown, or the write may already have been applied on the old
     // writer. See RdbEngineMysqlTest#isConflict_GivenFailoverSqlStates_ShouldReturnFalse.
-    return e.getErrorCode() == 1213 || e.getErrorCode() == 1205;
+    int errorCode = getStatementError(e).getErrorCode();
+    return errorCode == 1213 || errorCode == 1205;
+  }
+
+  // With disablePipeline=true, the exception that MariaDB Connector/J throws for a batch has no
+  // SQLState or error code. The error of the statement that failed is its cause, or the cause of
+  // its cause if useServerPrepStmts=true is also set.
+  private static SQLException getStatementError(SQLException e) {
+    SQLException error = e;
+    while (error instanceof BatchUpdateException
+        && error.getSQLState() == null
+        && error.getCause() instanceof SQLException) {
+      error = (SQLException) error.getCause();
+    }
+    return error;
   }
 
   @Override
@@ -755,6 +767,16 @@ class RdbEngineMysql extends AbstractRdbEngine {
     }
 
     return adjustedJdbcUrl;
+  }
+
+  @Override
+  public Map<String, String> getConnectionProperties(JdbcConfig config) {
+    // By default, MariaDB Connector/J sends the INSERTs of a batch to a MariaDB server with the
+    // bulk protocol. The protocol sends a FLOAT value in binary, so a DOUBLE column, which ScalarDB
+    // uses for FLOAT, stores 0.12 as 0.11999999731779099, and the record no longer matches a
+    // condition such as "= 0.12". Without the protocol, the driver still sends the batch in one
+    // round trip.
+    return Collections.singletonMap("useBulkStmtsForInserts", "false");
   }
 
   private static String appendParameter(String jdbcUrl, String parameter) {

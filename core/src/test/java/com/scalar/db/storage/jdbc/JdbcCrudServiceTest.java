@@ -1,11 +1,14 @@
 package com.scalar.db.storage.jdbc;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anySet;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -30,14 +33,17 @@ import com.scalar.db.storage.jdbc.query.QueryBuilder;
 import com.scalar.db.storage.jdbc.query.SelectQuery;
 import com.scalar.db.storage.jdbc.query.UpdateQuery;
 import com.scalar.db.storage.jdbc.query.UpsertQuery;
+import java.sql.BatchUpdateException;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.Arrays;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
@@ -745,40 +751,131 @@ public class JdbcCrudServiceTest {
   }
 
   @Test
-  public void mutate_withPutIfNotExists_shouldExecuteIndividually() throws Exception {
+  public void mutate_withMultiplePutIfNotExistsHavingSameSql_shouldExecuteBatch() throws Exception {
     // Arrange
-    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
-    when(preparedStatement.executeUpdate()).thenReturn(1);
-
-    when(queryBuilder.insertInto(any(), any(), any())).thenReturn(insertQueryBuilder);
-    when(insertQueryBuilder.values(any(), any(), any())).thenReturn(insertQueryBuilder);
-    when(insertQueryBuilder.build()).thenReturn(insertQuery);
-    when(insertQuery.sql()).thenReturn("INSERT_SQL");
+    prepareInsertBatch();
+    when(preparedStatement.executeBatch()).thenReturn(new int[] {1, 1});
 
     // Act
-    Put put1 =
-        Put.newBuilder()
-            .namespace(NAMESPACE)
-            .table(TABLE)
-            .partitionKey(Key.ofText("p1", "val1"))
-            .textValue("v1", "val2")
-            .condition(ConditionBuilder.putIfNotExists())
-            .build();
-    Put put2 =
+    boolean ret =
+        jdbcCrudService.mutate(
+            Arrays.asList(preparePutIfNotExists("val1"), preparePutIfNotExists("val2")),
+            connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    verify(preparedStatement, times(2)).addBatch();
+    verify(preparedStatement).executeBatch();
+    verify(preparedStatement, never()).executeUpdate();
+  }
+
+  @Test
+  public void mutate_withPutIfNotExistsBatch_whenUpdateCountsAreUnknown_shouldReturnTrue()
+      throws Exception {
+    // Arrange
+    prepareInsertBatch();
+    when(preparedStatement.executeBatch())
+        .thenReturn(new int[] {Statement.SUCCESS_NO_INFO, Statement.SUCCESS_NO_INFO});
+
+    // Act
+    boolean ret =
+        jdbcCrudService.mutate(
+            Arrays.asList(preparePutIfNotExists("val1"), preparePutIfNotExists("val2")),
+            connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+  }
+
+  @Test
+  public void mutate_withPutIfNotExistsBatch_whenDuplicateKeyErrorOccurs_shouldReturnFalse()
+      throws Exception {
+    // Arrange
+    prepareInsertBatch();
+    BatchUpdateException batchUpdateException = mock(BatchUpdateException.class);
+    when(preparedStatement.executeBatch()).thenThrow(batchUpdateException);
+    when(rdbEngine.isDuplicateKeyError(batchUpdateException)).thenReturn(true);
+
+    // Act
+    boolean ret =
+        jdbcCrudService.mutate(
+            Arrays.asList(preparePutIfNotExists("val1"), preparePutIfNotExists("val2")),
+            connection);
+
+    // Assert
+    assertThat(ret).isFalse();
+    verify(preparedStatement).close();
+  }
+
+  @Test
+  public void mutate_withPutIfNotExistsBatch_whenOtherErrorOccurs_shouldThrowSQLException()
+      throws Exception {
+    // Arrange
+    prepareInsertBatch();
+    BatchUpdateException batchUpdateException = mock(BatchUpdateException.class);
+    when(preparedStatement.executeBatch()).thenThrow(batchUpdateException);
+    when(rdbEngine.isDuplicateKeyError(batchUpdateException)).thenReturn(false);
+
+    // Act Assert
+    assertThatThrownBy(
+            () ->
+                jdbcCrudService.mutate(
+                    Arrays.asList(preparePutIfNotExists("val1"), preparePutIfNotExists("val2")),
+                    connection))
+        .isSameAs(batchUpdateException);
+  }
+
+  @Test
+  public void mutate_withPutIfNotExistsBeforeOtherMutations_shouldExecutePutIfNotExistsLast()
+      throws Exception {
+    // Arrange
+    prepareInsertBatch();
+    when(preparedStatement.executeBatch()).thenReturn(new int[] {1, 1});
+    when(preparedStatement.executeUpdate()).thenReturn(1);
+    when(queryBuilder.update(any(), any(), any())).thenReturn(updateQueryBuilder);
+    when(updateQueryBuilder.set(any())).thenReturn(updateQueryBuilder);
+    when(updateQueryBuilder.where(any(), any())).thenReturn(updateQueryBuilder);
+    when(updateQueryBuilder.build()).thenReturn(updateQuery);
+    when(updateQuery.sql()).thenReturn("UPDATE_SQL");
+    Put putIfExists =
         Put.newBuilder()
             .namespace(NAMESPACE)
             .table(TABLE)
             .partitionKey(Key.ofText("p1", "val3"))
-            .textValue("v1", "val4")
-            .condition(ConditionBuilder.putIfNotExists())
+            .textValue("v1", "val")
+            .condition(ConditionBuilder.putIfExists())
             .build();
-    boolean ret = jdbcCrudService.mutate(Arrays.asList(put1, put2), connection);
+
+    // Act
+    boolean ret =
+        jdbcCrudService.mutate(
+            Arrays.asList(
+                preparePutIfNotExists("val1"), putIfExists, preparePutIfNotExists("val2")),
+            connection);
 
     // Assert
     assertThat(ret).isTrue();
-    verify(preparedStatement, never()).addBatch();
-    verify(preparedStatement, never()).executeBatch();
-    verify(preparedStatement, times(2)).executeUpdate();
+    InOrder inOrder = inOrder(connection);
+    inOrder.verify(connection).prepareStatement("UPDATE_SQL");
+    inOrder.verify(connection).prepareStatement("INSERT_SQL");
+  }
+
+  private void prepareInsertBatch() throws Exception {
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(queryBuilder.insertInto(any(), any(), any())).thenReturn(insertQueryBuilder);
+    when(insertQueryBuilder.values(any(), any(), any())).thenReturn(insertQueryBuilder);
+    when(insertQueryBuilder.build()).thenReturn(insertQuery);
+    when(insertQuery.sql()).thenReturn("INSERT_SQL");
+  }
+
+  private Put preparePutIfNotExists(String partitionKey) {
+    return Put.newBuilder()
+        .namespace(NAMESPACE)
+        .table(TABLE)
+        .partitionKey(Key.ofText("p1", partitionKey))
+        .textValue("v1", "val")
+        .condition(ConditionBuilder.putIfNotExists())
+        .build();
   }
 
   @Test
