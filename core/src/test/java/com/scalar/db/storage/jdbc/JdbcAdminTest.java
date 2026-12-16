@@ -5739,7 +5739,8 @@ public class JdbcAdminTest {
       verify(columnAttributeStatement, description(description)).setString(1, NAMESPACE);
       verify(columnAttributeStatement, description(description)).setString(2, TABLE);
       verify(rdbEngineStrategy, description(description))
-          .validateImportColumnAttributes(columnAttributeResults, NAMESPACE, TABLE);
+          .validateImportColumnAttributes(
+              columnAttributeResults, NAMESPACE, TABLE, ImmutableSet.of("pk1", "pk2"));
     }
     verify(rdbEngineStrategy)
         .getDataTypeForScalarDb(
