@@ -49,6 +49,16 @@ public class MultiStorageConfig {
     // Create a new Properties object for each storage
     ImmutableMap.Builder<String, Properties> builder = ImmutableMap.builder();
     for (String storage : getItemNames(properties, STORAGES)) {
+      // Each storage must have its own `storage` property. Otherwise, it would inherit
+      // `multi-storage` from the global `scalar.db.storage` property and be misreported as a nested
+      // multi-storage definition below.
+      String storagePropertyName = STORAGES + "." + storage + ".storage";
+      if (properties.getProperty(storagePropertyName) == null) {
+        throw new IllegalArgumentException(
+            CoreError.MULTI_STORAGE_STORAGE_PROPERTY_NOT_SPECIFIED.buildMessage(
+                storage, storagePropertyName));
+      }
+
       Properties dbProps = new Properties();
 
       // Put all properties unrelated to multi-storage first for global properties for all storages
