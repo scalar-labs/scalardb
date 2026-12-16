@@ -126,9 +126,21 @@ public class ConditionalMutationQuery implements MutationConditionVisitor, Query
     query.bind(preparedStatement);
   }
 
-  public boolean isBatchable() {
-    // PutIfNotExists is not batchable because its duplicate key error should be handled
-    return !putIfNotExists;
+  public boolean isForPutIfNotExists() {
+    return putIfNotExists;
+  }
+
+  /**
+   * Returns whether the mutation was applied, given the update count of the query that was executed
+   * without an error.
+   *
+   * @param updateCount the update count of the query
+   * @return true if the mutation was applied, false otherwise
+   */
+  public boolean isApplied(int updateCount) {
+    // An INSERT that does not fail always inserts its record. Its update count is not checked,
+    // because JDBC allows a driver to return SUCCESS_NO_INFO, which is negative, for a batch
+    return putIfNotExists || updateCount > 0;
   }
 
   public boolean handleSQLException(SQLException e) throws SQLException {

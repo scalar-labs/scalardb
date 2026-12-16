@@ -12,6 +12,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.google.cloud.spanner.jdbc.JdbcSqlExceptionFactory.JdbcSqlBatchUpdateException;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.rpc.Code;
@@ -214,6 +215,25 @@ public class RdbEngineSpannerTest {
     when(e.getErrorCode()).thenReturn(Code.ALREADY_EXISTS_VALUE);
 
     assertThat(rdbEngine.isDuplicateKeyError(e)).isTrue();
+  }
+
+  @Test
+  void isDuplicateKeyError_BatchExceptionWithAlreadyExistsCode_ShouldReturnTrue() {
+    // The exception that PreparedStatement.executeBatch() throws has the code only in getCode()
+    JdbcSqlBatchUpdateException e = mock(JdbcSqlBatchUpdateException.class);
+    when(e.getErrorCode()).thenReturn(0);
+    when(e.getCode()).thenReturn(Code.ALREADY_EXISTS);
+
+    assertThat(rdbEngine.isDuplicateKeyError(e)).isTrue();
+  }
+
+  @Test
+  void isDuplicateKeyError_BatchExceptionWithOtherCode_ShouldReturnFalse() {
+    JdbcSqlBatchUpdateException e = mock(JdbcSqlBatchUpdateException.class);
+    when(e.getErrorCode()).thenReturn(0);
+    when(e.getCode()).thenReturn(Code.NOT_FOUND);
+
+    assertThat(rdbEngine.isDuplicateKeyError(e)).isFalse();
   }
 
   @Test
