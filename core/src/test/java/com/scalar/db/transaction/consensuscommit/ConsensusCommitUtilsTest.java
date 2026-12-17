@@ -1103,7 +1103,7 @@ public class ConsensusCommitUtilsTest {
             .build();
 
     // Act
-    Scan actual = ConsensusCommitUtils.prepareScanForStorage(scan, metadata);
+    Scan actual = ConsensusCommitUtils.prepareScanForStorage(scan, metadata, false);
 
     // Assert
     assertThat(actual)
@@ -1131,7 +1131,7 @@ public class ConsensusCommitUtilsTest {
         TableMetadata.newBuilder().addColumn("pk", DataType.TEXT).addPartitionKey("pk").build();
 
     // Act
-    Scan actual = ConsensusCommitUtils.prepareScanForStorage(scan, metadata);
+    Scan actual = ConsensusCommitUtils.prepareScanForStorage(scan, metadata, false);
 
     // Assert
     assertThat(actual)
@@ -1140,6 +1140,42 @@ public class ConsensusCommitUtilsTest {
                 .namespace("ns")
                 .table("tbl")
                 .partitionKey(Key.ofText("pk", "key1"))
+                .consistency(Consistency.LINEARIZABLE)
+                .build());
+  }
+
+  @Test
+  public void prepareScanForStorage_ScanWithLimitAndConjunctions_KeepLimit_shouldKeepLimit() {
+    // Arrange
+    TableMetadata metadata =
+        ConsensusCommitUtils.buildTransactionTableMetadata(
+            TableMetadata.newBuilder()
+                .addColumn("pk", DataType.TEXT)
+                .addColumn("col1", DataType.INT)
+                .addPartitionKey("pk")
+                .build());
+    Scan scan =
+        Scan.newBuilder()
+            .namespace("ns")
+            .table("tbl")
+            .partitionKey(Key.ofText("pk", "key1"))
+            .where(column("col1").isEqualToInt(10))
+            .limit(10)
+            .build();
+
+    // Act
+    Scan actual = ConsensusCommitUtils.prepareScanForStorage(scan, metadata, true);
+
+    // Assert
+    assertThat(actual)
+        .isEqualTo(
+            Scan.newBuilder()
+                .namespace("ns")
+                .table("tbl")
+                .partitionKey(Key.ofText("pk", "key1"))
+                .where(column("col1").isEqualToInt(10))
+                .or(column(Attribute.BEFORE_PREFIX + "col1").isEqualToInt(10))
+                .limit(10)
                 .consistency(Consistency.LINEARIZABLE)
                 .build());
   }
@@ -1172,7 +1208,8 @@ public class ConsensusCommitUtilsTest {
                     .partitionKey(Key.ofInt("pk", 100))
                     .where(column("col1").isEqualToInt(10))
                     .build(),
-                metadata))
+                metadata,
+                false))
         .isEqualTo(
             Scan.newBuilder()
                 .namespace("ns")
@@ -1193,7 +1230,8 @@ public class ConsensusCommitUtilsTest {
                     .where(column("col1").isEqualToInt(10))
                     .and(column("col2").isGreaterThanInt(20))
                     .build(),
-                metadata))
+                metadata,
+                false))
         .isEqualTo(
             Scan.newBuilder()
                 .namespace("ns")
@@ -1220,7 +1258,8 @@ public class ConsensusCommitUtilsTest {
                     .where(column("col1").isEqualToInt(10))
                     .or(column("col2").isEqualToInt(30))
                     .build(),
-                metadata))
+                metadata,
+                false))
         .isEqualTo(
             Scan.newBuilder()
                 .namespace("ns")
@@ -1249,7 +1288,8 @@ public class ConsensusCommitUtilsTest {
                             .and(column("col2").isLessThanOrEqualToInt(40))
                             .build())
                     .build(),
-                metadata))
+                metadata,
+                false))
         .isEqualTo(
             Scan.newBuilder()
                 .namespace("ns")
@@ -1283,7 +1323,8 @@ public class ConsensusCommitUtilsTest {
                     .partitionKey(Key.ofInt("pk", 100))
                     .where(column("col4").isLikeText("pattern%"))
                     .build(),
-                metadata))
+                metadata,
+                false))
         .isEqualTo(
             Scan.newBuilder()
                 .namespace("ns")
@@ -1303,7 +1344,8 @@ public class ConsensusCommitUtilsTest {
                     .partitionKey(Key.ofInt("pk", 100))
                     .where(column("col4").isLikeText("%pattern%", "\\"))
                     .build(),
-                metadata))
+                metadata,
+                false))
         .isEqualTo(
             Scan.newBuilder()
                 .namespace("ns")
@@ -1323,7 +1365,8 @@ public class ConsensusCommitUtilsTest {
                     .all()
                     .where(column("pk").isEqualToInt(100))
                     .build(),
-                metadata))
+                metadata,
+                false))
         .isEqualTo(
             Scan.newBuilder()
                 .namespace("ns")
@@ -1343,7 +1386,8 @@ public class ConsensusCommitUtilsTest {
                     .where(column("pk").isEqualToInt(50))
                     .and(column("col1").isEqualToInt(10))
                     .build(),
-                metadata))
+                metadata,
+                false))
         .isEqualTo(
             Scan.newBuilder()
                 .namespace("ns")
@@ -1369,7 +1413,8 @@ public class ConsensusCommitUtilsTest {
                     .where(column("pk").isEqualToInt(50))
                     .or(column("col1").isEqualToInt(10))
                     .build(),
-                metadata))
+                metadata,
+                false))
         .isEqualTo(
             Scan.newBuilder()
                 .namespace("ns")
@@ -1390,7 +1435,8 @@ public class ConsensusCommitUtilsTest {
                     .all()
                     .where(column("ck").isGreaterThanInt(150))
                     .build(),
-                metadata))
+                metadata,
+                false))
         .isEqualTo(
             Scan.newBuilder()
                 .namespace("ns")
@@ -1410,7 +1456,8 @@ public class ConsensusCommitUtilsTest {
                     .where(column("ck").isEqualToInt(150))
                     .and(column("col1").isEqualToInt(10))
                     .build(),
-                metadata))
+                metadata,
+                false))
         .isEqualTo(
             Scan.newBuilder()
                 .namespace("ns")
@@ -1436,7 +1483,8 @@ public class ConsensusCommitUtilsTest {
                     .where(column("ck").isEqualToInt(150))
                     .or(column("col1").isEqualToInt(10))
                     .build(),
-                metadata))
+                metadata,
+                false))
         .isEqualTo(
             Scan.newBuilder()
                 .namespace("ns")
@@ -1457,7 +1505,8 @@ public class ConsensusCommitUtilsTest {
                     .partitionKey(Key.ofInt("pk", 100))
                     .where(column("col3").isEqualToInt(300))
                     .build(),
-                metadata))
+                metadata,
+                false))
         .isEqualTo(
             Scan.newBuilder()
                 .namespace("ns")
@@ -1498,7 +1547,8 @@ public class ConsensusCommitUtilsTest {
                     .all()
                     .where(column("col3").isEqualToInt(300))
                     .build(),
-                metadata))
+                metadata,
+                false))
         .isEqualTo(
             ScanAll.newBuilder()
                 .namespace("ns")
@@ -1517,7 +1567,8 @@ public class ConsensusCommitUtilsTest {
                     .all()
                     .where(column("col1").isEqualToInt(10))
                     .build(),
-                metadata))
+                metadata,
+                false))
         .isEqualTo(
             ScanAll.newBuilder()
                 .namespace("ns")
@@ -1538,7 +1589,8 @@ public class ConsensusCommitUtilsTest {
                     .where(column("col3").isEqualToInt(300))
                     .and(column("col1").isEqualToInt(10))
                     .build(),
-                metadata))
+                metadata,
+                false))
         .isEqualTo(
             ScanAll.newBuilder()
                 .namespace("ns")
@@ -1565,7 +1617,8 @@ public class ConsensusCommitUtilsTest {
                     .where(column("col3").isEqualToInt(300))
                     .or(column("col1").isEqualToInt(10))
                     .build(),
-                metadata))
+                metadata,
+                false))
         .isEqualTo(
             ScanAll.newBuilder()
                 .namespace("ns")
@@ -1586,7 +1639,8 @@ public class ConsensusCommitUtilsTest {
                     .all()
                     .where(column("pk").isEqualToInt(100))
                     .build(),
-                metadata))
+                metadata,
+                false))
         .isEqualTo(
             ScanAll.newBuilder()
                 .namespace("ns")
@@ -1605,7 +1659,8 @@ public class ConsensusCommitUtilsTest {
                     .all()
                     .where(column("ck").isGreaterThanInt(150))
                     .build(),
-                metadata))
+                metadata,
+                false))
         .isEqualTo(
             ScanAll.newBuilder()
                 .namespace("ns")
@@ -1798,6 +1853,65 @@ public class ConsensusCommitUtilsTest {
 
     // Assert
     assertThat(actual).isEqualTo(expected);
+  }
+
+  @Test
+  public void matchesConjunctions_SelectionWithoutConjunctionsGiven_shouldReturnTrue() {
+    // Arrange
+    Scan scan =
+        Scan.newBuilder().namespace("ns").table("tbl").partitionKey(Key.ofInt("pk", 0)).build();
+    Map<String, Column<?>> columns = new HashMap<>();
+    columns.put("col1", IntColumn.of("col1", 10));
+
+    // Act
+    boolean actual = ConsensusCommitUtils.matchesConjunctions(columns, scan);
+
+    // Assert
+    assertThat(actual).isTrue();
+  }
+
+  @Test
+  public void matchesConjunctions_ColumnsMatchingOneOfConjunctionsGiven_shouldReturnTrue() {
+    // Arrange
+    Scan scan =
+        Scan.newBuilder()
+            .namespace("ns")
+            .table("tbl")
+            .partitionKey(Key.ofInt("pk", 0))
+            .where(column("col1").isEqualToInt(10))
+            .or(column("col2").isEqualToText("aaa"))
+            .build();
+    Map<String, Column<?>> columns = new HashMap<>();
+    columns.put("col1", IntColumn.of("col1", 20));
+    columns.put("col2", TextColumn.of("col2", "aaa"));
+
+    // Act
+    boolean actual = ConsensusCommitUtils.matchesConjunctions(columns, scan);
+
+    // Assert
+    assertThat(actual).isTrue();
+  }
+
+  @Test
+  public void matchesConjunctions_ColumnsMatchingNoneOfConjunctionsGiven_shouldReturnFalse() {
+    // Arrange
+    Scan scan =
+        Scan.newBuilder()
+            .namespace("ns")
+            .table("tbl")
+            .partitionKey(Key.ofInt("pk", 0))
+            .where(column("col1").isEqualToInt(10))
+            .or(column("col2").isEqualToText("aaa"))
+            .build();
+    Map<String, Column<?>> columns = new HashMap<>();
+    columns.put("col1", IntColumn.of("col1", 20));
+    columns.put("col2", TextColumn.of("col2", "bbb"));
+
+    // Act
+    boolean actual = ConsensusCommitUtils.matchesConjunctions(columns, scan);
+
+    // Assert
+    assertThat(actual).isFalse();
   }
 
   @Test
