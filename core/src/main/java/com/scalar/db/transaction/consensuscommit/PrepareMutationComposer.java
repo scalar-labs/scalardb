@@ -130,7 +130,9 @@ public class PrepareMutationComposer extends AbstractMutationComposer {
           // as an initial record in a rollback situation. To avoid this for
           // NULL-transaction-metadata records (i.e., records regarded as committed) and roll back
           // them correctly, we need to use version 0 rather than NULL for before_version. Note that
-          // we can use other "before" columns to distinguish those two cases.
+          // we can use other "before" columns to distinguish those two cases. Since before_version
+          // is thus never NULL in a before image, the conjunctions converted for the before image
+          // use it to tell whether a record has a before image (see ConsensusCommitUtils).
           columns.add(IntColumn.of(Attribute.BEFORE_VERSION, 0));
         } else {
           columns.add(column.copyWith(Attribute.BEFORE_PREFIX + column.getName()));

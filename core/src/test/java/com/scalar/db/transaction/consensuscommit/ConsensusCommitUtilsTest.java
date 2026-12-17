@@ -1084,6 +1084,189 @@ public class ConsensusCommitUtilsTest {
   }
 
   @Test
+  public void
+      prepareGetForStorage_GetWithIsNullConjunctions_shouldRequireBeforeImageOnlyWhenAllConvertedConditionsAreIsNull() {
+    // Arrange
+    TableMetadata metadata =
+        ConsensusCommitUtils.buildTransactionTableMetadata(
+            TableMetadata.newBuilder()
+                .addColumn("pk", DataType.INT)
+                .addColumn("ck", DataType.INT)
+                .addColumn("col1", DataType.INT)
+                .addColumn("col2", DataType.INT)
+                .addColumn("col3", DataType.INT)
+                .addColumn("col4", DataType.TEXT)
+                .addPartitionKey("pk")
+                .addClusteringKey("ck")
+                .addSecondaryIndex("col3")
+                .build());
+
+    // Act Assert
+
+    // Single IS NULL condition
+    assertThat(
+            ConsensusCommitUtils.prepareGetForStorage(
+                Get.newBuilder()
+                    .namespace("ns")
+                    .table("tbl")
+                    .partitionKey(Key.ofInt("pk", 100))
+                    .clusteringKey(Key.ofInt("ck", 200))
+                    .where(column("col1").isNullInt())
+                    .build(),
+                metadata))
+        .isEqualTo(
+            Get.newBuilder()
+                .namespace("ns")
+                .table("tbl")
+                .partitionKey(Key.ofInt("pk", 100))
+                .clusteringKey(Key.ofInt("ck", 200))
+                .where(column("col1").isNullInt())
+                .or(
+                    condition(column(Attribute.BEFORE_PREFIX + "col1").isNullInt())
+                        .and(column(Attribute.BEFORE_VERSION).isNotNullInt())
+                        .build())
+                .consistency(Consistency.LINEARIZABLE)
+                .build());
+
+    // Two IS NULL conditions
+    assertThat(
+            ConsensusCommitUtils.prepareGetForStorage(
+                Get.newBuilder()
+                    .namespace("ns")
+                    .table("tbl")
+                    .partitionKey(Key.ofInt("pk", 100))
+                    .clusteringKey(Key.ofInt("ck", 200))
+                    .where(column("col1").isNullInt())
+                    .and(column("col2").isNullInt())
+                    .build(),
+                metadata))
+        .isEqualTo(
+            Get.newBuilder()
+                .namespace("ns")
+                .table("tbl")
+                .partitionKey(Key.ofInt("pk", 100))
+                .clusteringKey(Key.ofInt("ck", 200))
+                .where(
+                    condition(column("col1").isNullInt()).and(column("col2").isNullInt()).build())
+                .or(
+                    condition(column(Attribute.BEFORE_PREFIX + "col1").isNullInt())
+                        .and(column(Attribute.BEFORE_PREFIX + "col2").isNullInt())
+                        .and(column(Attribute.BEFORE_VERSION).isNotNullInt())
+                        .build())
+                .consistency(Consistency.LINEARIZABLE)
+                .build());
+
+    // IS NULL condition with a condition that a record without a before image cannot match
+    assertThat(
+            ConsensusCommitUtils.prepareGetForStorage(
+                Get.newBuilder()
+                    .namespace("ns")
+                    .table("tbl")
+                    .partitionKey(Key.ofInt("pk", 100))
+                    .clusteringKey(Key.ofInt("ck", 200))
+                    .where(column("col1").isNullInt())
+                    .and(column("col2").isEqualToInt(5))
+                    .build(),
+                metadata))
+        .isEqualTo(
+            Get.newBuilder()
+                .namespace("ns")
+                .table("tbl")
+                .partitionKey(Key.ofInt("pk", 100))
+                .clusteringKey(Key.ofInt("ck", 200))
+                .where(
+                    condition(column("col1").isNullInt())
+                        .and(column("col2").isEqualToInt(5))
+                        .build())
+                .or(
+                    condition(column(Attribute.BEFORE_PREFIX + "col1").isNullInt())
+                        .and(column(Attribute.BEFORE_PREFIX + "col2").isEqualToInt(5))
+                        .build())
+                .consistency(Consistency.LINEARIZABLE)
+                .build());
+    assertThat(
+            ConsensusCommitUtils.prepareGetForStorage(
+                Get.newBuilder()
+                    .namespace("ns")
+                    .table("tbl")
+                    .partitionKey(Key.ofInt("pk", 100))
+                    .clusteringKey(Key.ofInt("ck", 200))
+                    .where(column("col1").isNullInt())
+                    .and(column("col2").isNotNullInt())
+                    .build(),
+                metadata))
+        .isEqualTo(
+            Get.newBuilder()
+                .namespace("ns")
+                .table("tbl")
+                .partitionKey(Key.ofInt("pk", 100))
+                .clusteringKey(Key.ofInt("ck", 200))
+                .where(
+                    condition(column("col1").isNullInt())
+                        .and(column("col2").isNotNullInt())
+                        .build())
+                .or(
+                    condition(column(Attribute.BEFORE_PREFIX + "col1").isNullInt())
+                        .and(column(Attribute.BEFORE_PREFIX + "col2").isNotNullInt())
+                        .build())
+                .consistency(Consistency.LINEARIZABLE)
+                .build());
+
+    // OR condition (only the conjunction with the IS NULL condition requires a before image)
+    assertThat(
+            ConsensusCommitUtils.prepareGetForStorage(
+                Get.newBuilder()
+                    .namespace("ns")
+                    .table("tbl")
+                    .partitionKey(Key.ofInt("pk", 100))
+                    .clusteringKey(Key.ofInt("ck", 200))
+                    .where(column("col1").isNullInt())
+                    .or(column("col2").isEqualToInt(5))
+                    .build(),
+                metadata))
+        .isEqualTo(
+            Get.newBuilder()
+                .namespace("ns")
+                .table("tbl")
+                .partitionKey(Key.ofInt("pk", 100))
+                .clusteringKey(Key.ofInt("ck", 200))
+                .where(column("col1").isNullInt())
+                .or(
+                    condition(column(Attribute.BEFORE_PREFIX + "col1").isNullInt())
+                        .and(column(Attribute.BEFORE_VERSION).isNotNullInt())
+                        .build())
+                .or(column("col2").isEqualToInt(5))
+                .or(column(Attribute.BEFORE_PREFIX + "col2").isEqualToInt(5))
+                .consistency(Consistency.LINEARIZABLE)
+                .build());
+
+    // IS NULL condition on the indexed column (converted for Get)
+    assertThat(
+            ConsensusCommitUtils.prepareGetForStorage(
+                Get.newBuilder()
+                    .namespace("ns")
+                    .table("tbl")
+                    .partitionKey(Key.ofInt("pk", 100))
+                    .clusteringKey(Key.ofInt("ck", 200))
+                    .where(column("col3").isNullInt())
+                    .build(),
+                metadata))
+        .isEqualTo(
+            Get.newBuilder()
+                .namespace("ns")
+                .table("tbl")
+                .partitionKey(Key.ofInt("pk", 100))
+                .clusteringKey(Key.ofInt("ck", 200))
+                .where(column("col3").isNullInt())
+                .or(
+                    condition(column(Attribute.BEFORE_PREFIX + "col3").isNullInt())
+                        .and(column(Attribute.BEFORE_VERSION).isNotNullInt())
+                        .build())
+                .consistency(Consistency.LINEARIZABLE)
+                .build());
+  }
+
+  @Test
   public void prepareScanForStorage_ScanWithoutConjunctionsAndLimit_shouldReturnPreparedScan() {
     // Arrange
     Scan scan =
@@ -1673,6 +1856,131 @@ public class ConsensusCommitUtilsTest {
 
   @Test
   public void
+      prepareScanForStorage_ScanWithIsNullConjunctions_shouldRequireBeforeImageOnlyWhenAllConvertedConditionsAreIsNull() {
+    // Arrange
+    TableMetadata metadata =
+        ConsensusCommitUtils.buildTransactionTableMetadata(
+            TableMetadata.newBuilder()
+                .addColumn("pk", DataType.INT)
+                .addColumn("ck", DataType.INT)
+                .addColumn("col1", DataType.INT)
+                .addColumn("col2", DataType.INT)
+                .addColumn("col3", DataType.INT)
+                .addColumn("col4", DataType.TEXT)
+                .addPartitionKey("pk")
+                .addClusteringKey("ck")
+                .addSecondaryIndex("col3")
+                .build());
+
+    // Act Assert
+
+    // IS NULL condition in a partition scan
+    assertThat(
+            ConsensusCommitUtils.prepareScanForStorage(
+                Scan.newBuilder()
+                    .namespace("ns")
+                    .table("tbl")
+                    .partitionKey(Key.ofInt("pk", 100))
+                    .where(column("col1").isNullInt())
+                    .build(),
+                metadata,
+                false))
+        .isEqualTo(
+            Scan.newBuilder()
+                .namespace("ns")
+                .table("tbl")
+                .partitionKey(Key.ofInt("pk", 100))
+                .where(column("col1").isNullInt())
+                .or(
+                    condition(column(Attribute.BEFORE_PREFIX + "col1").isNullInt())
+                        .and(column(Attribute.BEFORE_VERSION).isNotNullInt())
+                        .build())
+                .consistency(Consistency.LINEARIZABLE)
+                .build());
+
+    // IS NULL condition with a condition on the primary key (not converted, so not considered)
+    assertThat(
+            ConsensusCommitUtils.prepareScanForStorage(
+                ScanAll.newBuilder()
+                    .namespace("ns")
+                    .table("tbl")
+                    .all()
+                    .where(column("ck").isEqualToInt(10))
+                    .and(column("col1").isNullInt())
+                    .build(),
+                metadata,
+                false))
+        .isEqualTo(
+            ScanAll.newBuilder()
+                .namespace("ns")
+                .table("tbl")
+                .all()
+                .where(
+                    condition(column("ck").isEqualToInt(10))
+                        .and(column("col1").isNullInt())
+                        .build())
+                .or(
+                    condition(column("ck").isEqualToInt(10))
+                        .and(column(Attribute.BEFORE_PREFIX + "col1").isNullInt())
+                        .and(column(Attribute.BEFORE_VERSION).isNotNullInt())
+                        .build())
+                .consistency(Consistency.LINEARIZABLE)
+                .build());
+
+    // IS NULL condition on the indexed column in a cross-partition scan (not converted, so no
+    // conjunction on the before image)
+    assertThat(
+            ConsensusCommitUtils.prepareScanForStorage(
+                ScanAll.newBuilder()
+                    .namespace("ns")
+                    .table("tbl")
+                    .all()
+                    .where(column("col3").isNullInt())
+                    .build(),
+                metadata,
+                false))
+        .isEqualTo(
+            ScanAll.newBuilder()
+                .namespace("ns")
+                .table("tbl")
+                .all()
+                .where(column("col3").isNullInt())
+                .consistency(Consistency.LINEARIZABLE)
+                .build());
+
+    // IS NULL condition with a condition on the indexed column in a cross-partition scan (not
+    // converted, so not considered)
+    assertThat(
+            ConsensusCommitUtils.prepareScanForStorage(
+                ScanAll.newBuilder()
+                    .namespace("ns")
+                    .table("tbl")
+                    .all()
+                    .where(column("col3").isEqualToInt(5))
+                    .and(column("col1").isNullInt())
+                    .build(),
+                metadata,
+                false))
+        .isEqualTo(
+            ScanAll.newBuilder()
+                .namespace("ns")
+                .table("tbl")
+                .all()
+                .where(
+                    condition(column("col3").isEqualToInt(5))
+                        .and(column("col1").isNullInt())
+                        .build())
+                .or(
+                    condition(column("col3").isEqualToInt(5))
+                        .and(column(Attribute.BEFORE_PREFIX + "col1").isNullInt())
+                        .and(column(Attribute.BEFORE_VERSION).isNotNullInt())
+                        .build())
+                .consistency(Consistency.LINEARIZABLE)
+                .build());
+  }
+
+  @Test
+  public void
       buildTransactionTableMetadata_tableMetadataWithSecondaryIndexGiven_shouldAddBeforeImageSecondaryIndex() {
     // Arrange
     final String ACCOUNT_ID = "account_id";
@@ -1988,6 +2296,119 @@ public class ConsensusCommitUtilsTest {
                 .table("tbl")
                 .all()
                 .where(column(Attribute.BEFORE_PREFIX + "col1").isEqualToInt(10))
+                .consistency(Consistency.LINEARIZABLE)
+                .build());
+  }
+
+  @Test
+  public void
+      createBeforeIndexScanAll_ScanAllWithIsNullConditions_shouldRequireBeforeImageOnlyWhenAllConvertedConditionsAreIsNull() {
+    // Arrange
+    TableMetadata metadata =
+        ConsensusCommitUtils.buildTransactionTableMetadata(
+            TableMetadata.newBuilder()
+                .addColumn("pk", DataType.INT)
+                .addColumn("ck", DataType.INT)
+                .addColumn("col1", DataType.INT)
+                .addColumn("col2", DataType.INT)
+                .addColumn("col3", DataType.INT)
+                .addColumn("col4", DataType.TEXT)
+                .addPartitionKey("pk")
+                .addClusteringKey("ck")
+                .addSecondaryIndex("col3")
+                .build());
+
+    // Act Assert
+
+    // IS NULL condition on the indexed column
+    assertThat(
+            ConsensusCommitUtils.createBeforeIndexScanAll(
+                (ScanAll)
+                    ScanAll.newBuilder()
+                        .namespace("ns")
+                        .table("tbl")
+                        .all()
+                        .where(column("col3").isNullInt())
+                        .build(),
+                metadata))
+        .isEqualTo(
+            Scan.newBuilder()
+                .namespace("ns")
+                .table("tbl")
+                .all()
+                .where(
+                    condition(column(Attribute.BEFORE_PREFIX + "col3").isNullInt())
+                        .and(column(Attribute.BEFORE_VERSION).isNotNullInt())
+                        .build())
+                .consistency(Consistency.LINEARIZABLE)
+                .build());
+
+    // Condition other than IS NULL on the indexed column
+    assertThat(
+            ConsensusCommitUtils.createBeforeIndexScanAll(
+                (ScanAll)
+                    ScanAll.newBuilder()
+                        .namespace("ns")
+                        .table("tbl")
+                        .all()
+                        .where(column("col3").isEqualToInt(5))
+                        .build(),
+                metadata))
+        .isEqualTo(
+            Scan.newBuilder()
+                .namespace("ns")
+                .table("tbl")
+                .all()
+                .where(column(Attribute.BEFORE_PREFIX + "col3").isEqualToInt(5))
+                .consistency(Consistency.LINEARIZABLE)
+                .build());
+
+    // OR condition with an IS NULL condition on another column (only the conjunction with the IS
+    // NULL condition requires a before image)
+    assertThat(
+            ConsensusCommitUtils.createBeforeIndexScanAll(
+                (ScanAll)
+                    ScanAll.newBuilder()
+                        .namespace("ns")
+                        .table("tbl")
+                        .all()
+                        .where(column("col3").isEqualToInt(5))
+                        .or(column("col1").isNullInt())
+                        .build(),
+                metadata))
+        .isEqualTo(
+            Scan.newBuilder()
+                .namespace("ns")
+                .table("tbl")
+                .all()
+                .where(column(Attribute.BEFORE_PREFIX + "col3").isEqualToInt(5))
+                .or(
+                    condition(column(Attribute.BEFORE_PREFIX + "col1").isNullInt())
+                        .and(column(Attribute.BEFORE_VERSION).isNotNullInt())
+                        .build())
+                .consistency(Consistency.LINEARIZABLE)
+                .build());
+
+    // OR condition with a condition on the primary key (nothing is converted in that conjunction,
+    // so it does not require a before image)
+    assertThat(
+            ConsensusCommitUtils.createBeforeIndexScanAll(
+                (ScanAll)
+                    ScanAll.newBuilder()
+                        .namespace("ns")
+                        .table("tbl")
+                        .all()
+                        .where(column("col3").isEqualToInt(5))
+                        .or(column("pk").isEqualToInt(3))
+                        .build(),
+                metadata))
+        .isEqualTo(
+            Scan.newBuilder()
+                .namespace("ns")
+                .table("tbl")
+                .all()
+                .where(column(Attribute.BEFORE_PREFIX + "col3").isEqualToInt(5))
+                .or(column("pk").isEqualToInt(3))
                 .consistency(Consistency.LINEARIZABLE)
                 .build());
   }
