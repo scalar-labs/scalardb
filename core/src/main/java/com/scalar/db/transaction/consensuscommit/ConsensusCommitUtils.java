@@ -37,6 +37,7 @@ import com.scalar.db.util.ScalarDbUtils;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -647,7 +648,7 @@ public final class ConsensusCommitUtils {
       Set<Selection.Conjunction> conjunctions,
       TableMetadata metadata,
       boolean convertIndexedColumns) {
-    Set<AndConditionSet> converted = new HashSet<>(conjunctions.size() * 2);
+    Set<AndConditionSet> converted = new LinkedHashSet<>(conjunctions.size() * 2);
 
     // Keep the original conjunctions
     conjunctions.forEach(
@@ -680,7 +681,8 @@ public final class ConsensusCommitUtils {
    */
   private static AndConditionSet convertConjunctionToBeforeImage(
       Selection.Conjunction conjunction, TableMetadata metadata, boolean convertIndexedColumns) {
-    Set<ConditionalExpression> conditions = new HashSet<>(conjunction.getConditions().size() + 1);
+    Set<ConditionalExpression> conditions =
+        new LinkedHashSet<>(conjunction.getConditions().size() + 1);
     boolean hasConvertedCondition = false;
     boolean hasConvertedConditionOtherThanIsNull = false;
     for (ConditionalExpression condition : conjunction.getConditions()) {
@@ -766,7 +768,7 @@ public final class ConsensusCommitUtils {
         .whereOr(
             get.getConjunctions().stream()
                 .map(c -> ConditionSetBuilder.andConditionSet(c.getConditions()).build())
-                .collect(Collectors.toSet()))
+                .collect(Collectors.toCollection(LinkedHashSet::new)))
         .consistency(get.getConsistency())
         .attributes(get.getAttributes())
         .build();
@@ -819,7 +821,7 @@ public final class ConsensusCommitUtils {
     // Convert conjunctions to before-image equivalents.
     // convertIndexedColumns=true because we want to convert indexed column conditions to
     // before_* equivalents for cross-partition scans
-    Set<AndConditionSet> converted = new HashSet<>(original.getConjunctions().size());
+    Set<AndConditionSet> converted = new LinkedHashSet<>(original.getConjunctions().size());
     for (Selection.Conjunction conjunction : original.getConjunctions()) {
       converted.add(convertConjunctionToBeforeImage(conjunction, metadata, true));
     }

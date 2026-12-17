@@ -6,7 +6,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Sets;
 import com.scalar.db.api.Selection.Conjunction;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
@@ -16,8 +16,11 @@ abstract class SelectionBuilder {
   static class Where {
 
     @Nullable ConditionalExpression condition;
-    final Set<Set<ConditionalExpression>> conjunctions = new HashSet<>();
-    final Set<Set<ConditionalExpression>> disjunctions = new HashSet<>();
+
+    // Keep the order in which the conditions are specified, which a hash set would change depending
+    // on the values in the conditions
+    final Set<Set<ConditionalExpression>> conjunctions = new LinkedHashSet<>();
+    final Set<Set<ConditionalExpression>> disjunctions = new LinkedHashSet<>();
 
     Where(ConditionalExpression condition) {
       this.condition = condition;
@@ -43,7 +46,9 @@ abstract class SelectionBuilder {
 
     void and(Set<OrConditionSet> orConditionSets) {
       disjunctions.addAll(
-          orConditionSets.stream().map(OrConditionSet::getConditions).collect(Collectors.toSet()));
+          orConditionSets.stream()
+              .map(OrConditionSet::getConditions)
+              .collect(Collectors.toCollection(LinkedHashSet::new)));
     }
 
     void or(ConditionalExpression condition) {
@@ -66,7 +71,7 @@ abstract class SelectionBuilder {
       conjunctions.addAll(
           andConditionSets.stream()
               .map(AndConditionSet::getConditions)
-              .collect(Collectors.toSet()));
+              .collect(Collectors.toCollection(LinkedHashSet::new)));
     }
   }
 
