@@ -10,6 +10,7 @@ import com.scalar.db.common.CoreError;
 import com.scalar.db.config.DatabaseConfig;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.Collections;
 import java.util.Properties;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -68,7 +69,10 @@ class RdbEngineTidbTest {
     ResultSet resultSet = mockImportColumnAttributes("pk", "", 1);
 
     // Act Assert
-    assertThatThrownBy(() -> rdbEngineTidb.validateImportColumnAttributes(resultSet, "ns", "tbl"))
+    assertThatThrownBy(
+            () ->
+                rdbEngineTidb.validateImportColumnAttributes(
+                    resultSet, "ns", "tbl", Collections.singleton("pk")))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage(
             CoreError.JDBC_IMPORT_AUTO_INCREMENT_COLUMN_NOT_SUPPORTED.buildMessage("ns.tbl", "pk"));
@@ -81,7 +85,10 @@ class RdbEngineTidbTest {
     ResultSet resultSet = mockImportColumnAttributes("col", "VIRTUAL GENERATED", 0);
 
     // Act Assert
-    assertThatThrownBy(() -> rdbEngineTidb.validateImportColumnAttributes(resultSet, "ns", "tbl"))
+    assertThatThrownBy(
+            () ->
+                rdbEngineTidb.validateImportColumnAttributes(
+                    resultSet, "ns", "tbl", Collections.singleton("pk")))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage(
             CoreError.JDBC_IMPORT_GENERATED_COLUMN_NOT_SUPPORTED.buildMessage("ns.tbl", "col"));
@@ -94,7 +101,10 @@ class RdbEngineTidbTest {
     ResultSet resultSet = mockImportColumnAttributes("col", "auto_increment", 0);
 
     // Act Assert
-    assertThatThrownBy(() -> rdbEngineTidb.validateImportColumnAttributes(resultSet, "ns", "tbl"))
+    assertThatThrownBy(
+            () ->
+                rdbEngineTidb.validateImportColumnAttributes(
+                    resultSet, "ns", "tbl", Collections.singleton("pk")))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage(
             CoreError.JDBC_IMPORT_AUTO_INCREMENT_COLUMN_NOT_SUPPORTED.buildMessage(
@@ -109,8 +119,30 @@ class RdbEngineTidbTest {
     ResultSet resultSet = mockImportColumnAttributes("col", extra, 0);
 
     // Act Assert
-    assertThatCode(() -> rdbEngineTidb.validateImportColumnAttributes(resultSet, "ns", "tbl"))
+    assertThatCode(
+            () ->
+                rdbEngineTidb.validateImportColumnAttributes(
+                    resultSet, "ns", "tbl", Collections.singleton("pk")))
         .doesNotThrowAnyException();
+  }
+
+  @Test
+  void
+      validateImportColumnAttributes_PrimaryKeyColumnWithOnUpdateGiven_ShouldThrowIllegalArgumentException()
+          throws SQLException {
+    // Arrange
+    ResultSet resultSet =
+        mockImportColumnAttributes("pk", "DEFAULT_GENERATED on update CURRENT_TIMESTAMP", 0);
+
+    // Act Assert
+    assertThatThrownBy(
+            () ->
+                rdbEngineTidb.validateImportColumnAttributes(
+                    resultSet, "ns", "tbl", Collections.singleton("pk")))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(
+            CoreError.JDBC_IMPORT_PRIMARY_KEY_COLUMN_WITH_ON_UPDATE_NOT_SUPPORTED.buildMessage(
+                "ns.tbl", "pk"));
   }
 
   private ResultSet mockImportColumnAttributes(String columnName, String extra, int isAutoRandom)
