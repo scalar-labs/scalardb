@@ -568,7 +568,11 @@ public class JdbcAdmin implements DistributedStorageAdmin {
 
             // Some JDBC drivers do not report generated columns and auto-increment columns
             // reliably through the standard JDBC metadata, so let the engine check them first
-            throwIfImportColumnAttributesNotSupported(connection, namespace, table);
+            throwIfImportColumnAttributesNotSupported(
+                connection,
+                namespace,
+                table,
+                primaryKeyColumns.stream().map(Map.Entry::getValue).collect(Collectors.toSet()));
 
             resultSet = metadata.getColumns(catalogName, schemaName, table, "%");
             while (resultSet.next()) {
@@ -598,7 +602,8 @@ public class JdbcAdmin implements DistributedStorageAdmin {
   }
 
   private void throwIfImportColumnAttributesNotSupported(
-      Connection connection, String namespace, String table) throws SQLException {
+      Connection connection, String namespace, String table, Set<String> primaryKeyColumnNames)
+      throws SQLException {
     String sql = rdbEngine.importColumnAttributesSql();
     if (sql == null) {
       return;
@@ -614,7 +619,7 @@ public class JdbcAdmin implements DistributedStorageAdmin {
         },
         rs -> {
           while (rs.next()) {
-            rdbEngine.validateImportColumnAttributes(rs, namespace, table);
+            rdbEngine.validateImportColumnAttributes(rs, namespace, table, primaryKeyColumnNames);
           }
           return null;
         });
