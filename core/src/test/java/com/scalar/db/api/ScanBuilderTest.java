@@ -10,6 +10,8 @@ import com.scalar.db.api.Selection.Conjunction;
 import com.scalar.db.io.Key;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
@@ -3899,5 +3901,150 @@ public class ScanBuilderTest {
                 ConditionBuilder.column(ANY_NAME_1).isEqualToText(ANY_TEXT_1),
                 ConditionBuilder.column(ANY_NAME_2).isEqualToText(ANY_TEXT_1),
                 ConditionBuilder.column(ANY_NAME_3).isEqualToText(ANY_TEXT_1)));
+  }
+
+  @Test
+  public void buildScan_WithConditionsConnectedWithAnd_ShouldKeepOrderOfConditions() {
+    // Arrange Act
+    Scan scan =
+        Scan.newBuilder()
+            .table(TABLE_1)
+            .partitionKey(partitionKey1)
+            .where(ConditionBuilder.column("ck1").isGreaterThanInt(5))
+            .and(ConditionBuilder.column("ck1").isGreaterThanInt(3))
+            .and(ConditionBuilder.column("ck1").isGreaterThanInt(8))
+            .and(ConditionBuilder.column("ck1").isGreaterThanInt(1))
+            .and(ConditionBuilder.column("ck1").isGreaterThanInt(9))
+            .build();
+
+    // Assert
+    assertThat(scan.getConjunctions()).hasSize(1);
+    assertThat(scan.getConjunctions().iterator().next().getConditions())
+        .containsExactly(
+            ConditionBuilder.column("ck1").isGreaterThanInt(5),
+            ConditionBuilder.column("ck1").isGreaterThanInt(3),
+            ConditionBuilder.column("ck1").isGreaterThanInt(8),
+            ConditionBuilder.column("ck1").isGreaterThanInt(1),
+            ConditionBuilder.column("ck1").isGreaterThanInt(9));
+  }
+
+  @Test
+  public void buildScan_WithConditionsConnectedWithOr_ShouldKeepOrderOfConditions() {
+    // Arrange Act
+    Scan scan =
+        Scan.newBuilder()
+            .table(TABLE_1)
+            .partitionKey(partitionKey1)
+            .where(ConditionBuilder.column("ck1").isEqualToInt(5))
+            .or(ConditionBuilder.column("ck1").isEqualToInt(3))
+            .or(ConditionBuilder.column("ck1").isEqualToInt(8))
+            .or(ConditionBuilder.column("ck1").isEqualToInt(1))
+            .or(ConditionBuilder.column("ck1").isEqualToInt(9))
+            .build();
+
+    // Assert
+    assertThat(scan.getConjunctions())
+        .containsExactly(
+            Conjunction.of(ConditionBuilder.column("ck1").isEqualToInt(5)),
+            Conjunction.of(ConditionBuilder.column("ck1").isEqualToInt(3)),
+            Conjunction.of(ConditionBuilder.column("ck1").isEqualToInt(8)),
+            Conjunction.of(ConditionBuilder.column("ck1").isEqualToInt(1)),
+            Conjunction.of(ConditionBuilder.column("ck1").isEqualToInt(9)));
+  }
+
+  @Test
+  public void buildScan_WithOrConditionSets_ShouldKeepOrderOfOrConditionSets() {
+    // Arrange
+    Set<OrConditionSet> orConditionSets = new LinkedHashSet<>();
+    for (int value : new int[] {5, 3, 8, 1, 9}) {
+      orConditionSets.add(
+          ConditionSetBuilder.orConditionSet(
+                  ImmutableSet.of(ConditionBuilder.column("ck1").isGreaterThanInt(value)))
+              .build());
+    }
+
+    // Act
+    Scan scan =
+        Scan.newBuilder()
+            .table(TABLE_1)
+            .partitionKey(partitionKey1)
+            .whereAnd(orConditionSets)
+            .build();
+
+    // Assert
+    assertThat(scan.getConjunctions()).hasSize(1);
+    assertThat(scan.getConjunctions().iterator().next().getConditions())
+        .containsExactly(
+            ConditionBuilder.column("ck1").isGreaterThanInt(5),
+            ConditionBuilder.column("ck1").isGreaterThanInt(3),
+            ConditionBuilder.column("ck1").isGreaterThanInt(8),
+            ConditionBuilder.column("ck1").isGreaterThanInt(1),
+            ConditionBuilder.column("ck1").isGreaterThanInt(9));
+  }
+
+  @Test
+  public void buildScan_WithAndConditionSets_ShouldKeepOrderOfAndConditionSets() {
+    // Arrange
+    Set<AndConditionSet> andConditionSets = new LinkedHashSet<>();
+    for (int value : new int[] {5, 3, 8, 1, 9}) {
+      andConditionSets.add(
+          ConditionSetBuilder.andConditionSet(
+                  ImmutableSet.of(ConditionBuilder.column("ck1").isEqualToInt(value)))
+              .build());
+    }
+
+    // Act
+    Scan scan =
+        Scan.newBuilder()
+            .table(TABLE_1)
+            .partitionKey(partitionKey1)
+            .whereOr(andConditionSets)
+            .build();
+
+    // Assert
+    assertThat(scan.getConjunctions())
+        .containsExactly(
+            Conjunction.of(ConditionBuilder.column("ck1").isEqualToInt(5)),
+            Conjunction.of(ConditionBuilder.column("ck1").isEqualToInt(3)),
+            Conjunction.of(ConditionBuilder.column("ck1").isEqualToInt(8)),
+            Conjunction.of(ConditionBuilder.column("ck1").isEqualToInt(1)),
+            Conjunction.of(ConditionBuilder.column("ck1").isEqualToInt(9)));
+  }
+
+  @Test
+  public void buildScan_FromExistingWithConjunctions_ShouldKeepOrderOfConjunctions() {
+    // Arrange
+    Scan existingScan =
+        new Scan(
+            NAMESPACE_1,
+            TABLE_1,
+            partitionKey1,
+            null,
+            ImmutableMap.of(),
+            Collections.emptyList(),
+            ImmutableSet.of(
+                Conjunction.of(ConditionBuilder.column("ck1").isEqualToInt(5)),
+                Conjunction.of(ConditionBuilder.column("ck1").isEqualToInt(3)),
+                Conjunction.of(ConditionBuilder.column("ck1").isEqualToInt(8)),
+                Conjunction.of(ConditionBuilder.column("ck1").isEqualToInt(1)),
+                Conjunction.of(ConditionBuilder.column("ck1").isEqualToInt(9))),
+            null,
+            false,
+            null,
+            false,
+            Collections.emptyList(),
+            0);
+
+    // Act
+    Scan scan = Scan.newBuilder(existingScan).build();
+
+    // Assert
+    assertThat(scan.getConjunctions())
+        .containsExactly(
+            Conjunction.of(ConditionBuilder.column("ck1").isEqualToInt(5)),
+            Conjunction.of(ConditionBuilder.column("ck1").isEqualToInt(3)),
+            Conjunction.of(ConditionBuilder.column("ck1").isEqualToInt(8)),
+            Conjunction.of(ConditionBuilder.column("ck1").isEqualToInt(1)),
+            Conjunction.of(ConditionBuilder.column("ck1").isEqualToInt(9)));
   }
 }

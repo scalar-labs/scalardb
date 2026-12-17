@@ -2150,4 +2150,36 @@ public class GetBuilderTest {
                 Arrays.asList("c1", "c2"),
                 ImmutableSet.of()));
   }
+
+  @Test
+  public void buildGet_FromExistingWithConjunctions_ShouldKeepOrderOfConjunctions() {
+    // Arrange
+    Get existingGet =
+        new Get(
+            NAMESPACE_1,
+            TABLE_1,
+            partitionKey1,
+            clusteringKey1,
+            null,
+            ImmutableMap.of(),
+            Collections.emptyList(),
+            ImmutableSet.of(
+                Conjunction.of(ConditionBuilder.column("c1").isEqualToInt(5)),
+                Conjunction.of(ConditionBuilder.column("c1").isEqualToInt(3)),
+                Conjunction.of(ConditionBuilder.column("c1").isEqualToInt(8)),
+                Conjunction.of(ConditionBuilder.column("c1").isEqualToInt(1)),
+                Conjunction.of(ConditionBuilder.column("c1").isEqualToInt(9))));
+
+    // Act
+    Get get = Get.newBuilder(existingGet).build();
+
+    // Assert
+    assertThat(get.getConjunctions())
+        .containsExactly(
+            Conjunction.of(ConditionBuilder.column("c1").isEqualToInt(5)),
+            Conjunction.of(ConditionBuilder.column("c1").isEqualToInt(3)),
+            Conjunction.of(ConditionBuilder.column("c1").isEqualToInt(8)),
+            Conjunction.of(ConditionBuilder.column("c1").isEqualToInt(1)),
+            Conjunction.of(ConditionBuilder.column("c1").isEqualToInt(9)));
+  }
 }

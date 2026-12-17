@@ -31,7 +31,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -723,7 +723,7 @@ public class GetBuilder extends SelectionBuilder {
 
     private Key indexKey;
     private final boolean isGetWithIndex;
-    final Set<Set<ConditionalExpression>> conjunctions = new HashSet<>();
+    final Set<Set<ConditionalExpression>> conjunctions = new LinkedHashSet<>();
 
     BuildableGetOrGetWithIndexFromExisting(Get get) {
       super(get.forNamespace().orElse(null), get.forTable().orElse(null), get.getPartitionKey());
@@ -738,7 +738,7 @@ public class GetBuilder extends SelectionBuilder {
       conjunctions.addAll(
           get.getConjunctions().stream()
               .map(Conjunction::getConditions)
-              .collect(Collectors.toSet()));
+              .collect(Collectors.toCollection(LinkedHashSet::new)));
     }
 
     @Override
