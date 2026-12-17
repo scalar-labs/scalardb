@@ -1163,6 +1163,12 @@ public enum CoreError implements ScalarDbError {
       "The transaction has already failed due to an error in a previous operation and can only be rolled back. Previous error: %s",
       "",
       ""),
+  JDBC_IMPORT_PRIMARY_KEY_COLUMN_WITH_ON_UPDATE_NOT_SUPPORTED(
+      Category.USER_ERROR,
+      "0310",
+      "Importing a table with a primary key column that has the ON UPDATE attribute is not supported. Table: %s; Column: %s",
+      "",
+      ""),
 
   //
   // Errors for the concurrency error category
