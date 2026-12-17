@@ -4,6 +4,7 @@ import static com.scalar.db.storage.jdbc.JdbcUtils.shortenIndexNameIfNeeded;
 
 import com.google.auth.oauth2.GoogleCredentials;
 import com.google.cloud.spanner.jdbc.JdbcDriver;
+import com.google.cloud.spanner.jdbc.JdbcSqlException;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.rpc.Code;
 import com.scalar.db.api.LikeExpression;
@@ -155,7 +156,11 @@ class RdbEngineSpanner extends RdbEnginePostgresql {
 
   @Override
   public boolean isDuplicateKeyError(SQLException e) {
-    return e.getErrorCode() == Code.ALREADY_EXISTS_VALUE;
+    // The exception that PreparedStatement.executeBatch() throws has the code only in getCode(),
+    // and its error code is 0
+    return e.getErrorCode() == Code.ALREADY_EXISTS_VALUE
+        || (e instanceof JdbcSqlException
+            && ((JdbcSqlException) e).getCode() == Code.ALREADY_EXISTS);
   }
 
   @Override

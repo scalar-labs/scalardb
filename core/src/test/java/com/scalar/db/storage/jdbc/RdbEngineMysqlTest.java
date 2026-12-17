@@ -20,6 +20,7 @@ import com.scalar.db.io.Key;
 import com.scalar.db.io.TextColumn;
 import com.scalar.db.storage.jdbc.query.QueryBuilder;
 import com.scalar.db.storage.jdbc.query.UpsertQuery;
+import java.sql.BatchUpdateException;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
@@ -124,6 +125,71 @@ class RdbEngineMysqlTest {
     // Act
     // Assert
     assertThat(rdbEngineMysql.isConflict(new SQLException("no sql state"))).isFalse();
+  }
+
+  @Test
+  void isDuplicateKeyError_GivenDuplicateKeyErrorAsCauseOfBatchError_ShouldReturnTrue() {
+    // Arrange
+    BatchUpdateException e =
+        new BatchUpdateException(new int[0], new SQLException("duplicate entry", "23000", 1062));
+
+    // Act
+    // Assert
+    assertThat(rdbEngineMysql.isDuplicateKeyError(e)).isTrue();
+    assertThat(rdbEngineMysql.isConflict(e)).isFalse();
+  }
+
+  @Test
+  void isConflict_GivenDeadlockAsCauseOfBatchError_ShouldReturnTrue() {
+    // Arrange
+    BatchUpdateException e =
+        new BatchUpdateException(new int[0], new SQLException("deadlock found", "40001", 1213));
+
+    // Act
+    // Assert
+    assertThat(rdbEngineMysql.isConflict(e)).isTrue();
+    assertThat(rdbEngineMysql.isDuplicateKeyError(e)).isFalse();
+  }
+
+  @Test
+  void isDuplicateKeyError_GivenDuplicateKeyErrorInNestedBatchErrors_ShouldReturnTrue() {
+    // Arrange
+    BatchUpdateException e =
+        new BatchUpdateException(
+            new int[0],
+            new BatchUpdateException(
+                new int[0], new SQLException("duplicate entry", "23000", 1062)));
+
+    // Act
+    // Assert
+    assertThat(rdbEngineMysql.isDuplicateKeyError(e)).isTrue();
+    assertThat(rdbEngineMysql.isConflict(e)).isFalse();
+  }
+
+  @Test
+  void isConflict_GivenDeadlockInNestedBatchErrors_ShouldReturnTrue() {
+    // Arrange
+    BatchUpdateException e =
+        new BatchUpdateException(
+            new int[0],
+            new BatchUpdateException(
+                new int[0], new SQLException("deadlock found", "40001", 1213)));
+
+    // Act
+    // Assert
+    assertThat(rdbEngineMysql.isConflict(e)).isTrue();
+    assertThat(rdbEngineMysql.isDuplicateKeyError(e)).isFalse();
+  }
+
+  @Test
+  void isDuplicateKeyErrorAndIsConflict_GivenBatchErrorWithoutCause_ShouldReturnFalse() {
+    // Arrange
+    BatchUpdateException e = new BatchUpdateException(new int[0]);
+
+    // Act
+    // Assert
+    assertThat(rdbEngineMysql.isDuplicateKeyError(e)).isFalse();
+    assertThat(rdbEngineMysql.isConflict(e)).isFalse();
   }
 
   /**
@@ -694,5 +760,12 @@ class RdbEngineMysqlTest {
 
     // Assert
     assertThat(actual).isEmpty();
+  }
+
+  @Test
+  void getConnectionProperties_ShouldDisableBulkProtocolForInserts() {
+    // Arrange Act Assert
+    assertThat(rdbEngineMysql.getConnectionProperties(mock(JdbcConfig.class)))
+        .containsEntry("useBulkStmtsForInserts", "false");
   }
 }
