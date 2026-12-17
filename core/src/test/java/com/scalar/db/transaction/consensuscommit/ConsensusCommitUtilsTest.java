@@ -7,10 +7,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.google.common.collect.ImmutableList;
 import com.scalar.db.api.Consistency;
 import com.scalar.db.api.Get;
 import com.scalar.db.api.Scan;
 import com.scalar.db.api.ScanAll;
+import com.scalar.db.api.Selection.Conjunction;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.io.Column;
 import com.scalar.db.io.DataType;
@@ -2411,5 +2413,150 @@ public class ConsensusCommitUtilsTest {
                 .or(column("pk").isEqualToInt(3))
                 .consistency(Consistency.LINEARIZABLE)
                 .build());
+  }
+
+  @Test
+  public void prepareScanForStorage_ScanWithOrConditionsGiven_shouldKeepOrderOfConjunctions() {
+    // Arrange
+    TableMetadata metadata =
+        ConsensusCommitUtils.buildTransactionTableMetadata(
+            TableMetadata.newBuilder()
+                .addColumn("pk", DataType.INT)
+                .addColumn("col1", DataType.INT)
+                .addPartitionKey("pk")
+                .build());
+
+    Scan scan =
+        Scan.newBuilder()
+            .namespace("ns")
+            .table("tbl")
+            .all()
+            .where(column("col1").isEqualToInt(5))
+            .or(column("col1").isEqualToInt(3))
+            .or(column("col1").isEqualToInt(8))
+            .build();
+
+    // Act
+    Scan actual = ConsensusCommitUtils.prepareScanForStorage(scan, metadata, false);
+
+    // Assert
+    assertThat(actual.getConjunctions())
+        .containsExactly(
+            Conjunction.of(column("col1").isEqualToInt(5)),
+            Conjunction.of(column("col1").isEqualToInt(3)),
+            Conjunction.of(column("col1").isEqualToInt(8)),
+            Conjunction.of(column(Attribute.BEFORE_PREFIX + "col1").isEqualToInt(5)),
+            Conjunction.of(column(Attribute.BEFORE_PREFIX + "col1").isEqualToInt(3)),
+            Conjunction.of(column(Attribute.BEFORE_PREFIX + "col1").isEqualToInt(8)));
+  }
+
+  @Test
+  public void prepareScanForStorage_ScanWithAndConditionsGiven_shouldKeepOrderOfConditions() {
+    // Arrange
+    TableMetadata metadata =
+        ConsensusCommitUtils.buildTransactionTableMetadata(
+            TableMetadata.newBuilder()
+                .addColumn("pk", DataType.INT)
+                .addColumn("col1", DataType.INT)
+                .addPartitionKey("pk")
+                .build());
+
+    Scan scan =
+        Scan.newBuilder()
+            .namespace("ns")
+            .table("tbl")
+            .all()
+            .where(column("col1").isGreaterThanInt(5))
+            .and(column("col1").isGreaterThanInt(3))
+            .and(column("col1").isGreaterThanInt(8))
+            .and(column("col1").isGreaterThanInt(1))
+            .and(column("col1").isGreaterThanInt(9))
+            .build();
+
+    // Act
+    Scan actual = ConsensusCommitUtils.prepareScanForStorage(scan, metadata, false);
+
+    // Assert
+    assertThat(actual.getConjunctions())
+        .extracting(conjunction -> ImmutableList.copyOf(conjunction.getConditions()))
+        .containsExactly(
+            ImmutableList.of(
+                column("col1").isGreaterThanInt(5),
+                column("col1").isGreaterThanInt(3),
+                column("col1").isGreaterThanInt(8),
+                column("col1").isGreaterThanInt(1),
+                column("col1").isGreaterThanInt(9)),
+            ImmutableList.of(
+                column(Attribute.BEFORE_PREFIX + "col1").isGreaterThanInt(5),
+                column(Attribute.BEFORE_PREFIX + "col1").isGreaterThanInt(3),
+                column(Attribute.BEFORE_PREFIX + "col1").isGreaterThanInt(8),
+                column(Attribute.BEFORE_PREFIX + "col1").isGreaterThanInt(1),
+                column(Attribute.BEFORE_PREFIX + "col1").isGreaterThanInt(9)));
+  }
+
+  @Test
+  public void createScanWithIndexFromGet_GetWithConjunctionsGiven_shouldKeepOrderOfConjunctions() {
+    // Arrange
+    Get get =
+        Get.newBuilder()
+            .namespace("ns")
+            .table("tbl")
+            .indexKey(Key.ofInt("col1", 10))
+            .where(column("col2").isEqualToInt(5))
+            .or(column("col2").isEqualToInt(3))
+            .or(column("col2").isEqualToInt(8))
+            .or(column("col2").isEqualToInt(1))
+            .or(column("col2").isEqualToInt(9))
+            .build();
+
+    // Act
+    Scan actual = ConsensusCommitUtils.createScanWithIndexFromGet(get);
+
+    // Assert
+    assertThat(actual.getConjunctions())
+        .containsExactly(
+            Conjunction.of(column("col2").isEqualToInt(5)),
+            Conjunction.of(column("col2").isEqualToInt(3)),
+            Conjunction.of(column("col2").isEqualToInt(8)),
+            Conjunction.of(column("col2").isEqualToInt(1)),
+            Conjunction.of(column("col2").isEqualToInt(9)));
+  }
+
+  @Test
+  public void createBeforeIndexScanAll_ScanAllWithConjunctions_shouldKeepOrderOfConjunctions() {
+    // Arrange
+    TableMetadata metadata =
+        ConsensusCommitUtils.buildTransactionTableMetadata(
+            TableMetadata.newBuilder()
+                .addColumn("pk", DataType.INT)
+                .addColumn("col1", DataType.INT)
+                .addPartitionKey("pk")
+                .addSecondaryIndex("col1")
+                .build());
+
+    ScanAll scanAll =
+        (ScanAll)
+            ScanAll.newBuilder()
+                .namespace("ns")
+                .table("tbl")
+                .all()
+                .where(column("col1").isEqualToInt(5))
+                .or(column("col1").isEqualToInt(3))
+                .or(column("col1").isEqualToInt(8))
+                .or(column("col1").isEqualToInt(1))
+                .or(column("col1").isEqualToInt(9))
+                .build();
+
+    // Act
+    Scan actual = ConsensusCommitUtils.createBeforeIndexScanAll(scanAll, metadata);
+
+    // Assert
+    assertThat(actual.getConjunctions())
+        .containsExactly(
+            Conjunction.of(column(Attribute.BEFORE_PREFIX + "col1").isEqualToInt(5)),
+            Conjunction.of(column(Attribute.BEFORE_PREFIX + "col1").isEqualToInt(3)),
+            Conjunction.of(column(Attribute.BEFORE_PREFIX + "col1").isEqualToInt(8)),
+            Conjunction.of(column(Attribute.BEFORE_PREFIX + "col1").isEqualToInt(1)),
+            Conjunction.of(column(Attribute.BEFORE_PREFIX + "col1").isEqualToInt(9)));
   }
 }
