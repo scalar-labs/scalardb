@@ -8,6 +8,8 @@ import com.scalar.db.io.Key;
 import java.util.HashMap;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 public class ConsensusCommitOperationAttributesTest {
 
@@ -260,5 +262,63 @@ public class ConsensusCommitOperationAttributesTest {
     // Act Assert
     assertThatThrownBy(() -> ConsensusCommitOperationAttributes.getTransactionIsolation(attributes))
         .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  public void enableOneOperationMode_MapGiven_ShouldAddOneOperationModeEnabledToAttributes() {
+    // Arrange
+    Map<String, String> attributes = new HashMap<>();
+
+    // Act
+    ConsensusCommitOperationAttributes.enableOneOperationMode(attributes);
+
+    // Assert
+    assertThat(attributes)
+        .containsEntry(ConsensusCommitOperationAttributes.ONE_OPERATION_MODE_ENABLED, "true");
+  }
+
+  @Test
+  public void disableOneOperationMode_MapGiven_ShouldRemoveOneOperationModeEnabledFromAttributes() {
+    // Arrange
+    Map<String, String> attributes = new HashMap<>();
+    attributes.put(ConsensusCommitOperationAttributes.ONE_OPERATION_MODE_ENABLED, "true");
+
+    // Act
+    ConsensusCommitOperationAttributes.disableOneOperationMode(attributes);
+
+    // Assert
+    assertThat(attributes)
+        .doesNotContainKey(ConsensusCommitOperationAttributes.ONE_OPERATION_MODE_ENABLED);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"true", "TRUE", "True"})
+  public void isOneOperationModeEnabled_TrueSetInAttributes_ShouldReturnTrue(String value) {
+    // Arrange
+    Map<String, String> attributes = new HashMap<>();
+    attributes.put(ConsensusCommitOperationAttributes.ONE_OPERATION_MODE_ENABLED, value);
+
+    // Act Assert
+    assertThat(ConsensusCommitOperationAttributes.isOneOperationModeEnabled(attributes)).isTrue();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"false", "", "yes"})
+  public void isOneOperationModeEnabled_OtherValueSetInAttributes_ShouldReturnFalse(String value) {
+    // Arrange
+    Map<String, String> attributes = new HashMap<>();
+    attributes.put(ConsensusCommitOperationAttributes.ONE_OPERATION_MODE_ENABLED, value);
+
+    // Act Assert
+    assertThat(ConsensusCommitOperationAttributes.isOneOperationModeEnabled(attributes)).isFalse();
+  }
+
+  @Test
+  public void isOneOperationModeEnabled_NotSetInAttributes_ShouldReturnFalse() {
+    // Arrange
+    Map<String, String> attributes = new HashMap<>();
+
+    // Act Assert
+    assertThat(ConsensusCommitOperationAttributes.isOneOperationModeEnabled(attributes)).isFalse();
   }
 }

@@ -36,6 +36,25 @@ public final class ConsensusCommitOperationAttributes {
   public static final String TRANSACTION_ISOLATION =
       OPERATION_ATTRIBUTE_PREFIX + "transaction-isolation";
 
+  /**
+   * The transaction attribute key for whether one-operation mode is enabled.
+   *
+   * <p>A transaction begun with this attribute set to {@code true} accepts only one operation. A
+   * second operation, or an operation that takes a list of two or more elements, is rejected with
+   * an {@link IllegalStateException}, and the transaction fails as a whole. Since the transaction
+   * executes only one operation, it skips what is needed only between the operations of a
+   * transaction, such as the snapshot reads. Its main use is to reduce the memory used by a single
+   * large read in a read-only transaction in SNAPSHOT isolation, and it has little effect on
+   * writes.
+   *
+   * <p>The attribute takes effect only when it is given to {@code begin()} or {@code
+   * beginReadOnly()} of the transaction manager. It is ignored when it is set on an operation,
+   * including an operation executed directly through the transaction manager, and it has no effect
+   * on a participant of a two-phase commit transaction.
+   */
+  public static final String ONE_OPERATION_MODE_ENABLED =
+      OPERATION_ATTRIBUTE_PREFIX + "one-operation-mode-enabled";
+
   private ConsensusCommitOperationAttributes() {}
 
   /**
@@ -210,5 +229,35 @@ public final class ConsensusCommitOperationAttributes {
       return Optional.empty();
     }
     return Optional.of(Isolation.valueOf(value.toUpperCase(Locale.ROOT)));
+  }
+
+  /**
+   * Enables one-operation mode in the transaction attributes. See {@link
+   * #ONE_OPERATION_MODE_ENABLED} for the mode.
+   *
+   * @param attributes the transaction attributes
+   */
+  public static void enableOneOperationMode(Map<String, String> attributes) {
+    attributes.put(ONE_OPERATION_MODE_ENABLED, "true");
+  }
+
+  /**
+   * Disables one-operation mode in the transaction attributes.
+   *
+   * @param attributes the transaction attributes
+   */
+  public static void disableOneOperationMode(Map<String, String> attributes) {
+    attributes.remove(ONE_OPERATION_MODE_ENABLED);
+  }
+
+  /**
+   * Returns whether one-operation mode is enabled in the transaction attributes. It is enabled only
+   * when the value is {@code true}, ignoring case.
+   *
+   * @param attributes the transaction attributes
+   * @return {@code true} if one-operation mode is enabled, {@code false} otherwise
+   */
+  public static boolean isOneOperationModeEnabled(Map<String, String> attributes) {
+    return "true".equalsIgnoreCase(attributes.get(ONE_OPERATION_MODE_ENABLED));
   }
 }
