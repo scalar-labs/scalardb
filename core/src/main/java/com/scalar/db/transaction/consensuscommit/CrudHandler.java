@@ -148,13 +148,13 @@ public class CrudHandler {
    * runs the Gets on distinct records in parallel.
    *
    * <p>On a storage that reads several records with one request ({@link
-   * StorageInfo#isMultiGetSupported()}), the Gets that have no conditions and whose records are not
-   * read yet in the transaction are grouped by table and by the values of every primary key column
-   * but the last; these are the Gets that the storage reads with one request (with one {@code IN}
-   * list for JDBC databases). A group of two or more Gets is read with one {@link
-   * DistributedStorage#multiGet(List)}, and each of its Gets then goes through recovery, the read
-   * set and the get set as a single Get does, in the order of the Gets. Each other Get runs by
-   * itself.
+   * StorageInfo#isMultiGetSupported()}), the Gets whose records are not read yet in the transaction
+   * are grouped by table, by their conditions, and by the values of every primary key column but
+   * the last; these are the Gets that the storage reads with one request (with one {@code IN} list
+   * for JDBC databases, with the conditions in the statement). A group of two or more Gets is read
+   * with one {@link DistributedStorage#multiGet(List)}, and each of its Gets then goes through
+   * recovery, the read set and the get set as a single Get does, in the order of the Gets. Each
+   * other Get runs by itself.
    *
    * <p>The groups and the other Gets run in parallel. Gets of the same transaction can run
    * concurrently because they only add to the read set and the get set, which are concurrent maps,
@@ -193,9 +193,7 @@ public class CrudHandler {
       if (ScalarDbUtils.isSecondaryIndexSpecified(get, metadata[i])
           || !keys.add(new Snapshot.Key(get))) {
         serial.add(i);
-      } else if (get.getConjunctions().isEmpty()
-          && !context.snapshot.containsKeyInGetSet(get)
-          && isMultiGetSupported(get, context)) {
+      } else if (!context.snapshot.containsKeyInGetSet(get) && isMultiGetSupported(get, context)) {
         groups.computeIfAbsent(ScalarDbUtils.getMultiGetGroup(get), g -> new ArrayList<>()).add(i);
       } else {
         units.add(Collections.singletonList(i));

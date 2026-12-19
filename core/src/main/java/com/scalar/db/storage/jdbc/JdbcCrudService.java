@@ -123,11 +123,12 @@ public class JdbcCrudService {
 
   /**
    * Retrieves the results of the Gets, in the order of the Gets, each as {@link #get(Get,
-   * Connection)} would. The Gets on one table that have no projections, no conditions and no index,
-   * and that share every primary key column but the last, are read with one {@code SELECT ... WHERE
-   * k1=? AND ... AND kn IN (?, ...)} per up to {@link #MAX_IN_LIST_SIZE} Gets. The list is padded
-   * to a power of two by repeating its last key, so that few distinct statements exist per table.
-   * The other Gets, and a group with a single key, run one by one.
+   * Connection)} would. The Gets on one table that have no projections and no index, and that share
+   * their conditions and every primary key column but the last, are read with one {@code SELECT ...
+   * WHERE k1=? AND ... AND kn IN (?, ...)} per up to {@link #MAX_IN_LIST_SIZE} Gets, with their
+   * conditions added to the {@code WHERE} clause. The list is padded to a power of two by repeating
+   * its last key, so that few distinct statements exist per table. The other Gets, and a group with
+   * a single key, run one by one.
    *
    * <p>A record is matched to its Get by the value of the last primary key column. For column types
    * whose SQL equality can differ from the value's (TEXT under a case-insensitive or pad-space
@@ -149,7 +150,6 @@ public class JdbcCrudService {
       operationChecker.check(get);
       TableMetadata tableMetadata = tableMetadataManager.getTableMetadata(get);
       if (!get.getProjections().isEmpty()
-          || !get.getConjunctions().isEmpty()
           || ScalarDbUtils.isSecondaryIndexSpecified(get, tableMetadata)) {
         results[i] = get(get, connection);
         continue;
@@ -263,9 +263,10 @@ public class JdbcCrudService {
   }
 
   /**
-   * Selects the records whose primary key columns but the last equal {@code leadingKeyColumns} and
-   * whose last primary key column is one of {@code values}, with the IN list padded to a power of
-   * two by repeating its last value (IN returns each matching record once).
+   * Selects the records whose primary key columns but the last equal {@code leadingKeyColumns},
+   * whose last primary key column is one of {@code values}, and that match the conditions of {@code
+   * get}, with the IN list padded to a power of two by repeating its last value (IN returns each
+   * matching record once).
    */
   private InListRows selectWithInList(
       Get get,
@@ -281,7 +282,7 @@ public class JdbcCrudService {
         queryBuilder
             .select(Collections.emptyList())
             .from(get.forNamespace().get(), get.forTable().get(), tableMetadata)
-            .where(leadingKeyColumns, padded)
+            .where(leadingKeyColumns, padded, get.getConjunctions())
             .build();
     ResultInterpreter interpreter =
         new ResultInterpreter(Collections.emptyList(), tableMetadata, rdbEngine);

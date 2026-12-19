@@ -1431,6 +1431,55 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
   }
 
   @ParameterizedTest
+  @MethodSource("snapshotAndSerializableAndCoordinatorState")
+  void batch_GetsWithConditionsGivenWithPreparedRecord_ShouldMatchTheConditionsAfterRecovery(
+      Isolation isolation, TransactionState coordinatorState)
+      throws ExecutionException, CoordinatorException, TransactionException {
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(isolation);
+    populateRecords(manager, namespace1, TABLE_1);
+    // The PREPARED record has NEW_BALANCE, and INITIAL_BALANCE in its before image
+    populatePreparedRecordAndCoordinatorStateRecord(
+        storage,
+        namespace1,
+        TABLE_1,
+        TransactionState.PREPARED,
+        System.currentTimeMillis(),
+        coordinatorState,
+        CommitType.NORMAL_COMMIT);
+    DistributedTransaction transaction = manager.begin();
+    List<Get> gets = new ArrayList<>();
+    for (int type : new int[] {1, 0, NUM_TYPES, 2}) {
+      gets.add(
+          Get.newBuilder(prepareGet(0, type, namespace1, TABLE_1))
+              .where(column(BALANCE).isEqualToInt(INITIAL_BALANCE))
+              .build());
+    }
+
+    // Act
+    // The Gets are on one partition and have the same condition, so a storage that supports
+    // multi-get reads them with one
+    List<CrudOperable.BatchResult> results = transaction.batch(gets);
+    transaction.commit();
+
+    // Assert
+    assertThat(results).hasSize(4);
+    assertThat(results.get(0).getGetResult().get().getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
+    if (coordinatorState == TransactionState.COMMITTED) {
+      // Rolled forward to NEW_BALANCE, which does not match the condition
+      assertThat(results.get(1).getGetResult()).isEmpty();
+    } else {
+      // Rolled back to INITIAL_BALANCE, which matches the condition
+      assertThat(results.get(1).getGetResult().get().getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
+    }
+    assertThat(results.get(2).getGetResult()).isEmpty(); // Not found
+    assertThat(results.get(3).getGetResult().get().getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
+    if (admin.getStorageInfo(namespace1).isMultiGetSupported()) {
+      verify(storage).multiGet(anyList());
+    }
+  }
+
+  @ParameterizedTest
   @MethodSource("isolationAndReadOnlyMode")
   void batch_GetsGivenWithPreparedRecordWhenCoordinatorStateCommitted_ShouldBehaveAsGetDoes(
       Isolation isolation, boolean readOnly)

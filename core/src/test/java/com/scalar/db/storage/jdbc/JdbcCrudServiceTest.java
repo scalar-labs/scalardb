@@ -6,12 +6,14 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anySet;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.google.common.collect.ImmutableSet;
 import com.scalar.db.api.ConditionBuilder;
 import com.scalar.db.api.Delete;
 import com.scalar.db.api.Get;
@@ -21,6 +23,7 @@ import com.scalar.db.api.Result;
 import com.scalar.db.api.Scan;
 import com.scalar.db.api.ScanAll;
 import com.scalar.db.api.Scanner;
+import com.scalar.db.api.Selection.Conjunction;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.common.TableMetadataManager;
 import com.scalar.db.common.checker.OperationChecker;
@@ -42,6 +45,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
@@ -102,7 +106,7 @@ public class JdbcCrudServiceTest {
     // Arrange
     when(queryBuilder.select(any())).thenReturn(selectQueryBuilder);
     when(selectQueryBuilder.from(any(), any(), any())).thenReturn(selectQueryBuilder);
-    when(selectQueryBuilder.where(any(), any(), anySet())).thenReturn(selectQueryBuilder);
+    when(selectQueryBuilder.where(any(Key.class), any(), anySet())).thenReturn(selectQueryBuilder);
     when(selectQueryBuilder.build()).thenReturn(selectQuery);
     when(connection.prepareStatement(any())).thenReturn(preparedStatement);
     when(preparedStatement.executeQuery()).thenReturn(resultSet);
@@ -127,7 +131,7 @@ public class JdbcCrudServiceTest {
     // Arrange
     when(queryBuilder.select(any())).thenReturn(selectQueryBuilder);
     when(selectQueryBuilder.from(any(), any(), any())).thenReturn(selectQueryBuilder);
-    when(selectQueryBuilder.where(anyList(), anyList())).thenReturn(selectQueryBuilder);
+    when(selectQueryBuilder.where(anyList(), anyList(), anySet())).thenReturn(selectQueryBuilder);
     when(selectQueryBuilder.build()).thenReturn(selectQuery);
     when(connection.prepareStatement(any())).thenReturn(preparedStatement);
     when(preparedStatement.executeQuery()).thenReturn(resultSet);
@@ -161,6 +165,50 @@ public class JdbcCrudServiceTest {
   }
 
   @Test
+  public void multiGet_GetsWithConditionsGiven_ShouldGroupThemByConditions() throws Exception {
+    // Arrange
+    when(tableMetadataManager.getTableMetadata(any(Operation.class)))
+        .thenReturn(
+            TableMetadata.newBuilder()
+                .addColumn("p1", DataType.INT)
+                .addColumn("v1", DataType.TEXT)
+                .addPartitionKey("p1")
+                .build());
+    when(queryBuilder.select(any())).thenReturn(selectQueryBuilder);
+    when(selectQueryBuilder.from(any(), any(), any())).thenReturn(selectQueryBuilder);
+    when(selectQueryBuilder.where(anyList(), anyList(), anySet())).thenReturn(selectQueryBuilder);
+    when(selectQueryBuilder.where(any(Key.class), any(), anySet())).thenReturn(selectQueryBuilder);
+    when(selectQueryBuilder.build()).thenReturn(selectQuery);
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeQuery()).thenReturn(resultSet);
+    when(resultSet.next()).thenReturn(false);
+    Set<Conjunction> conditionX =
+        ImmutableSet.of(Conjunction.of(ConditionBuilder.column("v1").isEqualToText("x")));
+    Set<Conjunction> conditionY =
+        ImmutableSet.of(Conjunction.of(ConditionBuilder.column("v1").isEqualToText("y")));
+    List<Get> gets = new ArrayList<>();
+    for (int p1 : new int[] {1, 2, 3}) {
+      gets.add(
+          Get.newBuilder()
+              .namespace(NAMESPACE)
+              .table(TABLE)
+              .partitionKey(Key.ofInt("p1", p1))
+              .where(ConditionBuilder.column("v1").isEqualToText(p1 == 3 ? "y" : "x"))
+              .build());
+    }
+
+    // Act
+    List<Optional<Result>> results = jdbcCrudService.multiGet(gets, connection);
+
+    // Assert
+    assertThat(results).hasSize(3).allMatch(r -> !r.isPresent());
+    // The first two Gets with one IN list and their condition, the third by itself
+    verify(selectQueryBuilder).where(anyList(), anyList(), eq(conditionX));
+    verify(selectQueryBuilder).where(any(Key.class), any(), eq(conditionY));
+    verify(connection, times(2)).prepareStatement(any());
+  }
+
+  @Test
   public void multiGet_RecordMatchingNoGetOnIntKeyGiven_ShouldCheckTheMissedGetsAgain()
       throws Exception {
     // Arrange
@@ -173,8 +221,8 @@ public class JdbcCrudServiceTest {
                 .build());
     when(queryBuilder.select(any())).thenReturn(selectQueryBuilder);
     when(selectQueryBuilder.from(any(), any(), any())).thenReturn(selectQueryBuilder);
-    when(selectQueryBuilder.where(anyList(), anyList())).thenReturn(selectQueryBuilder);
-    when(selectQueryBuilder.where(any(), any(), anySet())).thenReturn(selectQueryBuilder);
+    when(selectQueryBuilder.where(anyList(), anyList(), anySet())).thenReturn(selectQueryBuilder);
+    when(selectQueryBuilder.where(any(Key.class), any(), anySet())).thenReturn(selectQueryBuilder);
     when(selectQueryBuilder.build()).thenReturn(selectQuery);
     when(connection.prepareStatement(any())).thenReturn(preparedStatement);
     when(preparedStatement.executeQuery()).thenReturn(resultSet);

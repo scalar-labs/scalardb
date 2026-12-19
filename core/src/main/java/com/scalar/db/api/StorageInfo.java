@@ -34,8 +34,8 @@ public interface StorageInfo {
    * request in {@code DistributedStorage.multiGet()}. When it does not, {@code multiGet()} executes
    * the Gets one by one.
    *
-   * <p>Currently, JDBC databases support it for Gets on one table whose primary keys differ only in
-   * the last column. This may be extended.
+   * <p>Currently, JDBC databases support it for Gets on one table that have the same conditions and
+   * whose primary keys differ only in the last column. This may be extended.
    *
    * @return true if the storage reads several records with one request, false otherwise
    */

@@ -80,13 +80,15 @@ public final class ScalarDbUtils {
   }
 
   /**
-   * Returns the full table name and the values of every primary key column but the last of a Get. A
-   * storage that supports multi-get reads the Gets with an equal group with one request.
+   * Returns the full table name, the conditions, and the values of every primary key column but the
+   * last of a Get. A storage that supports multi-get reads the Gets with an equal group with one
+   * request.
    */
   public static List<Object> getMultiGetGroup(Get get) {
     List<Column<?>> columns = getPrimaryKeyColumns(get);
-    List<Object> group = new ArrayList<>(columns.size());
+    List<Object> group = new ArrayList<>(columns.size() + 1);
     group.add(get.forFullTableName().get());
+    group.add(get.getConjunctions());
     group.addAll(columns.subList(0, columns.size() - 1));
     return group;
   }

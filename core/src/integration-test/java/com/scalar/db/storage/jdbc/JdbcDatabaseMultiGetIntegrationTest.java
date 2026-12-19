@@ -2,6 +2,7 @@ package com.scalar.db.storage.jdbc;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.scalar.db.api.ConditionBuilder;
 import com.scalar.db.api.DistributedStorage;
 import com.scalar.db.api.DistributedStorageAdmin;
 import com.scalar.db.api.Get;
@@ -202,6 +203,45 @@ public class JdbcDatabaseMultiGetIntegrationTest {
       } else {
         assertThat(results.get(i)).as("c=%d", c).isEmpty();
       }
+    }
+  }
+
+  @Test
+  public void multiGet_GetsWithConditionsGiven_ShouldRetrieveWhatEachGetRetrievesByItself()
+      throws ExecutionException {
+    // Arrange
+    List<Put> puts = new ArrayList<>();
+    for (int c = 0; c < 10; c++) {
+      puts.add(
+          Put.newBuilder()
+              .namespace(NAMESPACE)
+              .table(INT_TABLE)
+              .partitionKey(Key.ofInt("p", 2))
+              .clusteringKey(Key.ofInt("c", c))
+              .textValue("v", c % 2 == 0 ? "even" : "odd")
+              .build());
+    }
+    storage.put(puts);
+    List<Get> gets = new ArrayList<>();
+    for (int c = 0; c < 12; c++) { // c=10 and c=11 not found
+      gets.add(
+          Get.newBuilder()
+              .namespace(NAMESPACE)
+              .table(INT_TABLE)
+              .partitionKey(Key.ofInt("p", 2))
+              .clusteringKey(Key.ofInt("c", c))
+              .where(ConditionBuilder.column("v").isEqualToText(c < 6 ? "even" : "odd"))
+              .build());
+    }
+
+    // Act
+    List<Optional<Result>> results = storage.multiGet(gets);
+
+    // Assert
+    assertSameAsSingleGets(gets, results);
+    for (int c = 0; c < 12; c++) {
+      boolean matches = c < 10 && (c < 6) == (c % 2 == 0);
+      assertThat(results.get(c).isPresent()).as("c=%d", c).isEqualTo(matches);
     }
   }
 

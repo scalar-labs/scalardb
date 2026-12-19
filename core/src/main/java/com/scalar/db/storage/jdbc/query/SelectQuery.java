@@ -69,13 +69,18 @@ public interface SelectQuery extends Query {
     /*
      * Assumes this is called by multi-get operations: selects the records whose primary key
      * columns but the last equal leadingKeyColumns and whose last primary key column is one of
-     * lastKeyColumnValues (all on the same column, at least one)
+     * lastKeyColumnValues (all on the same column, at least one), and that match any of the
+     * conjunctions when there are any
      */
-    public Builder where(List<Column<?>> leadingKeyColumns, List<Column<?>> lastKeyColumnValues) {
+    public Builder where(
+        List<Column<?>> leadingKeyColumns,
+        List<Column<?>> lastKeyColumnValues,
+        Set<Conjunction> conjunctions) {
       checkArgument(!lastKeyColumnValues.isEmpty());
       isConditionalQuery = true;
       this.leadingKeyColumns = ImmutableList.copyOf(leadingKeyColumns);
       this.lastKeyColumnValues = ImmutableList.copyOf(lastKeyColumnValues);
+      this.conjunctions = ImmutableSet.copyOf(conjunctions);
       return this;
     }
 

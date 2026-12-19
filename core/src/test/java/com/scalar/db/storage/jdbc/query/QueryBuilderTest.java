@@ -930,7 +930,8 @@ public class QueryBuilderTest {
                     IntColumn.of("p2", 2),
                     TextColumn.of("c1", "c1Value")),
                 Arrays.asList(
-                    TextColumn.of("c2", "a"), TextColumn.of("c2", "b"), TextColumn.of("c2", "c")))
+                    TextColumn.of("c2", "a"), TextColumn.of("c2", "b"), TextColumn.of("c2", "c")),
+                Collections.emptySet())
             .build();
     assertThat(query.sql())
         .isEqualTo(
@@ -952,13 +953,38 @@ public class QueryBuilderTest {
             .from(NAMESPACE, TABLE, CROSS_PARTITION_TABLE_METADATA)
             .where(
                 Collections.emptyList(),
-                Arrays.asList(TextColumn.of("p1", "x"), TextColumn.of("p1", "y")))
+                Arrays.asList(TextColumn.of("p1", "x"), TextColumn.of("p1", "y")),
+                Collections.emptySet())
             .build();
     assertThat(query.sql())
         .isEqualTo(encloseSql("SELECT * FROM n1.t1 WHERE p1 IN (?,?)", rdbEngine));
     query.bind(preparedStatement);
     verify(preparedStatement).setString(1, "x");
     verify(preparedStatement).setString(2, "y");
+
+    // With conditions
+    preparedStatement = mock(PreparedStatement.class);
+    query =
+        queryBuilder
+            .select(Collections.emptyList())
+            .from(NAMESPACE, TABLE, TABLE_METADATA)
+            .where(
+                Collections.singletonList(TextColumn.of("p1", "p1Value")),
+                Arrays.asList(TextColumn.of("c1", "a"), TextColumn.of("c1", "b")),
+                ImmutableSet.of(
+                    Conjunction.of(ConditionBuilder.column("v1").isEqualToText("value1")),
+                    Conjunction.of(ConditionBuilder.column("v2").isEqualToText("value2"))))
+            .build();
+    assertThat(query.sql())
+        .isEqualTo(
+            encloseSql(
+                "SELECT * FROM n1.t1 WHERE (p1=? AND c1 IN (?,?)) AND (v1=? OR v2=?)", rdbEngine));
+    query.bind(preparedStatement);
+    verify(preparedStatement).setString(1, "p1Value");
+    verify(preparedStatement).setString(2, "a");
+    verify(preparedStatement).setString(3, "b");
+    verify(preparedStatement).setString(4, "value1");
+    verify(preparedStatement).setString(5, "value2");
   }
 
   @ParameterizedTest

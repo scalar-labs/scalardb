@@ -878,6 +878,61 @@ public class CrudHandlerTest {
   }
 
   @Test
+  public void batchGet_GetsWithConditionsGiven_ShouldReadGetsWithTheSameConditionsWithOneMultiGet()
+      throws ExecutionException, CrudException {
+    // Arrange
+    Get get1 =
+        Get.newBuilder(prepareGet()).where(column(ANY_NAME_4).isEqualToInt(ANY_INT_1)).build();
+    Get get2 = Get.newBuilder(get1).clusteringKey(Key.ofText(ANY_NAME_2, ANY_TEXT_3)).build();
+    Get get3 =
+        Get.newBuilder(get1)
+            .clusteringKey(Key.ofText(ANY_NAME_2, ANY_TEXT_4))
+            .clearConditions()
+            .where(column(ANY_NAME_4).isEqualToInt(1))
+            .build(); // Another condition
+    when(storage.multiGet(
+            Arrays.asList(
+                toGetForStorageWithConditionFrom(get1, ANY_INT_1),
+                toGetForStorageWithConditionFrom(get2, ANY_INT_1))))
+        .thenReturn(
+            Arrays.asList(
+                Optional.of(prepareResult(TransactionState.COMMITTED)), Optional.empty()));
+    when(storage.get(toGetForStorageWithConditionFrom(get3, 1))).thenReturn(Optional.empty());
+    snapshot = new Snapshot(ANY_ID_1, tableMetadataManager, parallelExecutor);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+    when(parallelExecutor.isParallelBatchGetEnabled()).thenReturn(true);
+    List<ParallelExecutor.ParallelExecutorTask> parallelTasks = captureParallelBatchGetTasks();
+
+    // Act
+    List<Optional<Result>> results = handler.batchGet(Arrays.asList(get1, get2, get3), context);
+
+    // Assert
+    assertThat(parallelTasks).hasSize(2); // {get1, get2} and get3
+    assertThat(results.get(0)).isPresent();
+    assertThat(results.get(1)).isEmpty();
+    assertThat(results.get(2)).isEmpty();
+    verify(storage).multiGet(anyList());
+    verify(storage).get(any());
+    // A Get with conditions that returns nothing may have a record that does not match them, so
+    // the record is not recorded as missing in the read set, as for a single Get
+    assertThat(snapshot.containsKeyInReadSet(new Snapshot.Key(get1))).isTrue();
+    assertThat(snapshot.containsKeyInReadSet(new Snapshot.Key(get2))).isFalse();
+    assertThat(snapshot.containsKeyInReadSet(new Snapshot.Key(get3))).isFalse();
+    assertThat(snapshot.containsKeyInGetSet(get2)).isTrue();
+  }
+
+  private Get toGetForStorageWithConditionFrom(Get get, int value) {
+    return Get.newBuilder(get)
+        .clearProjections()
+        .clearConditions()
+        .where(column(ANY_NAME_4).isEqualToInt(value))
+        .or(column(Attribute.BEFORE_PREFIX + ANY_NAME_4).isEqualToInt(value))
+        .consistency(Consistency.LINEARIZABLE)
+        .build();
+  }
+
+  @Test
   public void batchGet_GetsInDifferentGroupsGiven_ShouldReadEachGroupAndEachOtherGetInParallel()
       throws ExecutionException, CrudException {
     // Arrange
@@ -1118,16 +1173,16 @@ public class CrudHandlerTest {
   public void batchGet_GetFails_ShouldSkipTheGetsNotStartedYetAndThrowTheFailure()
       throws ExecutionException {
     // Arrange
-    // Gets with conditions, which are not read with a multi-get but in parallel
-    Get get1 = Get.newBuilder(prepareGet()).where(column(ANY_NAME_4).isEqualToInt(1)).build();
-    Get get2 = Get.newBuilder(get1).clusteringKey(Key.ofText(ANY_NAME_2, ANY_TEXT_3)).build();
-    Get get3 = Get.newBuilder(get1).clusteringKey(Key.ofText(ANY_NAME_2, ANY_TEXT_4)).build();
+    // Gets on different partitions, which are not read with a multi-get but in parallel
+    Get get1 = prepareGet();
+    Get get2 = Get.newBuilder(get1).partitionKey(Key.ofText(ANY_NAME_1, ANY_TEXT_4)).build();
+    Get get3 = Get.newBuilder(get1).partitionKey(Key.ofText(ANY_NAME_1, ANY_TEXT_5)).build();
     ExecutionException failure = new ExecutionException("error");
     when(storage.get(any()))
         .thenAnswer(
             invocation -> {
               Get get = invocation.getArgument(0);
-              if (get.getClusteringKey().equals(get2.getClusteringKey())) {
+              if (get.getPartitionKey().equals(get2.getPartitionKey())) {
                 throw failure;
               }
               return Optional.empty();
@@ -1154,7 +1209,7 @@ public class CrudHandlerTest {
         .isInstanceOf(CrudException.class)
         .hasCause(failure);
     verify(storage, never())
-        .get(argThat((Get get) -> get.getClusteringKey().equals(get1.getClusteringKey())));
+        .get(argThat((Get get) -> get.getPartitionKey().equals(get1.getPartitionKey())));
     verify(storage, times(2)).get(any()); // get2 and get3
     verify(storage, never()).multiGet(anyList());
   }
