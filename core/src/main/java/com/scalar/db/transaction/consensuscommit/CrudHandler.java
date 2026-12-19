@@ -162,14 +162,16 @@ public class CrudHandler {
    * unchanged. Two Gets on the same record, however, would race on the read set, so a Get on a
    * record that another Get of the list already reads, and a Get with index, whose record is
    * unknown until it is read, run one by one after the others. When parallel batch Gets are
-   * disabled, the groups and the Gets all run one by one in the order of their (first) Gets.
+   * disabled, the groups and the Gets on distinct records run one by one on the calling thread
+   * instead, in the order of their (first) Gets, still before the others.
    *
    * <p>When some of the parallel groups or Gets fail, the ones that have not started yet are
    * skipped, and this waits for the running ones to finish, so that none of them is left running on
    * the transaction. It then throws the failure of the first failed Get in the order of the Gets.
    * Unlike in a serial run, Gets after it in the order may have run as well, and the failure thrown
    * may not be the one a serial run would hit first. This also holds when parallel batch Gets are
-   * disabled: the Gets of a group run together, at the position of the group's first Get.
+   * disabled: the Gets of a group run together, at the position of the group's first Get, and the
+   * other Gets run after all of them.
    *
    * @param gets the Gets
    * @param context the transaction context
@@ -202,7 +204,7 @@ public class CrudHandler {
     units.addAll(groups.values());
 
     CrudException[] failures = new CrudException[gets.size()];
-    if (units.size() < 2 || !parallelExecutor.isParallelBatchGetEnabled()) {
+    if (units.size() < 2) {
       // Everything one by one, in the order of the (first) Gets
       for (int i : serial) {
         units.add(Collections.singletonList(i));
@@ -217,6 +219,8 @@ public class CrudHandler {
       return Arrays.asList(results);
     }
 
+    // In the order of the (first) Gets, for when the executor runs the tasks one by one
+    units.sort(Comparator.comparing(unit -> unit.get(0)));
     AtomicBoolean failed = new AtomicBoolean();
     List<ParallelExecutor.ParallelExecutorTask> tasks = new ArrayList<>(units.size());
     for (List<Integer> unit : units) {
@@ -513,8 +517,12 @@ public class CrudHandler {
    * index-key filter and conjunction filter, without caching anything into the snapshot. A
    * committed result is returned as-is (still subject to conjunction filtering). Shared by the
    * single-row read path ({@link #read}), the index-Get resolution ({@link #resolveIndexGet}), and
-   * the scan path ({@link #processScanResult}); each caller is responsible for its own snapshot
-   * caching.
+   * the scan paths ({@link #scanInternal}, {@link ConsensusCommitStorageScanner#one}); each caller
+   * is responsible for its own snapshot caching.
+   *
+   * <p>Only the Get paths use {@code indexKeyFilteredOut}, where it guards caching {@code
+   * Optional.empty()} for a single key. The scan paths ignore it: a scan returns each surviving row
+   * independently and never caches an absent result.
    *
    * @param key the snapshot key of the record
    * @param selection the original selection (Get or Scan); used to choose the recovery type, to
@@ -648,8 +656,9 @@ public class CrudHandler {
         for (Result r : scanner) {
           TransactionResult result = new TransactionResult(r);
           Snapshot.Key key = new Snapshot.Key(scan, r, metadata);
+          // Not put into the read set yet: this attempt may be discarded below.
           Optional<TransactionResult> processedScanResult =
-              processScanResult(key, scan, result, context, metadata);
+              recoverAndFilter(key, scan, result, context, metadata).result;
           processedScanResult.ifPresent(res -> results.put(key, res));
 
           if (scan.getLimit() > 0 && results.size() >= scan.getLimit()) {
@@ -685,29 +694,13 @@ public class CrudHandler {
         continue;
       }
 
-      // Put the results in the snapshot
+      // Put the results in the snapshot. Only an accepted attempt's rows go into the read set, so a
+      // discarded attempt leaves no stale version there.
+      results.forEach((key, res) -> putIntoReadSetInSnapshot(key, Optional.of(res), context));
       putIntoScanSetInSnapshot(scan, results, context);
 
       return results;
     }
-  }
-
-  private Optional<TransactionResult> processScanResult(
-      Snapshot.Key key,
-      Scan scan,
-      TransactionResult result,
-      TransactionContext context,
-      TableMetadata metadata)
-      throws CrudException {
-    // RecoveredResult.indexKeyFilteredOut is intentionally ignored here. It only matters on the Get
-    // path (read/resolveIndexGet), where it guards caching Optional.empty() for a single key. A
-    // scan returns each surviving row independently and never caches an absent result, so the flag
-    // has no effect on the scan path.
-    Optional<TransactionResult> ret = recoverAndFilter(key, scan, result, context, metadata).result;
-    if (ret.isPresent()) {
-      putIntoReadSetInSnapshot(key, ret, context);
-    }
-    return ret;
   }
 
   public TransactionCrudOperable.Scanner getScanner(Scan scan, TransactionContext context)
@@ -1231,10 +1224,14 @@ public class CrudHandler {
           TransactionResult result = new TransactionResult(r.get());
 
           Optional<TransactionResult> processedScanResult =
-              processScanResult(key, scan, result, context, metadata);
+              recoverAndFilter(key, scan, result, context, metadata).result;
           if (!processedScanResult.isPresent()) {
             continue;
           }
+
+          // Put into the read set right away. Unlike scanInternal(), the scanner never retries, so
+          // every row put here is delivered to the caller.
+          putIntoReadSetInSnapshot(key, processedScanResult, context);
 
           // Recorded only for rows that are actually delivered. Rows dropped by the conjunction
           // filter or by lazy recovery above never reach the caller, so exempting them would let a

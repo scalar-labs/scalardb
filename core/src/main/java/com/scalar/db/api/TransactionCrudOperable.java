@@ -6,7 +6,15 @@ import com.scalar.db.exception.transaction.UnsatisfiedConditionException;
 import java.util.List;
 import java.util.Optional;
 
-/** An interface for transactional CRUD operations for transactions. */
+/**
+ * An interface for transactional CRUD operations for transactions.
+ *
+ * <p>When an operation throws an exception other than {@link UnsatisfiedConditionException}, the
+ * transaction can only be rolled back after that. Any further operation and a commit throw an
+ * {@link IllegalStateException}. The same applies when reading from or closing a {@link Scanner}
+ * throws an exception. An {@link UnsatisfiedConditionException} leaves the transaction usable, so
+ * you can continue to execute operations and commit it.
+ */
 public interface TransactionCrudOperable extends CrudOperable<CrudException> {
 
   /**
@@ -155,6 +163,10 @@ public interface TransactionCrudOperable extends CrudOperable<CrudException> {
   /**
    * {@inheritDoc}
    *
+   * <p>The mutations are applied in the given order. When a mutation throws an {@link
+   * UnsatisfiedConditionException}, the mutations after it are not applied, and the ones before it
+   * remain applied in the transaction.
+   *
    * @throws CrudConflictException if the transaction CRUD operation fails due to transient faults
    *     (e.g., a conflict error). You can retry the transaction from the beginning
    * @throws CrudException if the transaction CRUD operation fails due to transient or nontransient
@@ -170,6 +182,10 @@ public interface TransactionCrudOperable extends CrudOperable<CrudException> {
 
   /**
    * {@inheritDoc}
+   *
+   * <p>The mutations among the operations are applied in the given order. When an operation throws
+   * an {@link UnsatisfiedConditionException}, the mutations after it are not applied, and the ones
+   * before it remain applied in the transaction.
    *
    * @throws CrudConflictException if the transaction CRUD operation fails due to transient faults
    *     (e.g., a conflict error). You can retry the transaction from the beginning

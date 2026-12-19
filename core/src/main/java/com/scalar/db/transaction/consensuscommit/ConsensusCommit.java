@@ -94,8 +94,8 @@ public class ConsensusCommit extends AbstractDistributedTransaction {
 
   /**
    * Executes the operations in order, as the default implementation does, except that each run of
-   * consecutive Gets goes through {@link CrudHandler#batchGet(List, TransactionContext)}, which
-   * reads their records with one storage multi-get or runs them in parallel.
+   * consecutive Gets goes through {@link CrudHandler#batchGet(List, TransactionContext)}, which can
+   * read their records with one storage multi-get or run them in parallel.
    */
   @Override
   public List<BatchResult> batch(List<? extends Operation> operations) throws CrudException {

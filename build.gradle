@@ -90,27 +90,27 @@ subprojects {
         azureCosmosVersion = '4.83.0'
         azureBlobStorageVersion = '12.37.2'
         jooqVersion = '3.14.16'
-        awssdkVersion = '2.59.1'
+        awssdkVersion = '2.60.3'
         hikariCpVersion = '4.0.3'
-        postgresqlDriverVersion = '42.7.14'
+        postgresqlDriverVersion = '42.7.15'
         oracleDriverVersion = '23.26.4.0.0'
         sqlserverDriverVersion = '13.6.0.jre8'
-        sqliteDriverVersion = '3.54.1.0'
+        sqliteDriverVersion = '3.55.0.0'
         yugabyteDriverVersion = '42.7.3-yb-4'
         db2DriverVersion = '12.1.5.0'
         // Bumping the major version means updating the wrapperTargetDriverDialect value in
         // RdbEngineMysql too -- the AWS wrapper names its MariaDB dialect after the driver's major
         // version, and only defines one for v3.
         mariadDbDriverVersion = '3.5.11'
-        alloyDbJdbcConnectorVersion = '1.4.1'
-        googleCloudStorageVersion = '2.78.0'
-        spannerDriverVersion = '2.49.0'
-        awsAdvancedJdbcWrapperVersion = '4.6.0'
+        alloyDbJdbcConnectorVersion = '1.5.0'
+        googleCloudStorageVersion = '2.81.0'
+        spannerDriverVersion = '2.52.0'
+        awsAdvancedJdbcWrapperVersion = '4.8.0'
         picocliVersion = '4.7.7'
         commonsTextVersion = '1.15.0'
         caffeineVersion = '2.9.3'
-        protobufVersion = '4.36.2'
-        junitVersion = '5.14.4'
+        protobufVersion = '4.37.0'
+        junitVersion = '5.14.5'
         commonsLangVersion = '3.22.0'
         // jacksonVersion, nettyVersion, bouncycastleJdk18onVersion, and micrometerVersion control
         // the versions that the libraries ScalarDB depends on use internally. ScalarDB itself uses
@@ -119,9 +119,9 @@ subprojects {
         // tests (the pull request CI runs only some of them). See declaredFamilyExclusions in
         // core/build.gradle
         jacksonVersion = '2.23.0'
-        nettyVersion = '4.2.20.Final'
+        nettyVersion = '4.2.22.Final'
         bouncycastleJdk18onVersion = '1.87'
-        micrometerVersion = '1.17.2'
+        micrometerVersion = '1.18.0'
         assertjVersion = '3.27.7'
         mockitoVersion = '4.11.0'
         spotbugsVersion = '4.8.6'
@@ -138,6 +138,12 @@ subprojects {
     }
 
     repositories {
+        // Maven Central rate-limits the shared IPs of CI runners, so dependencies come from Google's mirror
+        // of it. Central stays last: a 429 from it fails the build, where a 404 moves on to the next repository.
+        maven {
+            name = 'MavenCentralMirror'
+            url = 'https://maven-central.storage-download.googleapis.com/maven2/'
+        }
         mavenCentral()
     }
 

@@ -854,7 +854,6 @@ public class CrudHandlerTest {
     snapshot = new Snapshot(ANY_ID_1, tableMetadataManager, parallelExecutor);
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
-    when(parallelExecutor.isParallelBatchGetEnabled()).thenReturn(true);
     List<ParallelExecutor.ParallelExecutorTask> parallelTasks = captureParallelBatchGetTasks();
 
     // Act
@@ -901,7 +900,6 @@ public class CrudHandlerTest {
     snapshot = new Snapshot(ANY_ID_1, tableMetadataManager, parallelExecutor);
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
-    when(parallelExecutor.isParallelBatchGetEnabled()).thenReturn(true);
     List<ParallelExecutor.ParallelExecutorTask> parallelTasks = captureParallelBatchGetTasks();
 
     // Act
@@ -958,7 +956,6 @@ public class CrudHandlerTest {
     snapshot = new Snapshot(ANY_ID_1, tableMetadataManager, parallelExecutor);
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
-    when(parallelExecutor.isParallelBatchGetEnabled()).thenReturn(true);
     List<ParallelExecutor.ParallelExecutorTask> parallelTasks = captureParallelBatchGetTasks();
 
     // Act
@@ -967,9 +964,15 @@ public class CrudHandlerTest {
     // Assert
     assertThat(results).hasSize(5).allMatch(r -> !r.isPresent());
     assertThat(parallelTasks).hasSize(3); // {a1, a2}, {b1, b2} and c
-    verify(storage).multiGet(Arrays.asList(toGetForStorageFrom(a1), toGetForStorageFrom(a2)));
-    verify(storage).multiGet(Arrays.asList(toGetForStorageFrom(b1), toGetForStorageFrom(b2)));
-    verify(storage).get(toGetForStorageFrom(c));
+    // The tasks are in the order of their (first) Gets, for an executor that runs them one by one
+    InOrder inOrder = inOrder(storage);
+    inOrder
+        .verify(storage)
+        .multiGet(Arrays.asList(toGetForStorageFrom(a1), toGetForStorageFrom(a2)));
+    inOrder
+        .verify(storage)
+        .multiGet(Arrays.asList(toGetForStorageFrom(b1), toGetForStorageFrom(b2)));
+    inOrder.verify(storage).get(toGetForStorageFrom(c));
   }
 
   @Test
@@ -983,7 +986,6 @@ public class CrudHandlerTest {
     snapshot = new Snapshot(ANY_ID_1, tableMetadataManager, parallelExecutor);
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
-    when(parallelExecutor.isParallelBatchGetEnabled()).thenReturn(true);
     List<ParallelExecutor.ParallelExecutorTask> parallelTasks = captureParallelBatchGetTasks();
 
     // Act
@@ -1007,7 +1009,6 @@ public class CrudHandlerTest {
     snapshot = new Snapshot(ANY_ID_1, tableMetadataManager, parallelExecutor);
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
-    when(parallelExecutor.isParallelBatchGetEnabled()).thenReturn(true);
     List<ParallelExecutor.ParallelExecutorTask> parallelTasks = captureParallelBatchGetTasks();
 
     // Act
@@ -1054,6 +1055,7 @@ public class CrudHandlerTest {
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
     Optional<Result> first = handler.get(get1, context);
+    captureParallelBatchGetTasks();
 
     // Act
     List<Optional<Result>> results = handler.batchGet(Arrays.asList(get1, get2, get3), context);
@@ -1170,6 +1172,27 @@ public class CrudHandlerTest {
   }
 
   @Test
+  public void batchGet_MultiGetThrowsIllegalArgumentExceptionInParallel_ShouldThrowIt()
+      throws ExecutionException {
+    // Arrange
+    Get a1 = prepareGet();
+    Get a2 = Get.newBuilder(a1).clusteringKey(Key.ofText(ANY_NAME_2, ANY_TEXT_3)).build();
+    Get b = Get.newBuilder(a1).partitionKey(Key.ofText(ANY_NAME_1, ANY_TEXT_4)).build();
+    // As a single Get does when its key matches more than one record
+    IllegalArgumentException failure = new IllegalArgumentException("not an exact match");
+    when(storage.multiGet(anyList())).thenThrow(failure);
+    when(storage.get(any())).thenReturn(Optional.empty());
+    snapshot = new Snapshot(ANY_ID_1, tableMetadataManager, parallelExecutor);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+    List<ParallelExecutor.ParallelExecutorTask> parallelTasks = captureParallelBatchGetTasks();
+
+    // Act Assert
+    assertThatThrownBy(() -> handler.batchGet(Arrays.asList(a1, a2, b), context)).isSameAs(failure);
+    assertThat(parallelTasks).hasSize(2); // {a1, a2} and b
+  }
+
+  @Test
   public void batchGet_GetFails_ShouldSkipTheGetsNotStartedYetAndThrowTheFailure()
       throws ExecutionException {
     // Arrange
@@ -1190,7 +1213,6 @@ public class CrudHandlerTest {
     snapshot = new Snapshot(ANY_ID_1, tableMetadataManager, parallelExecutor);
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
-    when(parallelExecutor.isParallelBatchGetEnabled()).thenReturn(true);
     doAnswer(
             invocation -> {
               // Run the tasks in reverse order, so that get3 has finished, get2 fails, and get1 has
@@ -1215,28 +1237,23 @@ public class CrudHandlerTest {
   }
 
   @Test
-  public void batchGet_ParallelBatchGetDisabled_ShouldRunGetsOneByOneInOrder()
+  public void batchGet_SingleGetGiven_ShouldRunItWithoutParallelExecutor()
       throws ExecutionException, CrudException {
     // Arrange
-    Get get1 = prepareGetWithIndex();
-    Get get2 = prepareGet();
-    when(storage.get(toGetForStorageFrom(get2)))
+    Get get = prepareGet();
+    when(storage.get(toGetForStorageFrom(get)))
         .thenReturn(Optional.of(prepareResult(TransactionState.COMMITTED)));
     snapshot = new Snapshot(ANY_ID_1, tableMetadataManager, parallelExecutor);
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
-    when(parallelExecutor.isParallelBatchGetEnabled()).thenReturn(false);
 
     // Act
-    List<Optional<Result>> results = handler.batchGet(Arrays.asList(get1, get2), context);
+    List<Optional<Result>> results = handler.batchGet(Collections.singletonList(get), context);
 
     // Assert
-    assertThat(results.get(0)).isEmpty();
-    assertThat(results.get(1)).isPresent();
+    assertThat(results).hasSize(1);
+    assertThat(results.get(0)).isPresent();
     verify(parallelExecutor, never()).executeBatchGets(any(), any());
-    InOrder inOrder = inOrder(storage);
-    inOrder.verify(storage, times(2)).scan(any(Scan.class)); // The index and its before images
-    inOrder.verify(storage).get(toGetForStorageFrom(get2));
   }
 
   @Test
@@ -4028,6 +4045,71 @@ public class CrudHandlerTest {
             eq(ANY_ID_1),
             eq(RecoveryExecutor.RecoveryType.RETURN_LATEST_RESULT_AND_RECOVER));
     verify(recoveryFuture).get();
+  }
+
+  @Test
+  public void scan_RetriedByBeforeIndexCheck_ShouldKeepOnlyReturnedVersionInReadSet()
+      throws Exception {
+    // Arrange: the scan's first attempt reads R=v1, the before-index check rolls back a PREPARED
+    // record so the scan retries, and the retry reads R=v2 (committed meanwhile by another
+    // transaction). The read set must hold v2, the version the scan returned: conditional writes
+    // check against it and prepare expects it.
+    snapshot = new Snapshot(ANY_ID_1, tableMetadataManager, parallelExecutor);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+    Scan scanWithIndex = prepareScanWithIndex();
+    Scan scanForStorage = toScanForStorageFrom(scanWithIndex);
+    Scan expectedBeforeIndexScan = prepareExpectedBeforeIndexScan();
+    TransactionResult v1 = prepareCommittedResult("tx-v1", 1);
+    TransactionResult v2 = prepareCommittedResult("tx-v2", 2);
+    when(storage.scan(scanForStorage)).thenReturn(scannerOf(v1)).thenReturn(scannerOf(v2));
+
+    TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
+    when(storage.scan(expectedBeforeIndexScan))
+        .thenReturn(scannerOf(preparedResult))
+        .thenReturn(scannerOf());
+    @SuppressWarnings("unchecked")
+    Future<Void> recoveryFuture = mock(Future.class);
+    when(recoveryExecutor.execute(
+            any(Snapshot.Key.class),
+            eq(expectedBeforeIndexScan),
+            eq(preparedResult),
+            eq(ANY_ID_1),
+            eq(RecoveryExecutor.RecoveryType.RETURN_LATEST_RESULT_AND_RECOVER)))
+        .thenReturn(
+            new RecoveryExecutor.Result(
+                new Snapshot.Key(expectedBeforeIndexScan, preparedResult, TABLE_METADATA),
+                Optional.of(preparedResult),
+                recoveryFuture,
+                true));
+
+    // Act
+    List<Result> scanned = handler.scan(scanWithIndex, context);
+
+    // Assert
+    verify(storage, times(2)).scan(scanForStorage);
+    assertThat(scanned).hasSize(1);
+    assertThat(scanned.get(0).getInt(ANY_NAME_4)).isEqualTo(2);
+    Snapshot.Key key = new Snapshot.Key(prepareGet());
+    assertThat(snapshot.getFromReadSet(key)).isEqualTo(Optional.of(v2));
+  }
+
+  // A COMMITTED record at the key of prepareGet() whose ANY_NAME_4 column holds value
+  private TransactionResult prepareCommittedResult(String txId, int value) {
+    return new TransactionResult(
+        new ResultImpl(
+            ImmutableMap.<String, Column<?>>builder()
+                .put(ANY_NAME_1, TextColumn.of(ANY_NAME_1, ANY_TEXT_1))
+                .put(ANY_NAME_2, TextColumn.of(ANY_NAME_2, ANY_TEXT_2))
+                .put(ANY_NAME_3, TextColumn.of(ANY_NAME_3, ANY_TEXT_3))
+                .put(ANY_NAME_4, IntColumn.of(ANY_NAME_4, value))
+                .put(Attribute.ID, TextColumn.of(Attribute.ID, txId))
+                .put(
+                    Attribute.STATE,
+                    IntColumn.of(Attribute.STATE, TransactionState.COMMITTED.get()))
+                .put(Attribute.VERSION, IntColumn.of(Attribute.VERSION, value))
+                .build(),
+            TABLE_METADATA));
   }
 
   @Test
