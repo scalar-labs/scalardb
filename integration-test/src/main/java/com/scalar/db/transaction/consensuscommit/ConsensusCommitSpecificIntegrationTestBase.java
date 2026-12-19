@@ -72,6 +72,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -397,6 +398,49 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
 
     // commit-state should not occur for read-only transactions
     verify(coordinator, never()).putState(any(CoordinatorStateAccessor.State.class));
+  }
+
+  @ParameterizedTest
+  @EnumSource(Isolation.class)
+  void
+      getScanner_InReadOnlyTransactionInOneOperationMode_ShouldNotKeepReadsUnlessValidationNeedsThem(
+          Isolation isolation) throws TransactionException {
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(isolation);
+    populateRecords(manager, namespace1, TABLE_1);
+    Map<String, String> attributes = new HashMap<>();
+    ConsensusCommitOperationAttributes.enableOneOperationMode(attributes);
+    DistributedTransaction transaction = manager.beginReadOnly(attributes);
+    Snapshot snapshot =
+        ((ConsensusCommit) ((DecoratedDistributedTransaction) transaction).getOriginalTransaction())
+            .getTransactionContext()
+            .snapshot;
+
+    // Act
+    List<Result> results;
+    try (TransactionCrudOperable.Scanner scanner =
+        transaction.getScanner(prepareScan(0, namespace1, TABLE_1))) {
+      results = scanner.all();
+    }
+
+    // Assert
+    assertThat(results).hasSize(NUM_TYPES);
+    assertThat(snapshot.isGetSetEmpty()).isTrue();
+    assertThat(snapshot.isScannerSetEmpty()).isTrue();
+    for (int i = 0; i < NUM_TYPES; i++) {
+      assertThat(
+              snapshot.containsKeyInReadSet(
+                  new Snapshot.Key(prepareGet(0, i, namespace1, TABLE_1))))
+          .isFalse();
+    }
+    if (isolation == Isolation.SERIALIZABLE) {
+      // The scan results are kept since they are needed for the validation
+      assertThat(snapshot.isScanSetEmpty()).isFalse();
+    } else {
+      assertThat(snapshot.isScanSetEmpty()).isTrue();
+    }
+
+    transaction.commit();
   }
 
   @ParameterizedTest

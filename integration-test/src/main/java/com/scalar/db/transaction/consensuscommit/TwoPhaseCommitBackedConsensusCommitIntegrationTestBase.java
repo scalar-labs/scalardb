@@ -77,4 +77,31 @@ public abstract class TwoPhaseCommitBackedConsensusCommitIntegrationTestBase
   @Test
   public void rollback_forOngoingTransaction_ShouldRollbackCorrectly()
       throws TransactionException {}
+
+  // --- Tests disabled: participants ignore the one-operation mode attribute ---
+
+  @Disabled(
+      "The two-phase-commit-backed facade does not enable one-operation mode since participants ignore the transaction attribute")
+  @Override
+  @Test
+  public void get_AfterOperationInOneOperationMode_ShouldThrowIllegalStateException() {}
+
+  @Disabled(
+      "The two-phase-commit-backed facade does not enable one-operation mode since participants ignore the transaction attribute")
+  @Override
+  @Test
+  public void get_WhileScannerIsOpenInOneOperationMode_ShouldThrowIllegalStateException() {}
+
+  @Disabled(
+      "The two-phase-commit-backed facade does not enable one-operation mode since participants ignore the transaction attribute")
+  @Override
+  @Test
+  public void mutate_WithTwoMutationsInOneOperationMode_ShouldThrowIllegalStateException() {}
+
+  @Disabled(
+      "The two-phase-commit-backed facade does not enable one-operation mode since participants ignore the transaction attribute")
+  @Override
+  @Test
+  public void
+      get_AfterUpdateThrewUnsatisfiedConditionExceptionInOneOperationMode_ShouldThrowIllegalStateException() {}
 }

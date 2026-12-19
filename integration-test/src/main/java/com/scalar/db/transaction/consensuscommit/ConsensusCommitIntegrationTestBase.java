@@ -8,16 +8,21 @@ import com.scalar.db.api.ConditionBuilder;
 import com.scalar.db.api.Delete;
 import com.scalar.db.api.DistributedTransaction;
 import com.scalar.db.api.DistributedTransactionIntegrationTestBase;
+import com.scalar.db.api.Get;
 import com.scalar.db.api.Insert;
 import com.scalar.db.api.Result;
 import com.scalar.db.api.TransactionCrudOperable;
 import com.scalar.db.api.Update;
 import com.scalar.db.api.Upsert;
+import com.scalar.db.common.CoreError;
 import com.scalar.db.exception.transaction.CommitConflictException;
 import com.scalar.db.exception.transaction.TransactionException;
 import com.scalar.db.exception.transaction.UnsatisfiedConditionException;
 import com.scalar.db.io.Key;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
 import org.junit.jupiter.api.Test;
@@ -1087,5 +1092,189 @@ public abstract class ConsensusCommitIntegrationTestBase
     Optional<Result> updated = get(prepareGet(0, 1));
     assertThat(updated).isPresent();
     assertThat(getBalance(updated.get())).isEqualTo(expectedBalance);
+  }
+
+  @Test
+  public void getScanner_InReadOnlyTransactionInOneOperationMode_ShouldReturnAllRecords()
+      throws TransactionException {
+    // Arrange
+    populateRecords();
+    DistributedTransaction transaction = manager.beginReadOnly(oneOperationModeAttributes());
+
+    // Act
+    List<Result> results;
+    try (TransactionCrudOperable.Scanner scanner =
+        transaction.getScanner(prepareScan(0, 0, NUM_TYPES - 1))) {
+      results = scanner.all();
+    }
+    transaction.commit();
+
+    // Assert
+    assertThat(results).hasSize(NUM_TYPES);
+    for (int i = 0; i < NUM_TYPES; i++) {
+      assertThat(results.get(i).getInt(ACCOUNT_ID)).isEqualTo(0);
+      assertThat(results.get(i).getInt(ACCOUNT_TYPE)).isEqualTo(i);
+      assertThat(getBalance(results.get(i))).isEqualTo(INITIAL_BALANCE);
+    }
+  }
+
+  @Test
+  public void insert_InOneOperationMode_ShouldInsertRecord() throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = manager.begin(oneOperationModeAttributes());
+
+    // Act
+    transaction.insert(prepareInsert(0, 0));
+    transaction.commit();
+
+    // Assert
+    Optional<Result> result = get(prepareGet(0, 0));
+    assertThat(result).isPresent();
+    assertThat(getBalance(result.get())).isEqualTo(INITIAL_BALANCE);
+  }
+
+  @Test
+  public void get_AfterOperationInOneOperationMode_ShouldThrowIllegalStateException()
+      throws TransactionException {
+    // Arrange
+    populateRecords();
+    DistributedTransaction transaction = manager.begin(oneOperationModeAttributes());
+    transaction.get(prepareGet(0, 0));
+
+    // Act Assert
+    assertThatThrownBy(() -> transaction.get(prepareGet(0, 1)))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining(
+            CoreError.CONSENSUS_COMMIT_MULTIPLE_OPERATIONS_NOT_ALLOWED_IN_ONE_OPERATION_MODE
+                .buildCode());
+    assertThatThrownBy(transaction::commit)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining(CoreError.TRANSACTION_ALREADY_FAILED.buildCode());
+    assertThatCode(transaction::rollback).doesNotThrowAnyException();
+  }
+
+  @Test
+  public void get_WhileScannerIsOpenInOneOperationMode_ShouldThrowIllegalStateException()
+      throws TransactionException {
+    // Arrange
+    populateRecords();
+    DistributedTransaction transaction = manager.begin(oneOperationModeAttributes());
+    try {
+      TransactionCrudOperable.Scanner scanner =
+          transaction.getScanner(prepareScan(0, 0, NUM_TYPES - 1));
+      assertThat(scanner.one()).isPresent();
+
+      // Act Assert
+      assertThatThrownBy(() -> transaction.get(prepareGet(1, 0)))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining(
+              CoreError.CONSENSUS_COMMIT_MULTIPLE_OPERATIONS_NOT_ALLOWED_IN_ONE_OPERATION_MODE
+                  .buildCode());
+      assertThatThrownBy(scanner::one)
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining(CoreError.TRANSACTION_ALREADY_FAILED.buildCode());
+      assertThatCode(scanner::close).doesNotThrowAnyException();
+    } finally {
+      // Roll back the transaction even if an assertion fails, since the open scanner can otherwise
+      // block the cleanup of the following tests on some storages
+      transaction.rollback();
+    }
+  }
+
+  @Test
+  public void mutate_WithTwoMutationsInOneOperationMode_ShouldThrowIllegalStateException()
+      throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = manager.begin(oneOperationModeAttributes());
+
+    // Act Assert
+    assertThatThrownBy(
+            () -> transaction.mutate(Arrays.asList(prepareInsert(0, 0), prepareInsert(0, 1))))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining(
+            CoreError.CONSENSUS_COMMIT_MULTIPLE_OPERATIONS_NOT_ALLOWED_IN_ONE_OPERATION_MODE
+                .buildCode());
+    assertThatCode(transaction::rollback).doesNotThrowAnyException();
+    assertThat(get(prepareGet(0, 0))).isNotPresent();
+    assertThat(get(prepareGet(0, 1))).isNotPresent();
+  }
+
+  @Test
+  public void
+      get_AfterUpdateThrewUnsatisfiedConditionExceptionInOneOperationMode_ShouldThrowIllegalStateException()
+          throws TransactionException {
+    // Arrange
+    populateRecords();
+    DistributedTransaction transaction = manager.begin(oneOperationModeAttributes());
+    // The condition of the update isn't satisfied because the balance of the record isn't null
+    assertThatThrownBy(
+            () ->
+                transaction.update(
+                    Update.newBuilder()
+                        .namespace(namespace)
+                        .table(TABLE)
+                        .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+                        .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 0))
+                        .intValue(BALANCE, INITIAL_BALANCE + 100)
+                        .condition(
+                            ConditionBuilder.updateIf(ConditionBuilder.column(BALANCE).isNullInt())
+                                .build())
+                        .build()))
+        .isInstanceOf(UnsatisfiedConditionException.class);
+
+    // Act Assert
+    assertThatThrownBy(() -> transaction.get(prepareGet(0, 0)))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining(
+            CoreError.CONSENSUS_COMMIT_MULTIPLE_OPERATIONS_NOT_ALLOWED_IN_ONE_OPERATION_MODE
+                .buildCode());
+    assertThatCode(transaction::rollback).doesNotThrowAnyException();
+  }
+
+  @Test
+  public void
+      get_AfterOperationThrewIllegalArgumentExceptionInOneOperationMode_ShouldThrowTransactionAlreadyFailedError()
+          throws TransactionException {
+    // Arrange
+    populateRecords();
+    DistributedTransaction transaction = manager.begin(oneOperationModeAttributes());
+    // The get is invalid because the partition key column doesn't exist
+    assertThatThrownBy(
+            () ->
+                transaction.get(
+                    Get.newBuilder()
+                        .namespace(namespace)
+                        .table(TABLE)
+                        .partitionKey(Key.ofInt("invalid", 0))
+                        .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 0))
+                        .build()))
+        .isInstanceOf(IllegalArgumentException.class);
+
+    // Act Assert
+    assertThatThrownBy(() -> transaction.get(prepareGet(0, 0)))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining(CoreError.TRANSACTION_ALREADY_FAILED.buildCode());
+    assertThatCode(transaction::rollback).doesNotThrowAnyException();
+  }
+
+  @Test
+  public void insert_AfterGetInReadOnlyTransactionInOneOperationMode_ShouldThrowReadOnlyError()
+      throws TransactionException {
+    // Arrange
+    populateRecords();
+    DistributedTransaction transaction = manager.beginReadOnly(oneOperationModeAttributes());
+    transaction.get(prepareGet(0, 0));
+
+    // Act Assert
+    assertThatThrownBy(() -> transaction.insert(prepareInsert(NUM_ACCOUNTS, 0)))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining(CoreError.MUTATION_NOT_ALLOWED_IN_READ_ONLY_TRANSACTION.buildCode());
+    assertThatCode(transaction::rollback).doesNotThrowAnyException();
+  }
+
+  private static Map<String, String> oneOperationModeAttributes() {
+    Map<String, String> attributes = new HashMap<>();
+    ConsensusCommitOperationAttributes.enableOneOperationMode(attributes);
+    return attributes;
   }
 }

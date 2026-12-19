@@ -242,7 +242,7 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
         txId,
         ConsensusCommitOperationAttributes.getTransactionIsolation(attributes).orElse(isolation),
         false,
-        false);
+        ConsensusCommitOperationAttributes.isOneOperationModeEnabled(attributes));
   }
 
   @Override
@@ -251,7 +251,7 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
         txId,
         ConsensusCommitOperationAttributes.getTransactionIsolation(attributes).orElse(isolation),
         true,
-        false);
+        ConsensusCommitOperationAttributes.isOneOperationModeEnabled(attributes));
   }
 
   /** @deprecated As of release 2.4.0. Will be removed in release 4.0.0. */
@@ -327,6 +327,11 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
             txId, snapshot, isolation, readOnly, oneOperation, groupCommitSlotReserved);
     DistributedTransaction transaction =
         new ConsensusCommit(context, crud, commit, operationChecker, groupCommitter);
+    // The read-only wrapper is outside the one-operation wrapper, so that a mutation in a read-only
+    // transaction is rejected as such, whether it is the first operation or not
+    if (oneOperation) {
+      transaction = new OneOperationDistributedTransaction(transaction);
+    }
     if (readOnly) {
       transaction = new ReadOnlyDistributedTransaction(transaction);
     }

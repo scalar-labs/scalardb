@@ -33,6 +33,7 @@ import com.scalar.db.api.TransactionManagerCrudOperable;
 import com.scalar.db.api.TransactionState;
 import com.scalar.db.api.Update;
 import com.scalar.db.api.Upsert;
+import com.scalar.db.common.CoreError;
 import com.scalar.db.common.DecoratedDistributedTransaction;
 import com.scalar.db.common.ReadOnlyDistributedTransaction;
 import com.scalar.db.config.DatabaseConfig;
@@ -371,6 +372,159 @@ public class ConsensusCommitManagerTest {
     assertThat(inner.getTransactionContext().transactionId).isEqualTo(ANY_TX_ID);
     assertThat(inner.getTransactionContext().isolation).isEqualTo(Isolation.SNAPSHOT);
     assertThat(inner.getTransactionContext().readOnly).isTrue();
+  }
+
+  @Test
+  public void
+      begin_TxIdAndAttributesWithOneOperationModeEnabledGiven_ReturnOneOperationTransaction() {
+    // Arrange
+    Map<String, String> attributes = new HashMap<>();
+    ConsensusCommitOperationAttributes.enableOneOperationMode(attributes);
+
+    // Act
+    DistributedTransaction transaction = manager.begin(ANY_TX_ID, attributes);
+
+    // Assert
+    assertThat(transaction).isInstanceOf(OneOperationDistributedTransaction.class);
+    ConsensusCommit inner =
+        (ConsensusCommit) ((DecoratedDistributedTransaction) transaction).getOriginalTransaction();
+    assertThat(inner.getTransactionContext().transactionId).isEqualTo(ANY_TX_ID);
+    assertThat(inner.getTransactionContext().isolation).isEqualTo(Isolation.SNAPSHOT);
+    assertThat(inner.getTransactionContext().readOnly).isFalse();
+    assertThat(inner.getTransactionContext().oneOperation).isTrue();
+  }
+
+  @Test
+  public void
+      begin_TxIdAndAttributesWithOneOperationModeAndIsolationGiven_ReturnOneOperationTransactionWithSpecifiedIsolation() {
+    // Arrange
+    Map<String, String> attributes = new HashMap<>();
+    ConsensusCommitOperationAttributes.enableOneOperationMode(attributes);
+    ConsensusCommitOperationAttributes.setTransactionIsolation(attributes, Isolation.SERIALIZABLE);
+
+    // Act
+    DistributedTransaction transaction = manager.begin(ANY_TX_ID, attributes);
+
+    // Assert
+    assertThat(transaction).isInstanceOf(OneOperationDistributedTransaction.class);
+    ConsensusCommit inner =
+        (ConsensusCommit) ((DecoratedDistributedTransaction) transaction).getOriginalTransaction();
+    assertThat(inner.getTransactionContext().isolation).isEqualTo(Isolation.SERIALIZABLE);
+    assertThat(inner.getTransactionContext().oneOperation).isTrue();
+  }
+
+  @Test
+  public void begin_TxIdAndAttributesWithOneOperationModeFalseGiven_ReturnConsensusCommit() {
+    // Arrange
+    Map<String, String> attributes = new HashMap<>();
+    attributes.put(ConsensusCommitOperationAttributes.ONE_OPERATION_MODE_ENABLED, "false");
+
+    // Act
+    DistributedTransaction transaction = manager.begin(ANY_TX_ID, attributes);
+
+    // Assert
+    assertThat(transaction).isInstanceOf(ConsensusCommit.class);
+    assertThat(((ConsensusCommit) transaction).getTransactionContext().oneOperation).isFalse();
+  }
+
+  @Test
+  public void
+      beginReadOnly_TxIdAndAttributesWithOneOperationModeEnabledGiven_ReturnReadOnlyTransactionInOneOperationMode() {
+    // Arrange
+    Map<String, String> attributes = new HashMap<>();
+    ConsensusCommitOperationAttributes.enableOneOperationMode(attributes);
+
+    // Act
+    DistributedTransaction transaction = manager.beginReadOnly(ANY_TX_ID, attributes);
+
+    // Assert
+    assertThat(transaction).isInstanceOf(ReadOnlyDistributedTransaction.class);
+    ConsensusCommit inner =
+        (ConsensusCommit) ((DecoratedDistributedTransaction) transaction).getOriginalTransaction();
+    assertThat(inner.getTransactionContext().transactionId).isEqualTo(ANY_TX_ID);
+    assertThat(inner.getTransactionContext().isolation).isEqualTo(Isolation.SNAPSHOT);
+    assertThat(inner.getTransactionContext().readOnly).isTrue();
+    assertThat(inner.getTransactionContext().oneOperation).isTrue();
+  }
+
+  @Test
+  public void
+      beginReadOnly_AttributesWithOneOperationModeEnabledGiven_MutationShouldBeRejectedAsReadOnly() {
+    // Arrange
+    Map<String, String> attributes = new HashMap<>();
+    ConsensusCommitOperationAttributes.enableOneOperationMode(attributes);
+    DistributedTransaction transaction = manager.beginReadOnly(ANY_TX_ID, attributes);
+
+    // Act Assert
+    assertThatThrownBy(() -> transaction.insert(mock(Insert.class)))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            CoreError.MUTATION_NOT_ALLOWED_IN_READ_ONLY_TRANSACTION.buildMessage(ANY_TX_ID));
+  }
+
+  @Test
+  public void
+      beginReadOnly_AttributesWithOneOperationModeEnabledGiven_BatchWithMutationShouldBeRejectedAsReadOnly() {
+    // Arrange
+    Map<String, String> attributes = new HashMap<>();
+    ConsensusCommitOperationAttributes.enableOneOperationMode(attributes);
+    DistributedTransaction transaction = manager.beginReadOnly(ANY_TX_ID, attributes);
+
+    // Act Assert
+    assertThatThrownBy(() -> transaction.batch(Arrays.asList(mock(Get.class), mock(Insert.class))))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            CoreError.MUTATION_NOT_ALLOWED_IN_READ_ONLY_TRANSACTION.buildMessage(ANY_TX_ID));
+  }
+
+  @Test
+  public void
+      beginReadOnly_AttributesWithOneOperationModeEnabledGiven_BatchWithTwoSelectionsShouldBeRejected() {
+    // Arrange
+    Map<String, String> attributes = new HashMap<>();
+    ConsensusCommitOperationAttributes.enableOneOperationMode(attributes);
+    DistributedTransaction transaction = manager.beginReadOnly(ANY_TX_ID, attributes);
+
+    // Act Assert
+    assertThatThrownBy(() -> transaction.batch(Arrays.asList(mock(Get.class), mock(Get.class))))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            CoreError.CONSENSUS_COMMIT_MULTIPLE_OPERATIONS_NOT_ALLOWED_IN_ONE_OPERATION_MODE
+                .buildMessage(ANY_TX_ID));
+  }
+
+  @Test
+  public void
+      start_TxIdAndAttributesWithOneOperationModeEnabledGiven_ShouldBeginInOneOperationMode()
+          throws TransactionException {
+    // Arrange
+    ConsensusCommitManager spied = spy(manager);
+    Map<String, String> attributes = new HashMap<>();
+    ConsensusCommitOperationAttributes.enableOneOperationMode(attributes);
+
+    // Act
+    DistributedTransaction transaction = spied.start(ANY_TX_ID, attributes);
+
+    // Assert
+    verify(spied).begin(eq(ANY_TX_ID), eq(Isolation.SNAPSHOT), eq(false), eq(true));
+    assertThat(transaction).isInstanceOf(OneOperationDistributedTransaction.class);
+  }
+
+  @Test
+  public void
+      startReadOnly_TxIdAndAttributesWithOneOperationModeEnabledGiven_ShouldBeginInOneOperationMode()
+          throws TransactionException {
+    // Arrange
+    ConsensusCommitManager spied = spy(manager);
+    Map<String, String> attributes = new HashMap<>();
+    ConsensusCommitOperationAttributes.enableOneOperationMode(attributes);
+
+    // Act
+    DistributedTransaction transaction = spied.startReadOnly(ANY_TX_ID, attributes);
+
+    // Assert
+    verify(spied).begin(eq(ANY_TX_ID), eq(Isolation.SNAPSHOT), eq(true), eq(true));
+    assertThat(transaction).isInstanceOf(ReadOnlyDistributedTransaction.class);
   }
 
   @Test
@@ -2067,6 +2221,43 @@ public class ConsensusCommitManagerTest {
                 .table("tbl")
                 .partitionKey(Key.ofInt("pk", 0))
                 .intValue("col", 0)
+                .build(),
+            Get.newBuilder().namespace("ns").table("tbl").partitionKey(Key.ofInt("pk", 1)).build());
+
+    @SuppressWarnings("unchecked")
+    List<CrudOperable.BatchResult> batchResults = mock(List.class);
+
+    when(transaction.batch(operations)).thenReturn(batchResults);
+
+    // Act
+    List<CrudOperable.BatchResult> actual = spied.batch(operations);
+
+    // Assert
+    verify(spied).begin(anyString(), eq(Isolation.SNAPSHOT), eq(false), eq(false));
+    verify(transaction).batch(operations);
+    verify(transaction).commit();
+    assertThat(actual).isEqualTo(batchResults);
+  }
+
+  @Test
+  public void batch_MultipleOperationsWithOneOperationModeAttributeGiven_ShouldIgnoreAttribute()
+      throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    ConsensusCommitManager spied = spy(manager);
+    doReturn(transaction)
+        .when(spied)
+        .begin(anyString(), eq(Isolation.SNAPSHOT), eq(false), eq(false));
+
+    List<Operation> operations =
+        Arrays.asList(
+            Insert.newBuilder()
+                .namespace("ns")
+                .table("tbl")
+                .partitionKey(Key.ofInt("pk", 0))
+                .intValue("col", 0)
+                .attribute(ConsensusCommitOperationAttributes.ONE_OPERATION_MODE_ENABLED, "true")
                 .build(),
             Get.newBuilder().namespace("ns").table("tbl").partitionKey(Key.ofInt("pk", 1)).build());
 
