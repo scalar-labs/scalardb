@@ -1169,6 +1169,12 @@ public enum CoreError implements ScalarDbError {
       "Importing a table with a primary key column that has the ON UPDATE attribute is not supported. Table: %s; Column: %s",
       "",
       ""),
+  CONSENSUS_COMMIT_MULTIPLE_OPERATIONS_NOT_ALLOWED_IN_ONE_OPERATION_MODE(
+      Category.USER_ERROR,
+      "0312",
+      "Only one operation is allowed in a transaction in one-operation mode. Transaction ID: %s",
+      "",
+      ""),
 
   //
   // Errors for the concurrency error category
