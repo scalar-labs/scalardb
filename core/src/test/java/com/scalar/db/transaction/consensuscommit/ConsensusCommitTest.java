@@ -944,8 +944,7 @@ public class ConsensusCommitTest {
     // Arrange
     // A read-only transaction with coordinator write omission disabled writes a coordinator state
     // row, so begin() reserves a group commit slot (groupCommitSlotReserved is true) and its ID is
-    // a
-    // full key. rollback() must release that slot; otherwise it leaks and stalls co-batched
+    // a full key. rollback() must release that slot; otherwise it leaks and stalls co-batched
     // transactions until the group commit timeout reclaims it.
     CoordinatorGroupCommitKeyManipulator keyManipulator =
         new CoordinatorGroupCommitKeyManipulator();
