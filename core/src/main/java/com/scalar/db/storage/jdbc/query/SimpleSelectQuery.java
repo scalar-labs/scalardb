@@ -4,7 +4,6 @@ import com.scalar.db.api.ConditionalExpression;
 import com.scalar.db.api.ConditionalExpression.Operator;
 import com.scalar.db.api.LikeExpression;
 import com.scalar.db.api.Scan;
-import com.scalar.db.api.Selection.Conjunction;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.io.Column;
 import com.scalar.db.io.Key;
@@ -38,7 +37,7 @@ public class SimpleSelectQuery implements SelectQuery {
   private final Optional<String> indexedColumn;
   private final boolean isConditionalQuery;
   private final boolean isCrossPartitionQuery;
-  private final Set<Conjunction> conjunctions;
+  private final MergedConjunctions conjunctions;
 
   SimpleSelectQuery(Builder builder) {
     projections = builder.projections;
@@ -58,7 +57,7 @@ public class SimpleSelectQuery implements SelectQuery {
     indexedColumn = builder.indexedColumn;
     isConditionalQuery = builder.isConditionalQuery;
     isCrossPartitionQuery = builder.isCrossPartitionQuery;
-    conjunctions = builder.conjunctions;
+    conjunctions = MergedConjunctions.of(builder.conjunctions, rdbEngine);
   }
 
   @Override
@@ -97,35 +96,42 @@ public class SimpleSelectQuery implements SelectQuery {
     endColumn.ifPresent(
         c -> conditions.add(rdbEngine.enclose(c.getName()) + (endInclusive ? "<=?" : "<?")));
 
-    if (conjunctions.isEmpty()) {
+    String conjunctionsSqlString = conjunctionsSqlString();
+    if (conjunctionsSqlString.isEmpty()) {
       return String.join(" AND ", conditions);
     } else {
-      return "("
-          + String.join(" AND ", conditions)
-          + ") AND ("
-          + String.join(" OR ", conjunctionSqlStrings())
-          + ")";
+      return "(" + String.join(" AND ", conditions) + ") AND (" + conjunctionsSqlString + ")";
     }
   }
 
   private String crossPartitionConditionSqlString() {
-    if (conjunctions.isEmpty()) {
-      return "";
-    }
-
-    return " WHERE " + String.join(" OR ", conjunctionSqlStrings());
+    String conjunctionsSqlString = conjunctionsSqlString();
+    return conjunctionsSqlString.isEmpty() ? "" : " WHERE " + conjunctionsSqlString;
   }
 
-  private List<String> conjunctionSqlStrings() {
-    return conjunctions.stream()
-        .map(
-            conjunction ->
-                conjunction.getConditions().stream()
-                    .map(
-                        condition ->
-                            rdbEngine.enclose(condition.getColumn().getName()) + convert(condition))
-                    .collect(Collectors.joining(" AND ")))
-        .collect(Collectors.toList());
+  private String conjunctionsSqlString() {
+    String disjunctsSqlString =
+        conjunctions.getDisjuncts().stream()
+            .map(this::andSqlString)
+            .collect(Collectors.joining(" OR "));
+    if (conjunctions.getCommonConditions().isEmpty()) {
+      return disjunctsSqlString;
+    }
+
+    String commonConditionsSqlString = andSqlString(conjunctions.getCommonConditions());
+    return disjunctsSqlString.isEmpty()
+        ? commonConditionsSqlString
+        : commonConditionsSqlString + " AND (" + disjunctsSqlString + ")";
+  }
+
+  private String andSqlString(List<Set<ConditionalExpression>> conditions) {
+    return conditions.stream().map(this::convert).collect(Collectors.joining(" AND "));
+  }
+
+  private String convert(Set<ConditionalExpression> alternatives) {
+    ConditionalExpression condition = alternatives.iterator().next();
+    return rdbEngine.enclose(condition.getColumn().getName())
+        + (alternatives.size() > 1 ? "=ANY(?)" : convert(condition));
   }
 
   private String convert(ConditionalExpression condition) {
@@ -259,16 +265,28 @@ public class SimpleSelectQuery implements SelectQuery {
       binder.throwSQLExceptionIfOccurred();
     }
 
-    for (Conjunction conjunction : conjunctions) {
-      for (ConditionalExpression condition : conjunction.getConditions()) {
-        if ((condition.getOperator().equals(Operator.LIKE)
-            || condition.getOperator().equals(Operator.NOT_LIKE))) {
-          binder.bindLikeClause((LikeExpression) condition);
-        } else if (!condition.getColumn().hasNullValue()) {
-          condition.getColumn().accept(binder);
-        }
-        binder.throwSQLExceptionIfOccurred();
+    bind(conjunctions.getCommonConditions(), binder);
+    for (List<Set<ConditionalExpression>> disjunct : conjunctions.getDisjuncts()) {
+      bind(disjunct, binder);
+    }
+  }
+
+  private void bind(List<Set<ConditionalExpression>> conditions, PreparedStatementBinder binder)
+      throws SQLException {
+    for (Set<ConditionalExpression> alternatives : conditions) {
+      ConditionalExpression condition = alternatives.iterator().next();
+      if (alternatives.size() > 1) {
+        binder.bindArray(
+            alternatives.stream()
+                .map(ConditionalExpression::getColumn)
+                .collect(Collectors.toList()));
+      } else if (condition.getOperator().equals(Operator.LIKE)
+          || condition.getOperator().equals(Operator.NOT_LIKE)) {
+        binder.bindLikeClause((LikeExpression) condition);
+      } else if (!condition.getColumn().hasNullValue()) {
+        condition.getColumn().accept(binder);
       }
+      binder.throwSQLExceptionIfOccurred();
     }
   }
 }

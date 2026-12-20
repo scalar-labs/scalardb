@@ -5,6 +5,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 
+import com.google.cloud.spanner.Value;
 import com.google.common.collect.ImmutableSet;
 import com.scalar.db.api.ConditionBuilder;
 import com.scalar.db.api.ConditionSetBuilder;
@@ -29,6 +30,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -589,6 +591,147 @@ public class QueryBuilderTest {
         .containsExactly(
             encloseSql(
                 "SELECT * FROM n1.t1 WHERE v1=? AND v2<? OR v3=? AND v4<? OR v5=?", rdbEngine));
+  }
+
+  @ParameterizedTest
+  @EnumSource(RdbEngine.class)
+  public void
+      selectQuery_ForScanWithEqualityConditionsDifferingOnlyInValues_ShouldCompareWithArrayIfSupported(
+          RdbEngine rdbEngineType) throws SQLException {
+    // Arrange
+    RdbEngineStrategy rdbEngine = RdbEngine.createRdbEngineStrategy(rdbEngineType);
+    PreparedStatement preparedStatement = mock(PreparedStatement.class);
+
+    // Act
+    SelectQuery query =
+        new QueryBuilder(rdbEngine)
+            .select(Collections.emptyList())
+            .from(NAMESPACE, TABLE, TABLE_METADATA)
+            .where(
+                Key.ofText("p1", "p1Value"),
+                Optional.empty(),
+                false,
+                Optional.empty(),
+                false,
+                ImmutableSet.of(
+                    Conjunction.of(
+                        ConditionBuilder.column("c1").isEqualToText("a"),
+                        ConditionBuilder.column("v1").isLessThanText("x")),
+                    Conjunction.of(
+                        ConditionBuilder.column("c1").isEqualToText("b"),
+                        ConditionBuilder.column("v1").isLessThanText("x")),
+                    Conjunction.of(
+                        ConditionBuilder.column("c1").isEqualToText("a"),
+                        ConditionBuilder.column("v2").isLessThanText("y")),
+                    Conjunction.of(
+                        ConditionBuilder.column("c1").isEqualToText("b"),
+                        ConditionBuilder.column("v2").isLessThanText("y"))))
+            .build();
+    query.bind(preparedStatement);
+
+    // Assert
+    if (supportsComparisonOfTextWithArray(rdbEngineType)) {
+      assertThat(query.sql())
+          .isEqualTo(
+              encloseSql(
+                  "SELECT * FROM n1.t1 WHERE (p1=?) AND (c1=ANY(?) AND (v1<? OR v2<?))"
+                      + " ORDER BY c1 ASC,c2 DESC",
+                  rdbEngine));
+      verify(preparedStatement).setString(1, "p1Value");
+      verifyTextArrayBound(rdbEngineType, preparedStatement, 2, "a", "b");
+      verify(preparedStatement).setString(3, "x");
+      verify(preparedStatement).setString(4, "y");
+    } else {
+      assertThat(query.sql())
+          .isEqualTo(
+              encloseSql(
+                  "SELECT * FROM n1.t1 WHERE (p1=?) AND"
+                      + " (c1=? AND v1<? OR c1=? AND v1<? OR c1=? AND v2<? OR c1=? AND v2<?)"
+                      + " ORDER BY c1 ASC,c2 DESC",
+                  rdbEngine));
+      verify(preparedStatement).setString(1, "p1Value");
+      verify(preparedStatement).setString(2, "a");
+      verify(preparedStatement).setString(3, "x");
+      verify(preparedStatement).setString(4, "b");
+      verify(preparedStatement).setString(5, "x");
+      verify(preparedStatement).setString(6, "a");
+      verify(preparedStatement).setString(7, "y");
+      verify(preparedStatement).setString(8, "b");
+      verify(preparedStatement).setString(9, "y");
+    }
+    verifyNoMoreInteractions(preparedStatement);
+  }
+
+  @ParameterizedTest
+  @EnumSource(RdbEngine.class)
+  public void
+      selectQuery_ForCrossPartitionScanWithEqualityConditionsDifferingOnlyInValues_ShouldCompareWithArrayIfSupported(
+          RdbEngine rdbEngineType) throws SQLException {
+    // Arrange
+    RdbEngineStrategy rdbEngine = RdbEngine.createRdbEngineStrategy(rdbEngineType);
+    PreparedStatement preparedStatement = mock(PreparedStatement.class);
+
+    // Act
+    SelectQuery query =
+        new QueryBuilder(rdbEngine)
+            .select(Collections.emptyList())
+            .from(NAMESPACE, TABLE, TABLE_METADATA)
+            .where(
+                ImmutableSet.of(
+                    Conjunction.of(
+                        ConditionBuilder.column("v1").isEqualToText("a"),
+                        ConditionBuilder.column("v3").isNullText()),
+                    Conjunction.of(
+                        ConditionBuilder.column("v1").isEqualToText("b"),
+                        ConditionBuilder.column("v3").isNullText()),
+                    Conjunction.of(ConditionBuilder.column("v2").isEqualToText("a")),
+                    Conjunction.of(ConditionBuilder.column("v2").isEqualToText("b"))))
+            .build();
+    query.bind(preparedStatement);
+
+    // Assert
+    if (supportsComparisonOfTextWithArray(rdbEngineType)) {
+      assertThat(query.sql())
+          .isEqualTo(
+              encloseSql(
+                  "SELECT * FROM n1.t1 WHERE v1=ANY(?) AND v3 IS NULL OR v2=ANY(?)", rdbEngine));
+      verifyTextArrayBound(rdbEngineType, preparedStatement, 1, "a", "b");
+      verifyTextArrayBound(rdbEngineType, preparedStatement, 2, "a", "b");
+    } else {
+      assertThat(query.sql())
+          .isEqualTo(
+              encloseSql(
+                  "SELECT * FROM n1.t1 WHERE"
+                      + " v1=? AND v3 IS NULL OR v1=? AND v3 IS NULL OR v2=? OR v2=?",
+                  rdbEngine));
+      verify(preparedStatement).setString(1, "a");
+      verify(preparedStatement).setString(2, "b");
+      verify(preparedStatement).setString(3, "a");
+      verify(preparedStatement).setString(4, "b");
+    }
+    verifyNoMoreInteractions(preparedStatement);
+  }
+
+  private static boolean supportsComparisonOfTextWithArray(RdbEngine rdbEngineType) {
+    return rdbEngineType == RdbEngine.POSTGRESQL
+        || rdbEngineType == RdbEngine.YUGABYTE
+        || rdbEngineType == RdbEngine.SPANNER;
+  }
+
+  private static void verifyTextArrayBound(
+      RdbEngine rdbEngineType, PreparedStatement preparedStatement, int index, String... values)
+      throws SQLException {
+    if (rdbEngineType == RdbEngine.SPANNER) {
+      verify(preparedStatement).setObject(index, Value.stringArray(Arrays.asList(values)));
+    } else {
+      verify(preparedStatement)
+          .setObject(
+              index,
+              Arrays.stream(values)
+                  .map(v -> "\"" + v + "\"")
+                  .collect(Collectors.joining(",", "{", "}")),
+              Types.OTHER);
+    }
   }
 
   @ParameterizedTest
