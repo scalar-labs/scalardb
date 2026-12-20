@@ -2,25 +2,52 @@ package com.scalar.db.storage.jdbc;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.entry;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.scalar.db.api.Scan.Ordering.Order;
 import com.scalar.db.api.TableMetadata;
+import com.scalar.db.io.BigIntColumn;
+import com.scalar.db.io.BlobColumn;
+import com.scalar.db.io.BooleanColumn;
+import com.scalar.db.io.Column;
 import com.scalar.db.io.DataType;
+import com.scalar.db.io.DateColumn;
+import com.scalar.db.io.DoubleColumn;
+import com.scalar.db.io.FloatColumn;
+import com.scalar.db.io.IntColumn;
+import com.scalar.db.io.TextColumn;
+import com.scalar.db.io.TimeColumn;
+import com.scalar.db.io.TimestampColumn;
+import com.scalar.db.io.TimestampTZColumn;
+import java.sql.Array;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Types;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 
 class RdbEnginePostgresqlTest {
 
@@ -276,5 +303,106 @@ class RdbEnginePostgresqlTest {
     assertThat(actual)
         .containsExactly(
             new DatabaseTextIssue("LATIN1", DatabaseTextIssue.Kind.PARTIAL_CHARACTER_SET));
+  }
+
+  @ParameterizedTest
+  @MethodSource("provideColumnsAndArrayElementsOfTypesOtherThanText")
+  void bindArrayToPreparedStatement_GivenColumnsOfTypeOtherThanText_ShouldBindArrayOfTheType(
+      List<Column<?>> columns, String typeName, Object[] elements) throws SQLException {
+    // Arrange
+    PreparedStatement preparedStatement = mock(PreparedStatement.class);
+    Connection connection = mock(Connection.class);
+    Array array = mock(Array.class);
+    when(preparedStatement.getConnection()).thenReturn(connection);
+    when(connection.createArrayOf(eq(typeName), any())).thenReturn(array);
+    ArgumentCaptor<Object[]> elementsCaptor = ArgumentCaptor.forClass(Object[].class);
+
+    // Act
+    new RdbEnginePostgresql().bindArrayToPreparedStatement(preparedStatement, 3, columns);
+
+    // Assert
+    verify(connection).createArrayOf(eq(typeName), elementsCaptor.capture());
+    assertThat(elementsCaptor.getValue()).hasSameClassAs(elements).isEqualTo(elements);
+    verify(preparedStatement).setArray(3, array);
+  }
+
+  private static Stream<Arguments> provideColumnsAndArrayElementsOfTypesOtherThanText() {
+    return Stream.of(
+        Arguments.of(
+            Arrays.asList(BooleanColumn.of("c", true), BooleanColumn.of("c", false)),
+            "bool",
+            new Boolean[] {true, false}),
+        Arguments.of(
+            Arrays.asList(IntColumn.of("c", 1), IntColumn.of("c", 2)),
+            "int4",
+            new Integer[] {1, 2}),
+        Arguments.of(
+            Arrays.asList(BigIntColumn.of("c", 1L), BigIntColumn.of("c", 2L)),
+            "int8",
+            new Long[] {1L, 2L}),
+        Arguments.of(
+            Arrays.asList(FloatColumn.of("c", -0.0f), FloatColumn.of("c", Float.NaN)),
+            "float4",
+            new Float[] {-0.0f, Float.NaN}),
+        Arguments.of(
+            Arrays.asList(DoubleColumn.of("c", -0.0), DoubleColumn.of("c", Double.NaN)),
+            "float8",
+            new Double[] {-0.0, Double.NaN}),
+        Arguments.of(
+            Arrays.asList(
+                BlobColumn.of("c", new byte[] {0}), BlobColumn.of("c", new byte[] {1, 2})),
+            "bytea",
+            new byte[][] {{0}, {1, 2}}),
+        Arguments.of(
+            Arrays.asList(
+                DateColumn.of("c", LocalDate.of(1582, 10, 10)),
+                DateColumn.of("c", LocalDate.of(2026, 12, 19))),
+            "date",
+            new Object[] {LocalDate.of(1582, 10, 10), LocalDate.of(2026, 12, 19)}),
+        Arguments.of(
+            Arrays.asList(
+                TimeColumn.of("c", LocalTime.of(0, 0)),
+                TimeColumn.of("c", LocalTime.of(12, 34, 56, 123_456_000))),
+            "time",
+            new Object[] {LocalTime.of(0, 0), LocalTime.of(12, 34, 56, 123_456_000)}),
+        Arguments.of(
+            Arrays.asList(
+                TimestampColumn.of("c", LocalDateTime.of(1000, 1, 1, 0, 0)),
+                TimestampColumn.of("c", LocalDateTime.of(2026, 12, 19, 12, 34, 56, 789_000_000))),
+            "timestamp",
+            new Object[] {
+              LocalDateTime.of(1000, 1, 1, 0, 0),
+              LocalDateTime.of(2026, 12, 19, 12, 34, 56, 789_000_000)
+            }),
+        Arguments.of(
+            Arrays.asList(
+                TimestampTZColumn.of("c", Instant.parse("1000-01-01T00:00:00Z")),
+                TimestampTZColumn.of("c", Instant.parse("2026-12-19T12:34:56.789Z"))),
+            "timestamptz",
+            new Object[] {
+              OffsetDateTime.of(1000, 1, 1, 0, 0, 0, 0, ZoneOffset.UTC),
+              OffsetDateTime.of(2026, 12, 19, 12, 34, 56, 789_000_000, ZoneOffset.UTC)
+            }));
+  }
+
+  @Test
+  void bindArrayToPreparedStatement_GivenTextColumns_ShouldBindQuotedElementsWithoutType()
+      throws SQLException {
+    // Arrange
+    PreparedStatement preparedStatement = mock(PreparedStatement.class);
+
+    // Act
+    new RdbEnginePostgresql()
+        .bindArrayToPreparedStatement(
+            preparedStatement,
+            3,
+            Arrays.asList(
+                TextColumn.of("c", "a,b"),
+                TextColumn.of("c", ""),
+                TextColumn.of("c", "NULL"),
+                TextColumn.of("c", "\"{\\}")));
+
+    // Assert
+    verify(preparedStatement).setObject(3, "{\"a,b\",\"\",\"NULL\",\"\\\"{\\\\}\"}", Types.OTHER);
   }
 }
