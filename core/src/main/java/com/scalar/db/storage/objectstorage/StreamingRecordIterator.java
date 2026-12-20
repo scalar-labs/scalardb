@@ -1,5 +1,7 @@
 package com.scalar.db.storage.objectstorage;
 
+import com.google.common.collect.Iterators;
+import com.google.common.collect.PeekingIterator;
 import com.scalar.db.common.CoreError;
 import com.scalar.db.exception.storage.ExecutionException;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
@@ -17,7 +19,7 @@ public class StreamingRecordIterator implements Iterator<ObjectStorageRecord> {
   private final ObjectStorageWrapper wrapper;
   private final String namespaceName;
   private final String tableName;
-  private final Iterator<String> partitionKeyIterator;
+  private final PeekingIterator<String> partitionKeyIterator;
   private Iterator<ObjectStorageRecord> partitionRecordIterator;
 
   public StreamingRecordIterator(
@@ -28,7 +30,7 @@ public class StreamingRecordIterator implements Iterator<ObjectStorageRecord> {
     this.wrapper = wrapper;
     this.namespaceName = namespaceName;
     this.tableName = tableName;
-    this.partitionKeyIterator = partitionKeys.iterator();
+    this.partitionKeyIterator = Iterators.peekingIterator(partitionKeys.iterator());
     this.partitionRecordIterator = Collections.emptyIterator();
   }
 
@@ -50,9 +52,12 @@ public class StreamingRecordIterator implements Iterator<ObjectStorageRecord> {
 
   private void loadNextPartition() {
     try {
-      String partitionKey = partitionKeyIterator.next();
+      // The key is consumed only after the partition is loaded, so that a partition that failed to
+      // load is loaded again, instead of being skipped, when hasNext() is called again
+      String partitionKey = partitionKeyIterator.peek();
       ObjectStoragePartition partition = getPartition(partitionKey);
       partitionRecordIterator = partition.getRecords().values().iterator();
+      partitionKeyIterator.next();
     } catch (ExecutionException e) {
       // An Iterator cannot throw a checked exception, so the ExecutionException is wrapped in a
       // RuntimeException. ScannerImpl unwraps it.
