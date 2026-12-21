@@ -772,6 +772,10 @@ public class CrudHandler {
    *             we should avoid.
    *         <li>If we perform prepare-records on records that should be rolled back, the
    *             prepare-records will always fail, causing the transaction to abort.
+   *         <li>If we one-phase commit updates of records that should be rolled forward, the
+   *             updates will succeed. However, they will leave the before images in the committed
+   *             records because they set the before image columns to null only when the read
+   *             results have a before image, and the results returned for such records have none.
    *       </ul>
    *   <li>When serializable validation is required, if we don’t wait for recovery tasks to
    *       complete, the validation could fail due to records with PREPARED or DELETED status.
