@@ -774,6 +774,17 @@ public class JdbcAdminImportTestUtils {
         namespace, table, columns, new LinkedHashSet<>(Collections.singletonList("pk")));
   }
 
+  private JdbcTestData prepareCreateNonImportableTableSqlWithPrimaryKeyDefinition(
+      String namespace, String table, String primaryKeyColumnDefinition) {
+    LinkedHashMap<String, String> columns = new LinkedHashMap<>();
+    columns.put("pk", primaryKeyColumnDefinition);
+    columns.put("col", "INT");
+    return JdbcTestData.createNonImportableTable(
+        table,
+        prepareCreateTableSql(
+            namespace, table, columns, new LinkedHashSet<>(Collections.singletonList("pk"))));
+  }
+
   private String prepareCreateTableSql(
       String namespace,
       String table,
@@ -830,21 +841,19 @@ public class JdbcAdminImportTestUtils {
       nonImportableColumns.addAll(UNSUPPORTED_COLUMN_DEFINITIONS_MYSQL_WITH_INVISIBLE);
     }
     data.addAll(prepareCreateNonImportableTableSql(namespace, nonImportableColumns));
+    // A primary key column with the ON UPDATE attribute cannot be imported, while a
+    // non-primary-key column with the attribute can be
+    data.add(
+        prepareCreateNonImportableTableSqlWithPrimaryKeyDefinition(
+            namespace,
+            "bad_table_on_update_pk",
+            "TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6) ON UPDATE CURRENT_TIMESTAMP(6)"));
     if (isTidb) {
       // An AUTO_RANDOM column, which must be the first column of the primary key, cannot be
       // imported as well as an auto-increment column
-      String table = "bad_table_auto_random";
-      LinkedHashMap<String, String> columns = new LinkedHashMap<>();
-      columns.put("pk", "BIGINT AUTO_RANDOM");
-      columns.put("col", "INT");
       data.add(
-          JdbcTestData.createNonImportableTable(
-              table,
-              prepareCreateTableSql(
-                  namespace,
-                  table,
-                  columns,
-                  new LinkedHashSet<>(Collections.singletonList("pk")))));
+          prepareCreateNonImportableTableSqlWithPrimaryKeyDefinition(
+              namespace, "bad_table_auto_random", "BIGINT AUTO_RANDOM"));
     }
 
     executeCreateTableSql(data);
