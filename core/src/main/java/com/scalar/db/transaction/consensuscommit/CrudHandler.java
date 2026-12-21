@@ -18,6 +18,7 @@ import com.scalar.db.api.Scanner;
 import com.scalar.db.api.Selection;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.api.TransactionCrudOperable;
+import com.scalar.db.common.AbstractScanner;
 import com.scalar.db.common.AbstractTransactionCrudOperableScanner;
 import com.scalar.db.common.CoreError;
 import com.scalar.db.exception.storage.ExecutionException;
@@ -56,6 +57,7 @@ public class CrudHandler {
   private final TransactionTableMetadataManager tableMetadataManager;
   private final boolean isIncludeMetadataEnabled;
   private final boolean isIndexEventuallyConsistentReadEnabled;
+  private final int scanFetchSize;
   private final MutationConditionsValidator mutationConditionsValidator;
   private final ParallelExecutor parallelExecutor;
 
@@ -66,12 +68,14 @@ public class CrudHandler {
       TransactionTableMetadataManager tableMetadataManager,
       boolean isIncludeMetadataEnabled,
       boolean isIndexEventuallyConsistentReadEnabled,
+      int scanFetchSize,
       ParallelExecutor parallelExecutor) {
     this.storage = checkNotNull(storage);
     this.recoveryExecutor = checkNotNull(recoveryExecutor);
     this.tableMetadataManager = checkNotNull(tableMetadataManager);
     this.isIncludeMetadataEnabled = isIncludeMetadataEnabled;
     this.isIndexEventuallyConsistentReadEnabled = isIndexEventuallyConsistentReadEnabled;
+    this.scanFetchSize = scanFetchSize;
     this.mutationConditionsValidator = new MutationConditionsValidator();
     this.parallelExecutor = checkNotNull(parallelExecutor);
   }
@@ -83,6 +87,7 @@ public class CrudHandler {
       TransactionTableMetadataManager tableMetadataManager,
       boolean isIncludeMetadataEnabled,
       boolean isIndexEventuallyConsistentReadEnabled,
+      int scanFetchSize,
       MutationConditionsValidator mutationConditionsValidator,
       ParallelExecutor parallelExecutor) {
     this.storage = checkNotNull(storage);
@@ -90,6 +95,7 @@ public class CrudHandler {
     this.tableMetadataManager = checkNotNull(tableMetadataManager);
     this.isIncludeMetadataEnabled = isIncludeMetadataEnabled;
     this.isIndexEventuallyConsistentReadEnabled = isIndexEventuallyConsistentReadEnabled;
+    this.scanFetchSize = scanFetchSize;
     this.mutationConditionsValidator = checkNotNull(mutationConditionsValidator);
     this.parallelExecutor = checkNotNull(parallelExecutor);
   }
@@ -332,7 +338,7 @@ public class CrudHandler {
     @Nullable Snapshot.Key survivorKey = null;
     boolean indexKeyFilteredOut = false;
 
-    try (Scanner scanner = scanFromStorage(indexScan, metadata, context.transactionId)) {
+    try (Scanner scanner = scanFromStorage(indexScan, metadata, context.transactionId, false)) {
       for (Result r : scanner) {
         TransactionResult result = new TransactionResult(r);
         Snapshot.Key key = new Snapshot.Key(get, r, metadata);
@@ -428,13 +434,7 @@ public class CrudHandler {
 
     // Because we also get records whose before images match the conjunctions, we need to check if
     // the current status of the records actually match the conjunctions.
-    if (!selection.getConjunctions().isEmpty()) {
-      ret =
-          ret.filter(
-              r ->
-                  ScalarDbUtils.columnsMatchAnyOfConjunctions(
-                      r.getColumns(), selection.getConjunctions()));
-    }
+    ret = ret.filter(r -> ConsensusCommitUtils.matchesConjunctions(r.getColumns(), selection));
 
     return new RecoveredResult(ret, indexKeyFilteredOut);
   }
@@ -515,7 +515,7 @@ public class CrudHandler {
     for (int i = 0; ; i++) {
       LinkedHashMap<Snapshot.Key, TransactionResult> results = new LinkedHashMap<>();
 
-      try (Scanner scanner = scanFromStorage(scan, metadata, context.transactionId)) {
+      try (Scanner scanner = scanFromStorageWithProbe(scan, metadata, context)) {
         for (Result r : scanner) {
           TransactionResult result = new TransactionResult(r);
           Snapshot.Key key = new Snapshot.Key(scan, r, metadata);
@@ -839,10 +839,11 @@ public class CrudHandler {
     }
   }
 
-  private Scanner scanFromStorage(Scan scan, TableMetadata metadata, String transactionId)
+  private Scanner scanFromStorage(
+      Scan scan, TableMetadata metadata, String transactionId, boolean keepLimit)
       throws CrudException {
     try {
-      return storage.scan(ConsensusCommitUtils.prepareScanForStorage(scan, metadata));
+      return storage.scan(ConsensusCommitUtils.prepareScanForStorage(scan, metadata, keepLimit));
     } catch (ExecutionException e) {
       throw new CrudException(
           CoreError.CONSENSUS_COMMIT_SCANNING_RECORDS_FROM_STORAGE_FAILED.buildMessage(
@@ -850,6 +851,124 @@ public class CrudHandler {
           e,
           transactionId);
     }
+  }
+
+  private Scanner scanFromStorageWithProbe(
+      Scan scan, TableMetadata metadata, TransactionContext context) throws CrudException {
+    if (shouldProbe(scan, metadata, context, false)) {
+      return resolveProbe(
+          scanFromStorage(scan, metadata, context.transactionId, true),
+          scan,
+          metadata,
+          context.transactionId);
+    }
+    return scanFromStorage(scan, metadata, context.transactionId, false);
+  }
+
+  /**
+   * Returns whether to read the given scan with its limit first. Such a read, a probe, lets the
+   * storage stop reading early, but the recovery process and the conjunction processing may exclude
+   * some of its records. So the records of a probe are used only when none of them can be excluded
+   * (see {@link #isProbeUsable}). Otherwise, they are discarded without being processed, and the
+   * scan is read without the limit as it would be without the probe.
+   *
+   * <p>In a serializable transaction, the validation re-reads every scan at commit, so only a
+   * partition scan is probed. The validation reads the scan without the limit and compares the
+   * records with the ones the scan returned, in order. A partition scan returns its records ordered
+   * by the whole clustering key, so its first records are the same with and without the limit.
+   * Other scans have no such order, and the storage may return their records in a different order
+   * when the limit differs.
+   *
+   * <p>A scanner holds the records of a probe until it returns them, so it probes only when the
+   * limit does not exceed the scan fetch size: the storage reads the records in one round trip, and
+   * the scanner holds no more records than the storage scanner fetches at a time.
+   *
+   * @param scan the scan
+   * @param metadata the table metadata
+   * @param context the transaction context
+   * @param forScanner whether the scan is read through a scanner
+   * @return whether to probe the scan
+   */
+  private boolean shouldProbe(
+      Scan scan, TableMetadata metadata, TransactionContext context, boolean forScanner) {
+    if (scan.getLimit() <= 0) {
+      return false;
+    }
+    if (context.isValidationPossiblyRequired()
+        && (scan instanceof ScanAll || ScalarDbUtils.isSecondaryIndexSpecified(scan, metadata))) {
+      return false;
+    }
+    return !forScanner || scan.getLimit() <= scanFetchSize;
+  }
+
+  /**
+   * Reads the records of a probe and returns the scanner to read the scan through: one over the
+   * records of the probe if they are usable, otherwise a new storage scanner without the limit. The
+   * scanner of the probe is closed in either case, also when this throws.
+   *
+   * @param probeScanner the storage scanner of the probe
+   * @param scan the scan
+   * @param metadata the table metadata
+   * @param transactionId the transaction ID
+   * @return the scanner to read the scan through
+   * @throws CrudException if reading the probe or opening the storage scanner fails
+   */
+  private Scanner resolveProbe(
+      Scanner probeScanner, Scan scan, TableMetadata metadata, String transactionId)
+      throws CrudException {
+    List<Result> records = new ArrayList<>();
+    try {
+      while (records.size() < scan.getLimit()) {
+        Optional<Result> record = probeScanner.one();
+        if (!record.isPresent()) {
+          break;
+        }
+        records.add(record.get());
+      }
+    } catch (ExecutionException e) {
+      throw new CrudException(
+          CoreError.CONSENSUS_COMMIT_SCANNING_RECORDS_FROM_STORAGE_FAILED.buildMessage(
+              e.getMessage()),
+          e,
+          transactionId);
+    } finally {
+      try {
+        probeScanner.close();
+      } catch (IOException e) {
+        logger.warn("Failed to close the scanner. Transaction ID: {}", transactionId, e);
+      }
+    }
+
+    if (isProbeUsable(scan, records)) {
+      return new ProbedRecordsScanner(records);
+    }
+    return scanFromStorage(scan, metadata, transactionId, false);
+  }
+
+  /**
+   * Returns whether the records of a probe stand for the records that the scan reads without the
+   * limit. They do when the probe read every record in the range, or when {@link #recoverAndFilter}
+   * excludes none of them: it returns a committed record that matches the conjunctions as it is.
+   * The records are checked as read, without processing them, so a record is processed only once,
+   * and only if it is used.
+   *
+   * @param scan the scan
+   * @param records the records of the probe
+   * @return whether the records of the probe are usable
+   */
+  private static boolean isProbeUsable(Scan scan, List<Result> records) {
+    if (records.size() < scan.getLimit()) {
+      return true;
+    }
+    for (Result record : records) {
+      if (!new TransactionResult(record).isCommitted()) {
+        return false;
+      }
+      if (!ConsensusCommitUtils.matchesConjunctions(record.getColumns(), scan)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private TransactionTableMetadata getTransactionTableMetadata(
@@ -1031,7 +1150,12 @@ public class CrudHandler {
     private final TransactionContext context;
     private final TableMetadata metadata;
     private final TransactionTableMetadata txMetadata;
-    private final Scanner scanner;
+
+    // The storage scanner to read the records from. While the probe is pending, it is the scanner
+    // of the probe, which the first one() replaces with the one that resolveProbe() returns
+    private Scanner scanner;
+
+    private boolean probePending;
 
     @Nullable private final LinkedHashMap<Snapshot.Key, TransactionResult> results;
 
@@ -1052,7 +1176,10 @@ public class CrudHandler {
       this.txMetadata = txMetadata;
       this.metadata = txMetadata.getTableMetadata();
 
-      scanner = scanFromStorage(scan, metadata, context.transactionId);
+      // The probe opens its storage scanner here, as the read without the limit does, so a failure
+      // to open it surfaces at the same point
+      probePending = shouldProbe(scan, metadata, context, true);
+      scanner = scanFromStorage(scan, metadata, context.transactionId, probePending);
 
       if (isValidationOrSnapshotReadRequired(context) || isOverlapVerificationRequired(context)) {
         results = new LinkedHashMap<>();
@@ -1074,6 +1201,17 @@ public class CrudHandler {
         return Optional.empty();
       }
 
+      if (probePending) {
+        probePending = false;
+        try {
+          scanner = resolveProbe(scanner, scan, metadata, context.transactionId);
+        } catch (CrudException e) {
+          // resolveProbe() has closed the scanner of the probe, and no other scanner is open
+          closed.set(true);
+          throw e;
+        }
+      }
+
       try {
         while (true) {
           Optional<Result> r = scanner.one();
@@ -1092,8 +1230,9 @@ public class CrudHandler {
             continue;
           }
 
-          // Put into the read set right away. Unlike scanInternal(), the scanner never retries, so
-          // every row put here is delivered to the caller.
+          // Put into the read set right away: unlike scanInternal(), which may discard an attempt,
+          // the scanner delivers every row it processes to the caller. The records of a probe that
+          // it does not use are discarded before they are processed.
           putIntoReadSetInSnapshot(key, processedScanResult, context);
 
           // Recorded only for rows that are actually delivered. Rows dropped by the conjunction
@@ -1289,6 +1428,31 @@ public class CrudHandler {
     public boolean isClosed() {
       return closed;
     }
+  }
+
+  /** A scanner over the records that a probe read. */
+  @NotThreadSafe
+  private static final class ProbedRecordsScanner extends AbstractScanner {
+    private final Iterator<Result> records;
+
+    private ProbedRecordsScanner(List<Result> records) {
+      this.records = records.iterator();
+    }
+
+    @Override
+    public Optional<Result> one() {
+      return records.hasNext() ? Optional.of(records.next()) : Optional.empty();
+    }
+
+    @Override
+    public List<Result> all() {
+      List<Result> ret = new ArrayList<>();
+      records.forEachRemaining(ret::add);
+      return ret;
+    }
+
+    @Override
+    public void close() {}
   }
 
   private static final class RecoveredResult {
