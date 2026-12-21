@@ -121,6 +121,22 @@ public class GetBuilderTest {
   }
 
   @Test
+  public void buildGet_BuilderReusedAfterBuild_ShouldNotChangeBuiltGet() {
+    // Arrange
+    GetBuilder.BuildableGetWithPartitionKey builder =
+        Get.newBuilder().table(TABLE_1).partitionKey(partitionKey1);
+    builder.projection("c1");
+
+    // Act
+    Get get1 = builder.build();
+    Get get2 = builder.projection("c2").build();
+
+    // Assert
+    assertThat(get1.getProjections()).containsExactly("c1");
+    assertThat(get2.getProjections()).containsExactly("c1", "c2");
+  }
+
+  @Test
   public void buildGet_WithConjunctiveNormalForm_ShouldBuildGetWithConditionsCorrectly() {
     // Arrange Act
     Get get1 =
