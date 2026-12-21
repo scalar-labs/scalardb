@@ -82,6 +82,15 @@ abstract class SelectionBuilder {
       assert where.conjunctions.isEmpty() && where.disjunctions.isEmpty();
       return ImmutableSet.of(Conjunction.of(where.condition));
     } else if (where.conjunctions.isEmpty()) {
+      if (where.disjunctions.stream().allMatch(conditions -> conditions.size() == 1)) {
+        // The conditions are connected only with AND, so they make up a single conjunction
+        ImmutableSet.Builder<ConditionalExpression> builder = ImmutableSet.builder();
+        where.disjunctions.forEach(builder::addAll);
+        ImmutableSet<ConditionalExpression> conditions = builder.build();
+        return conditions.isEmpty()
+            ? ImmutableSet.of()
+            : ImmutableSet.of(Conjunction.of(conditions));
+      }
       return Sets.cartesianProduct(new ArrayList<>(where.disjunctions)).stream()
           .filter(conditions -> !conditions.isEmpty())
           .map(Conjunction::of)
