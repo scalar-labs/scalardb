@@ -1,6 +1,7 @@
 package com.scalar.db.transaction.consensuscommit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
 import com.google.common.collect.ImmutableMap;
@@ -39,6 +40,8 @@ public class FilteredResultTest {
               .addPartitionKey(ACCOUNT_ID)
               .addClusteringKey(ACCOUNT_TYPE)
               .build());
+  private static final TransactionTableMetadata TRANSACTION_TABLE_METADATA =
+      new TransactionTableMetadata(TABLE_METADATA);
 
   private static final IntColumn ACCOUNT_ID_VALUE = IntColumn.of(ACCOUNT_ID, 0);
   private static final IntColumn ACCOUNT_TYPE_VALUE = IntColumn.of(ACCOUNT_TYPE, 1);
@@ -90,7 +93,7 @@ public class FilteredResultTest {
   public void withoutProjections_ShouldFilterOutTransactionMetaColumns() {
     // Arrange
     FilteredResult filteredResult =
-        new FilteredResult(result, Collections.emptyList(), TABLE_METADATA, false);
+        new FilteredResult(result, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false);
 
     // Act Assert
     assertThat(filteredResult.getPartitionKey()).isPresent();
@@ -160,7 +163,7 @@ public class FilteredResultTest {
   public void withoutProjectionsAndIncludeMetadataEnabled_ShouldContainAllColumns() {
     // Arrange
     FilteredResult filteredResult =
-        new FilteredResult(result, Collections.emptyList(), TABLE_METADATA, true);
+        new FilteredResult(result, Collections.emptyList(), TRANSACTION_TABLE_METADATA, true);
 
     // Act Assert
     assertThat(filteredResult.getPartitionKey()).isPresent();
@@ -312,7 +315,8 @@ public class FilteredResultTest {
   public void withProjections_ShouldFilterOutUnprojectedColumnsAndTransactionMetaColumns() {
     // Arrange
     FilteredResult filteredResult =
-        new FilteredResult(result, Arrays.asList(ACCOUNT_ID, BALANCE), TABLE_METADATA, false);
+        new FilteredResult(
+            result, Arrays.asList(ACCOUNT_ID, BALANCE), TRANSACTION_TABLE_METADATA, false);
 
     // Act Assert
     assertThat(filteredResult.getPartitionKey()).isPresent();
@@ -379,7 +383,7 @@ public class FilteredResultTest {
             result,
             Arrays.asList(
                 ACCOUNT_ID, BALANCE, Attribute.VERSION, Attribute.BEFORE_PREFIX + BALANCE),
-            TABLE_METADATA,
+            TRANSACTION_TABLE_METADATA,
             true);
 
     // Act Assert
@@ -458,7 +462,8 @@ public class FilteredResultTest {
       withProjectionsForPartitionKey_ShouldFilterOutUnprojectedColumnsAndTransactionMetaColumns() {
     // Arrange
     FilteredResult filteredResult =
-        new FilteredResult(result, Collections.singletonList(ACCOUNT_ID), TABLE_METADATA, false);
+        new FilteredResult(
+            result, Collections.singletonList(ACCOUNT_ID), TRANSACTION_TABLE_METADATA, false);
 
     // Act Assert
     assertThat(filteredResult.getPartitionKey()).isPresent();
@@ -517,7 +522,8 @@ public class FilteredResultTest {
       withProjectionsForClusteringKey_ShouldFilterOutUnprojectedColumnsAndTransactionMetaColumns() {
     // Arrange
     FilteredResult filteredResult =
-        new FilteredResult(result, Collections.singletonList(ACCOUNT_TYPE), TABLE_METADATA, false);
+        new FilteredResult(
+            result, Collections.singletonList(ACCOUNT_TYPE), TRANSACTION_TABLE_METADATA, false);
 
     // Act Assert
     assertThat(catchThrowable(filteredResult::getPartitionKey))
@@ -576,7 +582,8 @@ public class FilteredResultTest {
       withProjectionsForNonPrimaryKey_ShouldFilterOutUnprojectedColumnsAndTransactionMetaColumns() {
     // Arrange
     FilteredResult filteredResult =
-        new FilteredResult(result, Collections.singletonList(BALANCE), TABLE_METADATA, false);
+        new FilteredResult(
+            result, Collections.singletonList(BALANCE), TRANSACTION_TABLE_METADATA, false);
 
     // Act Assert
     assertThat(catchThrowable(filteredResult::getPartitionKey))
@@ -628,12 +635,79 @@ public class FilteredResultTest {
   }
 
   @Test
+  public void getColumns_WithoutProjections_ShouldReturnColumnsOtherThanTransactionMetaColumns() {
+    // Arrange
+    FilteredResult filteredResult =
+        new FilteredResult(result, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false);
+
+    // Act Assert
+    assertThat(filteredResult.getColumns())
+        .isEqualTo(
+            ImmutableMap.of(
+                ACCOUNT_ID,
+                ACCOUNT_ID_VALUE,
+                ACCOUNT_TYPE,
+                ACCOUNT_TYPE_VALUE,
+                BALANCE,
+                BALANCE_VALUE));
+  }
+
+  @Test
+  public void getColumns_WithProjections_ShouldReturnOnlyProjectedColumns() {
+    // Arrange
+    FilteredResult filteredResult =
+        new FilteredResult(
+            result, Arrays.asList(BALANCE, Attribute.ID), TRANSACTION_TABLE_METADATA, false);
+
+    // Act Assert
+    assertThat(filteredResult.getColumns()).isEqualTo(ImmutableMap.of(BALANCE, BALANCE_VALUE));
+  }
+
+  @Test
+  public void withoutProjections_ResultWithoutSomeColumnsGiven_ShouldContainOnlyColumnsOfResult() {
+    // Arrange
+    Result resultWithoutBalance =
+        new ResultImpl(
+            ImmutableMap.of(
+                ACCOUNT_ID,
+                ACCOUNT_ID_VALUE,
+                ACCOUNT_TYPE,
+                ACCOUNT_TYPE_VALUE,
+                Attribute.ID,
+                ID_VALUE),
+            TABLE_METADATA);
+    FilteredResult filteredResult =
+        new FilteredResult(
+            resultWithoutBalance, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false);
+
+    // Act Assert
+    assertThat(filteredResult.getContainedColumnNames()).containsOnly(ACCOUNT_ID, ACCOUNT_TYPE);
+    assertThat(filteredResult.contains(BALANCE)).isFalse();
+    assertThatThrownBy(() -> filteredResult.getInt(BALANCE))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  public void withProjections_ColumnNotInResultProjected_ShouldNotContainColumn() {
+    // Arrange
+    FilteredResult filteredResult =
+        new FilteredResult(
+            result, Arrays.asList(BALANCE, "unknown"), TRANSACTION_TABLE_METADATA, false);
+
+    // Act Assert
+    assertThat(filteredResult.getContainedColumnNames()).containsOnly(BALANCE);
+    assertThat(filteredResult.contains("unknown")).isFalse();
+    assertThatThrownBy(() -> filteredResult.getInt("unknown"))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
   public void equals_SameResultGiven_WithoutProjections_ShouldReturnTrue() {
     // Arrange
     FilteredResult filteredResult =
-        new FilteredResult(result, Collections.emptyList(), TABLE_METADATA, false);
+        new FilteredResult(result, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false);
     FilteredResult anotherFilterResult =
-        new FilteredResult(result, Collections.emptyList(), TABLE_METADATA, false);
+        new FilteredResult(result, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false);
 
     // Act
     boolean isEqual = filteredResult.equals(anotherFilterResult);
@@ -646,12 +720,12 @@ public class FilteredResultTest {
   public void equals_DifferentResiltGiven_WithoutProjections_ShouldReturnFalse() {
     // Arrange
     FilteredResult filteredResult =
-        new FilteredResult(result, Collections.emptyList(), TABLE_METADATA, false);
+        new FilteredResult(result, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false);
     FilteredResult anotherFilterResult =
         new FilteredResult(
             new ResultImpl(Collections.emptyMap(), TABLE_METADATA),
             Collections.emptyList(),
-            TABLE_METADATA,
+            TRANSACTION_TABLE_METADATA,
             false);
 
     // Act
@@ -665,9 +739,11 @@ public class FilteredResultTest {
   public void equals_SameResultGiven_WithProjections_ShouldReturnTrue() {
     // Arrange
     FilteredResult filteredResult =
-        new FilteredResult(result, Collections.singletonList(BALANCE), TABLE_METADATA, false);
+        new FilteredResult(
+            result, Collections.singletonList(BALANCE), TRANSACTION_TABLE_METADATA, false);
     FilteredResult anotherFilterResult =
-        new FilteredResult(result, Collections.singletonList(BALANCE), TABLE_METADATA, false);
+        new FilteredResult(
+            result, Collections.singletonList(BALANCE), TRANSACTION_TABLE_METADATA, false);
 
     // Act
     boolean isEqual = filteredResult.equals(anotherFilterResult);
@@ -680,7 +756,7 @@ public class FilteredResultTest {
   public void equals_ResultImplWithSameValuesGiven_WithoutProjections_ShouldReturnTrue() {
     // Arrange
     Result filteredResult =
-        new FilteredResult(result, Collections.emptyList(), TABLE_METADATA, false);
+        new FilteredResult(result, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false);
     Result anotherResult =
         new ResultImpl(
             ImmutableMap.of(
@@ -703,7 +779,8 @@ public class FilteredResultTest {
   public void equals_ResultImplWithSameValuesGiven_WithProjections_ShouldReturnFalse() {
     // Arrange
     Result filteredResult =
-        new FilteredResult(result, Collections.singletonList(BALANCE), TABLE_METADATA, false);
+        new FilteredResult(
+            result, Collections.singletonList(BALANCE), TRANSACTION_TABLE_METADATA, false);
 
     // Act
     boolean isEqual = filteredResult.equals(result);
@@ -716,7 +793,8 @@ public class FilteredResultTest {
   public void equals_ResultImplWithDifferentValuesGiven_WithProjections_ShouldReturnTrue() {
     // Arrange
     Result filteredResult =
-        new FilteredResult(result, Collections.singletonList(BALANCE), TABLE_METADATA, false);
+        new FilteredResult(
+            result, Collections.singletonList(BALANCE), TRANSACTION_TABLE_METADATA, false);
     Result anotherResult = new ResultImpl(ImmutableMap.of(BALANCE, BALANCE_VALUE), TABLE_METADATA);
 
     // Act
