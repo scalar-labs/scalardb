@@ -590,4 +590,53 @@ public class PutBuilderTest {
     assertThat(put.getColumns().get("timestamptz").getTimestampTZValue())
         .isEqualTo(timestampTZWithSubMillis.truncatedTo(ChronoUnit.MILLIS));
   }
+
+  @Test
+  public void build_BuilderReusedAfterBuild_ShouldNotChangeBuiltPut() {
+    // Arrange
+    PutBuilder.BuildableFromExisting builder =
+        Put.newBuilder(
+            Put.newBuilder().table(TABLE_1).partitionKey(partitionKey1).intValue("c1", 1).build());
+
+    // Act
+    Put put1 = builder.build();
+    Put put2 = builder.partitionKey(partitionKey2).intValue("c1", 2).intValue("c2", 3).build();
+
+    // Assert
+    assertThat(put1)
+        .isEqualTo(
+            Put.newBuilder().table(TABLE_1).partitionKey(partitionKey1).intValue("c1", 1).build());
+    assertThat(put2)
+        .isEqualTo(
+            Put.newBuilder()
+                .table(TABLE_1)
+                .partitionKey(partitionKey2)
+                .intValue("c1", 2)
+                .intValue("c2", 3)
+                .build());
+  }
+
+  @Test
+  public void build_ValuesClearedAfterBuild_ShouldNotChangeBuiltPut() {
+    // Arrange
+    PutBuilder.BuildableFromExisting builder =
+        Put.newBuilder(
+            Put.newBuilder()
+                .table(TABLE_1)
+                .partitionKey(partitionKey1)
+                .intValue("c1", 1)
+                .intValue("c2", 2)
+                .build());
+
+    // Act
+    Put put1 = builder.build();
+    Put put2 = builder.clearValue("c1").build();
+    Put put3 = builder.clearValues().build();
+
+    // Assert
+    assertThat(put1.getColumns())
+        .isEqualTo(ImmutableMap.of("c1", IntColumn.of("c1", 1), "c2", IntColumn.of("c2", 2)));
+    assertThat(put2.getColumns()).isEqualTo(ImmutableMap.of("c2", IntColumn.of("c2", 2)));
+    assertThat(put3.getColumns()).isEmpty();
+  }
 }

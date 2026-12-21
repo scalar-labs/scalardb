@@ -37,7 +37,6 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import javax.annotation.Nullable;
 
@@ -95,7 +94,7 @@ public class PutBuilder {
           Values<Buildable>,
           ImplicitPreReadEnabled<Buildable>,
           InsertModeEnabled<Buildable> {
-    final Map<String, Column<?>> columns = new LinkedHashMap<>();
+    final BuilderColumns columns = new BuilderColumns();
     @Nullable Key clusteringKey;
     @Nullable com.scalar.db.api.Consistency consistency;
     final Map<String, String> attributes = new HashMap<>();
@@ -354,7 +353,7 @@ public class PutBuilder {
           consistency,
           ImmutableMap.copyOf(attributes),
           condition,
-          columns);
+          columns.share());
     }
   }
 

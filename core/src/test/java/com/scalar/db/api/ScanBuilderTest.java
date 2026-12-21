@@ -101,6 +101,27 @@ public class ScanBuilderTest {
   }
 
   @Test
+  public void buildScan_BuilderReusedAfterBuild_ShouldNotChangeBuiltScan() {
+    // Arrange
+    ScanBuilder.BuildableScan builder =
+        Scan.newBuilder()
+            .table(TABLE_1)
+            .partitionKey(partitionKey1)
+            .projection("c1")
+            .ordering(ordering1);
+
+    // Act
+    Scan scan1 = builder.build();
+    Scan scan2 = builder.projection("c2").ordering(ordering2).build();
+
+    // Assert
+    assertThat(scan1.getProjections()).containsExactly("c1");
+    assertThat(scan1.getOrderings()).containsExactly(ordering1);
+    assertThat(scan2.getProjections()).containsExactly("c1", "c2");
+    assertThat(scan2.getOrderings()).containsExactly(ordering1, ordering2);
+  }
+
+  @Test
   public void buildScan_ScanWithAllParameters_ShouldBuildScanCorrectly() {
     // Arrange Act
     Scan scan =
