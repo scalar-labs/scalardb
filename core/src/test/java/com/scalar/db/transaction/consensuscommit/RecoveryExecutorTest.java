@@ -51,6 +51,8 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneOffset;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -244,6 +246,14 @@ public class RecoveryExecutorTest {
             .put(BEFORE_VERSION, IntColumn.ofNull(BEFORE_VERSION))
             .build();
     return new TransactionResult(new ResultImpl(columns, TABLE_METADATA));
+  }
+
+  private TransactionResult prepareResultInOrderOfTableMetadata(TransactionState state) {
+    Map<String, Column<?>> columns = new HashMap<>(prepareResult(state).getColumns());
+    columns.put(COMMITTED_AT, BigIntColumn.ofNull(COMMITTED_AT));
+    ImmutableMap.Builder<String, Column<?>> builder = ImmutableMap.builder();
+    TABLE_METADATA.getColumnNames().forEach(name -> builder.put(name, columns.get(name)));
+    return new TransactionResult(new ResultImpl(builder.build(), TABLE_METADATA));
   }
 
   private TransactionResult prepareRolledBackResult() {
@@ -999,6 +1009,62 @@ public class RecoveryExecutorTest {
     assertThat(result.recoveredResult).hasValue(prepareRolledForwardResult());
     assertThat(result.rolledBack).isFalse();
     verify(recovery).tryRecover(eq(selection), eq(transactionResult), eq(Optional.of(commitState)));
+  }
+
+  @Test
+  public void
+      execute_ReturnLatestResultAndRecoverType_CoordinatorStateIsAborted_ShouldReturnResultWithColumnsInOrderOfTableMetadata()
+          throws Exception {
+    // Arrange
+    TransactionResult transactionResult =
+        prepareResultInOrderOfTableMetadata(TransactionState.PREPARED);
+    CoordinatorStateAccessor.State state =
+        new CoordinatorStateAccessor.State(
+            ANY_ID_2, TransactionState.ABORTED, System.currentTimeMillis());
+    when(coordinator.getState(ANY_ID_2)).thenReturn(Optional.of(state));
+
+    // Act
+    RecoveryExecutor.Result result =
+        executor.execute(
+            snapshotKey,
+            selection,
+            transactionResult,
+            ANY_ID_3,
+            RecoveryExecutor.RecoveryType.RETURN_LATEST_RESULT_AND_RECOVER);
+    result.recoveryFuture.get();
+
+    // Assert
+    assertThat(result.recoveredResult).isPresent();
+    assertThat(result.recoveredResult.get().getColumns().keySet())
+        .containsExactlyElementsOf(TABLE_METADATA.getColumnNames());
+  }
+
+  @Test
+  public void
+      execute_ReturnLatestResultAndRecoverType_CoordinatorStateIsCommitted_ShouldReturnResultWithColumnsInOrderOfTableMetadata()
+          throws Exception {
+    // Arrange
+    TransactionResult transactionResult =
+        prepareResultInOrderOfTableMetadata(TransactionState.PREPARED);
+    CoordinatorStateAccessor.State state =
+        new CoordinatorStateAccessor.State(
+            ANY_ID_2, TransactionState.COMMITTED, System.currentTimeMillis());
+    when(coordinator.getState(ANY_ID_2)).thenReturn(Optional.of(state));
+
+    // Act
+    RecoveryExecutor.Result result =
+        executor.execute(
+            snapshotKey,
+            selection,
+            transactionResult,
+            ANY_ID_3,
+            RecoveryExecutor.RecoveryType.RETURN_LATEST_RESULT_AND_RECOVER);
+    result.recoveryFuture.get();
+
+    // Assert
+    assertThat(result.recoveredResult).isPresent();
+    assertThat(result.recoveredResult.get().getColumns().keySet())
+        .containsExactlyElementsOf(TABLE_METADATA.getColumnNames());
   }
 
   @Test
