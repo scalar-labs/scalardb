@@ -361,7 +361,7 @@ public class CrudHandlerTest {
         .isEqualTo(
             Optional.of(
                 new FilteredResult(
-                    expected.get(), Collections.emptyList(), TABLE_METADATA, false)));
+                    expected.get(), Collections.emptyList(), TRANSACTION_TABLE_METADATA, false)));
   }
 
   @Test
@@ -388,7 +388,7 @@ public class CrudHandlerTest {
         .isEqualTo(
             Optional.of(
                 new FilteredResult(
-                    expected.get(), Collections.emptyList(), TABLE_METADATA, false)));
+                    expected.get(), Collections.emptyList(), TRANSACTION_TABLE_METADATA, false)));
     verify(storage).get(getForStorage);
     verify(snapshot).putIntoReadSet(key, Optional.of((TransactionResult) expected.get()));
     verify(snapshot).putIntoGetSet(get, Optional.of((TransactionResult) expected.get()));
@@ -418,7 +418,7 @@ public class CrudHandlerTest {
         .isEqualTo(
             Optional.of(
                 new FilteredResult(
-                    expected.get(), Collections.emptyList(), TABLE_METADATA, false)));
+                    expected.get(), Collections.emptyList(), TRANSACTION_TABLE_METADATA, false)));
     verify(storage).get(getForStorage);
     verify(snapshot, never()).putIntoReadSet(any(), any());
     verify(snapshot).putIntoGetSet(get, Optional.of((TransactionResult) expected.get()));
@@ -449,7 +449,7 @@ public class CrudHandlerTest {
         .isEqualTo(
             Optional.of(
                 new FilteredResult(
-                    expected.get(), Collections.emptyList(), TABLE_METADATA, false)));
+                    expected.get(), Collections.emptyList(), TRANSACTION_TABLE_METADATA, false)));
     verify(storage).get(getForStorage);
     verify(snapshot, never()).putIntoReadSet(any(), any());
     verify(snapshot, never()).putIntoGetSet(any(), any());
@@ -480,7 +480,7 @@ public class CrudHandlerTest {
         .isEqualTo(
             Optional.of(
                 new FilteredResult(
-                    expected.get(), Collections.emptyList(), TABLE_METADATA, false)));
+                    expected.get(), Collections.emptyList(), TRANSACTION_TABLE_METADATA, false)));
     verify(storage).get(getForStorage);
     verify(snapshot, never()).putIntoReadSet(any(), any());
     verify(snapshot).putIntoGetSet(get, Optional.of((TransactionResult) expected.get()));
@@ -518,7 +518,7 @@ public class CrudHandlerTest {
         .isEqualTo(
             Optional.of(
                 new FilteredResult(
-                    expected.get(), Collections.emptyList(), TABLE_METADATA, false)));
+                    expected.get(), Collections.emptyList(), TRANSACTION_TABLE_METADATA, false)));
     verify(storage).get(getForStorage);
     verify(snapshot, never()).putIntoReadSet(any(), any());
     verify(snapshot).putIntoGetSet(get, Optional.of((TransactionResult) expected.get()));
@@ -549,7 +549,7 @@ public class CrudHandlerTest {
         .isEqualTo(
             Optional.of(
                 new FilteredResult(
-                    expected.get(), Collections.emptyList(), TABLE_METADATA, false)));
+                    expected.get(), Collections.emptyList(), TRANSACTION_TABLE_METADATA, false)));
     verify(storage).get(getForStorage);
     verify(snapshot).putIntoReadSet(key, Optional.of((TransactionResult) expected.get()));
     verify(snapshot, never()).putIntoGetSet(any(), any());
@@ -580,7 +580,7 @@ public class CrudHandlerTest {
         .isEqualTo(
             Optional.of(
                 new FilteredResult(
-                    expected.get(), Collections.emptyList(), TABLE_METADATA, false)));
+                    expected.get(), Collections.emptyList(), TRANSACTION_TABLE_METADATA, false)));
     verify(storage).get(getForStorage);
     verify(snapshot, never()).putIntoReadSet(any(), any());
     verify(snapshot, never()).putIntoGetSet(any(), any());
@@ -600,6 +600,7 @@ public class CrudHandlerTest {
 
     TransactionResult expected = mock(TransactionResult.class);
     when(expected.getContainedColumnNames()).thenReturn(Collections.singleton(ANY_NAME_1));
+    when(expected.contains(ANY_NAME_1)).thenReturn(true);
     when(expected.getAsObject(ANY_NAME_1)).thenReturn(ANY_TEXT_1);
 
     when(snapshot.getResult(key, get)).thenReturn(Optional.of(expected));
@@ -638,7 +639,8 @@ public class CrudHandlerTest {
     assertThat(actual)
         .isEqualTo(
             Optional.of(
-                new FilteredResult(expected, Collections.emptyList(), TABLE_METADATA, false)));
+                new FilteredResult(
+                    expected, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false)));
   }
 
   @Test
@@ -655,6 +657,7 @@ public class CrudHandlerTest {
 
     TransactionResult expected = mock(TransactionResult.class);
     when(expected.getContainedColumnNames()).thenReturn(Collections.singleton(ANY_NAME_1));
+    when(expected.contains(ANY_NAME_1)).thenReturn(true);
     when(expected.getAsObject(ANY_NAME_1)).thenReturn(ANY_TEXT_1);
 
     TransactionResult transactionResult = new TransactionResult(result);
@@ -696,7 +699,8 @@ public class CrudHandlerTest {
     assertThat(actual)
         .isEqualTo(
             Optional.of(
-                new FilteredResult(expected, Collections.emptyList(), TABLE_METADATA, false)));
+                new FilteredResult(
+                    expected, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false)));
   }
 
   @Test
@@ -713,6 +717,7 @@ public class CrudHandlerTest {
 
     TransactionResult expected = mock(TransactionResult.class);
     when(expected.getContainedColumnNames()).thenReturn(Collections.singleton(ANY_NAME_1));
+    when(expected.contains(ANY_NAME_1)).thenReturn(true);
     when(expected.getAsObject(ANY_NAME_1)).thenReturn(ANY_TEXT_1);
 
     TransactionResult transactionResult = new TransactionResult(result);
@@ -754,7 +759,8 @@ public class CrudHandlerTest {
     assertThat(actual)
         .isEqualTo(
             Optional.of(
-                new FilteredResult(expected, Collections.emptyList(), TABLE_METADATA, false)));
+                new FilteredResult(
+                    expected, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false)));
   }
 
   @Test
@@ -822,7 +828,7 @@ public class CrudHandlerTest {
         .isEqualTo(
             Optional.of(
                 new FilteredResult(
-                    expected.get(), Collections.emptyList(), TABLE_METADATA, false)));
+                    expected.get(), Collections.emptyList(), TRANSACTION_TABLE_METADATA, false)));
     assertThat(results1).isEqualTo(results2);
     verify(storage, never()).get(get);
     verify(storage).get(getForStorage);
@@ -857,7 +863,7 @@ public class CrudHandlerTest {
         .isEqualTo(
             Optional.of(
                 new FilteredResult(
-                    expected.get(), Collections.emptyList(), TABLE_METADATA, false)));
+                    expected.get(), Collections.emptyList(), TRANSACTION_TABLE_METADATA, false)));
     assertThat(results1).isEqualTo(results2);
   }
 
@@ -884,7 +890,7 @@ public class CrudHandlerTest {
         .isEqualTo(
             Optional.of(
                 new FilteredResult(
-                    expected.get(), Collections.emptyList(), TABLE_METADATA, false)));
+                    expected.get(), Collections.emptyList(), TRANSACTION_TABLE_METADATA, false)));
     assertThat(results1).isEqualTo(results2);
     verify(storage, never()).get(get);
     verify(storage).get(getForStorage);
@@ -1012,7 +1018,7 @@ public class CrudHandlerTest {
         .isEqualTo(
             Optional.of(
                 new FilteredResult(
-                    expected.get(), Collections.emptyList(), TABLE_METADATA, false)));
+                    expected.get(), Collections.emptyList(), TRANSACTION_TABLE_METADATA, false)));
     assertThat(results1).isEqualTo(results2);
   }
 
@@ -1073,7 +1079,7 @@ public class CrudHandlerTest {
         .isEqualTo(
             Optional.of(
                 new FilteredResult(
-                    expected.get(), Collections.emptyList(), TABLE_METADATA, false)));
+                    expected.get(), Collections.emptyList(), TRANSACTION_TABLE_METADATA, false)));
     assertThat(results2).isEqualTo(results1);
     verify(storage).get(getForStorage1);
     verify(storage).get(getForStorage2);
@@ -1114,7 +1120,9 @@ public class CrudHandlerTest {
             eq(scanType == ScanType.SCAN ? ImmutableSet.<Snapshot.Key>of() : ImmutableSet.of(key)));
     assertThat(results.size()).isEqualTo(1);
     assertThat(results.get(0))
-        .isEqualTo(new FilteredResult(expected, Collections.emptyList(), TABLE_METADATA, false));
+        .isEqualTo(
+            new FilteredResult(
+                expected, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
   }
 
   @ParameterizedTest
@@ -1146,7 +1154,9 @@ public class CrudHandlerTest {
     verify(snapshot, never()).verifyNoOverlap(any(), any(), any());
     assertThat(results.size()).isEqualTo(1);
     assertThat(results.get(0))
-        .isEqualTo(new FilteredResult(expected, Collections.emptyList(), TABLE_METADATA, false));
+        .isEqualTo(
+            new FilteredResult(
+                expected, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
   }
 
   @ParameterizedTest
@@ -1178,7 +1188,9 @@ public class CrudHandlerTest {
     verify(snapshot, never()).verifyNoOverlap(any(), any(), any());
     assertThat(results.size()).isEqualTo(1);
     assertThat(results.get(0))
-        .isEqualTo(new FilteredResult(expected, Collections.emptyList(), TABLE_METADATA, false));
+        .isEqualTo(
+            new FilteredResult(
+                expected, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
   }
 
   @ParameterizedTest
@@ -1211,7 +1223,9 @@ public class CrudHandlerTest {
     verify(snapshot, never()).verifyNoOverlap(any(), any(), any());
     assertThat(results.size()).isEqualTo(1);
     assertThat(results.get(0))
-        .isEqualTo(new FilteredResult(expected, Collections.emptyList(), TABLE_METADATA, false));
+        .isEqualTo(
+            new FilteredResult(
+                expected, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
   }
 
   @ParameterizedTest
@@ -1236,6 +1250,7 @@ public class CrudHandlerTest {
     TransactionResult recoveredResult = mock(TransactionResult.class);
 
     when(recoveredResult.getContainedColumnNames()).thenReturn(Collections.singleton(ANY_NAME_1));
+    when(recoveredResult.contains(ANY_NAME_1)).thenReturn(true);
     when(recoveredResult.getAsObject(ANY_NAME_1)).thenReturn(ANY_TEXT_1);
 
     @SuppressWarnings("unchecked")
@@ -1270,7 +1285,8 @@ public class CrudHandlerTest {
 
     assertThat(results)
         .containsExactly(
-            new FilteredResult(recoveredResult, Collections.emptyList(), TABLE_METADATA, false));
+            new FilteredResult(
+                recoveredResult, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
   }
 
   @ParameterizedTest
@@ -1295,6 +1311,7 @@ public class CrudHandlerTest {
     TransactionResult recoveredResult = mock(TransactionResult.class);
 
     when(recoveredResult.getContainedColumnNames()).thenReturn(Collections.singleton(ANY_NAME_1));
+    when(recoveredResult.contains(ANY_NAME_1)).thenReturn(true);
     when(recoveredResult.getAsObject(ANY_NAME_1)).thenReturn(ANY_TEXT_1);
 
     @SuppressWarnings("unchecked")
@@ -1328,7 +1345,8 @@ public class CrudHandlerTest {
 
     assertThat(results)
         .containsExactly(
-            new FilteredResult(recoveredResult, Collections.emptyList(), TABLE_METADATA, false));
+            new FilteredResult(
+                recoveredResult, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
   }
 
   @ParameterizedTest
@@ -1353,6 +1371,7 @@ public class CrudHandlerTest {
     TransactionResult recoveredResult = mock(TransactionResult.class);
 
     when(recoveredResult.getContainedColumnNames()).thenReturn(Collections.singleton(ANY_NAME_1));
+    when(recoveredResult.contains(ANY_NAME_1)).thenReturn(true);
     when(recoveredResult.getAsObject(ANY_NAME_1)).thenReturn(ANY_TEXT_1);
 
     @SuppressWarnings("unchecked")
@@ -1382,7 +1401,8 @@ public class CrudHandlerTest {
 
     assertThat(results)
         .containsExactly(
-            new FilteredResult(recoveredResult, Collections.emptyList(), TABLE_METADATA, false));
+            new FilteredResult(
+                recoveredResult, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
   }
 
   @ParameterizedTest
@@ -1418,7 +1438,9 @@ public class CrudHandlerTest {
     verify(snapshot).putIntoScanSet(scan, Maps.newLinkedHashMap(ImmutableMap.of(key, expected)));
     assertThat(results1.size()).isEqualTo(1);
     assertThat(results1.get(0))
-        .isEqualTo(new FilteredResult(expected, Collections.emptyList(), TABLE_METADATA, false));
+        .isEqualTo(
+            new FilteredResult(
+                expected, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
     assertThat(results1).isEqualTo(results2);
     verify(storage, never()).scan(scan);
     verify(storage).scan(scanForStorage);
@@ -1451,7 +1473,9 @@ public class CrudHandlerTest {
     // Assert
     assertThat(results1.size()).isEqualTo(1);
     assertThat(results1.get(0))
-        .isEqualTo(new FilteredResult(expected, Collections.emptyList(), TABLE_METADATA, false));
+        .isEqualTo(
+            new FilteredResult(
+                expected, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
     assertThat(results1).isEqualTo(results2);
 
     verify(scanner).close();
@@ -1646,7 +1670,8 @@ public class CrudHandlerTest {
     assertThat(results.size()).isEqualTo(1);
     assertThat(results.get(0))
         .isEqualTo(
-            new FilteredResult(transactionResult, Collections.emptyList(), TABLE_METADATA, false));
+            new FilteredResult(
+                transactionResult, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
   }
 
   @ParameterizedTest
@@ -1675,6 +1700,7 @@ public class CrudHandlerTest {
     TransactionResult recoveredResult = mock(TransactionResult.class);
 
     when(recoveredResult.getContainedColumnNames()).thenReturn(Collections.singleton(ANY_NAME_4));
+    when(recoveredResult.contains(ANY_NAME_4)).thenReturn(true);
     when(recoveredResult.getAsObject(ANY_NAME_4)).thenReturn(ANY_INT_1);
     when(recoveredResult.getColumns())
         .thenReturn(ImmutableMap.of(ANY_NAME_4, IntColumn.of(ANY_NAME_4, ANY_INT_1)));
@@ -1713,7 +1739,8 @@ public class CrudHandlerTest {
 
     assertThat(results)
         .containsExactly(
-            new FilteredResult(recoveredResult, Collections.emptyList(), TABLE_METADATA, false));
+            new FilteredResult(
+                recoveredResult, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
   }
 
   @ParameterizedTest
@@ -1742,6 +1769,7 @@ public class CrudHandlerTest {
     TransactionResult recoveredResult = mock(TransactionResult.class);
 
     when(recoveredResult.getContainedColumnNames()).thenReturn(Collections.singleton(ANY_NAME_4));
+    when(recoveredResult.contains(ANY_NAME_4)).thenReturn(true);
     when(recoveredResult.getAsObject(ANY_NAME_4)).thenReturn(ANY_INT_2);
     when(recoveredResult.getColumns())
         .thenReturn(ImmutableMap.of(ANY_NAME_4, IntColumn.of(ANY_NAME_4, ANY_INT_2)));
@@ -1812,10 +1840,12 @@ public class CrudHandlerTest {
     assertThat(results).hasSize(2);
     assertThat(results.get(0))
         .isEqualTo(
-            new FilteredResult(transactionResult1, Collections.emptyList(), TABLE_METADATA, false));
+            new FilteredResult(
+                transactionResult1, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
     assertThat(results.get(1))
         .isEqualTo(
-            new FilteredResult(transactionResult2, Collections.emptyList(), TABLE_METADATA, false));
+            new FilteredResult(
+                transactionResult2, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
 
     verify(storage).scan(scanForStorage);
     verify(storage, never()).scan(Scan.newBuilder(scanForStorage).limit(0).build());
@@ -1892,14 +1922,16 @@ public class CrudHandlerTest {
 
     TransactionResult recoveredResult1 = mock(TransactionResult.class);
     when(recoveredResult1.getContainedColumnNames()).thenReturn(Collections.singleton(ANY_NAME_3));
+    when(recoveredResult1.contains(ANY_NAME_3)).thenReturn(true);
     when(recoveredResult1.getAsObject(ANY_NAME_3)).thenReturn(ANY_TEXT_3);
     when(recoveredResult1.getColumns())
         .thenReturn(ImmutableMap.of(ANY_NAME_3, TextColumn.of(ANY_NAME_3, ANY_TEXT_3)));
 
     TransactionResult recoveredResult2 = mock(TransactionResult.class);
-    when(recoveredResult1.getContainedColumnNames()).thenReturn(Collections.singleton(ANY_NAME_3));
-    when(recoveredResult1.getAsObject(ANY_NAME_3)).thenReturn(ANY_TEXT_4);
-    when(recoveredResult1.getColumns())
+    when(recoveredResult2.getContainedColumnNames()).thenReturn(Collections.singleton(ANY_NAME_3));
+    when(recoveredResult2.contains(ANY_NAME_3)).thenReturn(true);
+    when(recoveredResult2.getAsObject(ANY_NAME_3)).thenReturn(ANY_TEXT_4);
+    when(recoveredResult2.getColumns())
         .thenReturn(ImmutableMap.of(ANY_NAME_3, TextColumn.of(ANY_NAME_3, ANY_TEXT_4)));
 
     @SuppressWarnings("unchecked")
@@ -1961,8 +1993,10 @@ public class CrudHandlerTest {
 
     assertThat(results)
         .containsExactly(
-            new FilteredResult(recoveredResult1, Collections.emptyList(), TABLE_METADATA, false),
-            new FilteredResult(recoveredResult2, Collections.emptyList(), TABLE_METADATA, false));
+            new FilteredResult(
+                recoveredResult1, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false),
+            new FilteredResult(
+                recoveredResult2, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
   }
 
   @ParameterizedTest
@@ -1988,8 +2022,9 @@ public class CrudHandlerTest {
     // Assert
     assertThat(results)
         .containsExactly(
-            new FilteredResult(result1, Collections.emptyList(), TABLE_METADATA, false),
-            new FilteredResult(result2, Collections.emptyList(), TABLE_METADATA, false));
+            new FilteredResult(result1, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false),
+            new FilteredResult(
+                result2, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
     verify(snapshot).putIntoReadSet(key1, Optional.of(result1));
     verify(snapshot).putIntoReadSet(key2, Optional.of(result2));
     verify(snapshot, times(2)).putIntoReadSet(any(), any());
@@ -2045,8 +2080,9 @@ public class CrudHandlerTest {
     // Assert
     assertThat(results)
         .containsExactly(
-            new FilteredResult(result2, Collections.emptyList(), TABLE_METADATA, false),
-            new FilteredResult(result3, Collections.emptyList(), TABLE_METADATA, false));
+            new FilteredResult(result2, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false),
+            new FilteredResult(
+                result3, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
     verify(recoveryExecutor).execute(any(), any(), any(), any(), any());
     verify(snapshot).putIntoReadSet(key2, Optional.of(result2));
     verify(snapshot).putIntoReadSet(key3, Optional.of(result3));
@@ -2112,8 +2148,9 @@ public class CrudHandlerTest {
     // Assert
     assertThat(results)
         .containsExactly(
-            new FilteredResult(result2, Collections.emptyList(), TABLE_METADATA, false),
-            new FilteredResult(result3, Collections.emptyList(), TABLE_METADATA, false));
+            new FilteredResult(result2, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false),
+            new FilteredResult(
+                result3, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
     verify(snapshot).putIntoReadSet(key2, Optional.of(result2));
     verify(snapshot).putIntoReadSet(key3, Optional.of(result3));
     verify(snapshot, times(2)).putIntoReadSet(any(), any());
@@ -2162,8 +2199,9 @@ public class CrudHandlerTest {
     // Assert
     assertThat(results)
         .containsExactly(
-            new FilteredResult(result1, Collections.emptyList(), TABLE_METADATA, false),
-            new FilteredResult(result2, Collections.emptyList(), TABLE_METADATA, false));
+            new FilteredResult(result1, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false),
+            new FilteredResult(
+                result2, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
     verify(snapshot).putIntoReadSet(key1, Optional.of(result1));
     verify(snapshot).putIntoReadSet(key2, Optional.of(result2));
     verify(snapshot, times(2)).putIntoReadSet(any(), any());
@@ -2246,8 +2284,9 @@ public class CrudHandlerTest {
     // Assert
     assertThat(results)
         .containsExactly(
-            new FilteredResult(result2, Collections.emptyList(), TABLE_METADATA, false),
-            new FilteredResult(result3, Collections.emptyList(), TABLE_METADATA, false));
+            new FilteredResult(result2, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false),
+            new FilteredResult(
+                result3, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
     verify(recoveryExecutor).execute(any(), any(), any(), any(), any());
 
     // The probe returned fewer records than the limit, so it read every record in the range, and
@@ -2300,8 +2339,10 @@ public class CrudHandlerTest {
     // Assert
     assertThat(results)
         .containsExactly(
-            new FilteredResult(result2New, Collections.emptyList(), TABLE_METADATA, false),
-            new FilteredResult(result3, Collections.emptyList(), TABLE_METADATA, false));
+            new FilteredResult(
+                result2New, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false),
+            new FilteredResult(
+                result3, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
     verify(snapshot).putIntoReadSet(key2, Optional.of(result2New));
     verify(snapshot).putIntoReadSet(key3, Optional.of(result3));
     verify(snapshot, times(2)).putIntoReadSet(any(), any());
@@ -2350,8 +2391,9 @@ public class CrudHandlerTest {
     // Assert
     assertThat(results)
         .containsExactly(
-            new FilteredResult(result2, Collections.emptyList(), TABLE_METADATA, false),
-            new FilteredResult(result3, Collections.emptyList(), TABLE_METADATA, false));
+            new FilteredResult(result2, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false),
+            new FilteredResult(
+                result3, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
     verify(recoveryExecutor).execute(any(), any(), any(), any(), any());
     InOrder storageInOrder = inOrder(storage);
     storageInOrder.verify(storage).scan(probeScanForStorage);
@@ -2460,7 +2502,9 @@ public class CrudHandlerTest {
 
       // Assert
       assertThat(first)
-          .hasValue(new FilteredResult(result1, Collections.emptyList(), TABLE_METADATA, false));
+          .hasValue(
+              new FilteredResult(
+                  result1, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
       // The probe has read all three records, but only the returned one is in the read set
       assertThat(storageScanners).hasSize(1);
       verify(snapshot).putIntoReadSet(key1, Optional.of(result1));
@@ -2656,7 +2700,9 @@ public class CrudHandlerTest {
     verify(snapshot).verifyNoOverlap(scan, ImmutableMap.of(key1, txResult1), ImmutableSet.of(key1));
 
     assertThat(actualResult)
-        .hasValue(new FilteredResult(txResult1, Collections.emptyList(), TABLE_METADATA, false));
+        .hasValue(
+            new FilteredResult(
+                txResult1, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
   }
 
   @Test
@@ -2818,7 +2864,9 @@ public class CrudHandlerTest {
     verify(snapshot, never()).verifyNoOverlap(any(), any(), any());
 
     assertThat(actualResult)
-        .hasValue(new FilteredResult(txResult1, Collections.emptyList(), TABLE_METADATA, false));
+        .hasValue(
+            new FilteredResult(
+                txResult1, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
   }
 
   @Test
@@ -2853,7 +2901,9 @@ public class CrudHandlerTest {
     verify(snapshot, never()).verifyNoOverlap(any(), any(), any());
 
     assertThat(actualResult)
-        .hasValue(new FilteredResult(txResult1, Collections.emptyList(), TABLE_METADATA, false));
+        .hasValue(
+            new FilteredResult(
+                txResult1, Collections.emptyList(), TRANSACTION_TABLE_METADATA, false));
   }
 
   @Test
@@ -3365,6 +3415,7 @@ public class CrudHandlerTest {
     TransactionResult recoveredResult = mock(TransactionResult.class);
 
     when(recoveredResult.getContainedColumnNames()).thenReturn(Collections.singleton(ANY_NAME_4));
+    when(recoveredResult.contains(ANY_NAME_4)).thenReturn(true);
     when(recoveredResult.getAsObject(ANY_NAME_4)).thenReturn(ANY_INT_1);
     when(recoveredResult.getColumns())
         .thenReturn(ImmutableMap.of(ANY_NAME_4, IntColumn.of(ANY_NAME_4, ANY_INT_1)));
@@ -3429,6 +3480,7 @@ public class CrudHandlerTest {
     TransactionResult recoveredResult = mock(TransactionResult.class);
 
     when(recoveredResult.getContainedColumnNames()).thenReturn(Collections.singleton(ANY_NAME_4));
+    when(recoveredResult.contains(ANY_NAME_4)).thenReturn(true);
     when(recoveredResult.getAsObject(ANY_NAME_4)).thenReturn(ANY_INT_2);
     when(recoveredResult.getColumns())
         .thenReturn(ImmutableMap.of(ANY_NAME_4, IntColumn.of(ANY_NAME_4, ANY_INT_2)));
@@ -3725,21 +3777,25 @@ public class CrudHandlerTest {
     Result result1 = mock(Result.class);
     when(result1.getInt(Attribute.STATE)).thenReturn(TransactionState.COMMITTED.get());
     when(result1.getContainedColumnNames()).thenReturn(Collections.singleton(ANY_NAME_1));
+    when(result1.contains(ANY_NAME_1)).thenReturn(true);
     when(result1.getAsObject(ANY_NAME_1)).thenReturn(ANY_TEXT_1);
 
     Result result2 = mock(Result.class);
     when(result2.getInt(Attribute.STATE)).thenReturn(TransactionState.COMMITTED.get());
     when(result2.getContainedColumnNames()).thenReturn(Collections.singleton(ANY_NAME_1));
+    when(result2.contains(ANY_NAME_1)).thenReturn(true);
     when(result2.getAsObject(ANY_NAME_1)).thenReturn(ANY_TEXT_2);
 
     Result result3 = mock(Result.class);
     when(result3.getInt(Attribute.STATE)).thenReturn(TransactionState.COMMITTED.get());
     when(result3.getContainedColumnNames()).thenReturn(Collections.singleton(ANY_NAME_1));
+    when(result3.contains(ANY_NAME_1)).thenReturn(true);
     when(result3.getAsObject(ANY_NAME_1)).thenReturn(ANY_TEXT_3);
 
     Result result4 = mock(Result.class);
     when(result4.getInt(Attribute.STATE)).thenReturn(TransactionState.COMMITTED.get());
     when(result4.getContainedColumnNames()).thenReturn(Collections.singleton(ANY_NAME_1));
+    when(result4.contains(ANY_NAME_1)).thenReturn(true);
     when(result4.getAsObject(ANY_NAME_1)).thenReturn(ANY_TEXT_4);
 
     when(storage.get(get1)).thenReturn(Optional.of(result1));
@@ -5215,7 +5271,8 @@ public class CrudHandlerTest {
     assertThat(actual)
         .isEqualTo(
             Optional.of(
-                new FilteredResult(cached.get(), Collections.emptyList(), TABLE_METADATA, false)));
+                new FilteredResult(
+                    cached.get(), Collections.emptyList(), TRANSACTION_TABLE_METADATA, false)));
     verify(storage, never()).scan(any(Scan.class));
     verify(storage, never()).get(any(Get.class));
   }
