@@ -4,7 +4,6 @@ import static com.google.common.base.Preconditions.checkNotNull;
 
 import com.google.common.base.MoreObjects;
 import com.google.common.collect.ImmutableMap;
-import com.google.common.collect.ImmutableSet;
 import com.scalar.db.api.PutBuilder.BuildableFromExisting;
 import com.scalar.db.api.PutBuilder.Namespace;
 import com.scalar.db.common.CoreError;
@@ -27,6 +26,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -541,10 +541,10 @@ public class Put extends Mutation {
    * <p>This method is primarily for internal use. Breaking changes can and will be introduced to
    * this method. Users should not depend on it.
    *
-   * @return a map of {@code Column}s
+   * @return an unmodifiable view of the map of {@code Column}s
    */
   public Map<String, Column<?>> getColumns() {
-    return ImmutableMap.copyOf(columns);
+    return Collections.unmodifiableMap(columns);
   }
 
   /**
@@ -767,10 +767,10 @@ public class Put extends Mutation {
   /**
    * Returns a set of the contained column names for the values added to the list of put values.
    *
-   * @return a set of the contained column names
+   * @return an unmodifiable view of the set of the contained column names
    */
   public Set<String> getContainedColumnNames() {
-    return ImmutableSet.copyOf(columns.keySet());
+    return Collections.unmodifiableSet(columns.keySet());
   }
 
   private void checkIfExists(String name) {
