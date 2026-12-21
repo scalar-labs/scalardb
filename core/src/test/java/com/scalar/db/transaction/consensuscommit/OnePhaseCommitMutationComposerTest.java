@@ -47,9 +47,14 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneOffset;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
@@ -235,6 +240,36 @@ public class OnePhaseCommitMutationComposerTest {
     return new TransactionResult(new ResultImpl(columns, TABLE_METADATA));
   }
 
+  private TransactionResult prepareResultWithBeforeImage(
+      String id, boolean beforeImageDeemedAsCommitted) {
+    Map<String, Column<?>> columns = new HashMap<>(prepareInitialResult(id).getColumns());
+    Stream.of(
+            IntColumn.of(BEFORE_PREFIX + ANY_NAME_3, ANY_INT),
+            BooleanColumn.of(BEFORE_PREFIX + ANY_NAME_4, false),
+            BigIntColumn.of(BEFORE_PREFIX + ANY_NAME_5, ANY_BIGINT),
+            FloatColumn.of(BEFORE_PREFIX + ANY_NAME_6, ANY_FLOAT),
+            DoubleColumn.of(BEFORE_PREFIX + ANY_NAME_7, ANY_DOUBLE),
+            TextColumn.of(BEFORE_PREFIX + ANY_NAME_8, ANY_TEXT_3),
+            BlobColumn.of(BEFORE_PREFIX + ANY_NAME_9, ANY_BLOB),
+            DateColumn.of(BEFORE_PREFIX + ANY_NAME_10, ANY_DATE),
+            TimeColumn.of(BEFORE_PREFIX + ANY_NAME_11, ANY_TIME),
+            TimestampColumn.of(BEFORE_PREFIX + ANY_NAME_12, ANY_TIMESTAMP),
+            TimestampTZColumn.of(BEFORE_PREFIX + ANY_NAME_13, ANY_TIMESTAMPTZ))
+        .forEach(column -> columns.put(column.getName(), column));
+    if (beforeImageDeemedAsCommitted) {
+      // The before image of a record deemed as committed has no transaction metadata except the
+      // version, which is 0
+      columns.put(BEFORE_VERSION, IntColumn.of(BEFORE_VERSION, 0));
+    } else {
+      columns.put(BEFORE_ID, TextColumn.of(BEFORE_ID, ANY_ID_2));
+      columns.put(BEFORE_STATE, IntColumn.of(BEFORE_STATE, TransactionState.COMMITTED.get()));
+      columns.put(BEFORE_VERSION, IntColumn.of(BEFORE_VERSION, 1));
+      columns.put(BEFORE_PREPARED_AT, BigIntColumn.of(BEFORE_PREPARED_AT, ANY_TIME_MILLIS_1));
+      columns.put(BEFORE_COMMITTED_AT, BigIntColumn.of(BEFORE_COMMITTED_AT, ANY_TIME_MILLIS_2));
+    }
+    return new TransactionResult(new ResultImpl(columns, TABLE_METADATA));
+  }
+
   @Test
   public void add_PutAndNullResultGiven_ShouldComposeCorrectly() throws Exception {
     // Arrange
@@ -298,6 +333,38 @@ public class OnePhaseCommitMutationComposerTest {
     // Arrange
     Put put = preparePut();
     TransactionResult result = prepareInitialResult(ANY_ID_1);
+
+    // Act
+    composer.add(put, result);
+
+    // Assert
+    List<Mutation> mutations = composer.get();
+    assertThat(mutations).hasSize(1);
+    assertThat(mutations.get(0))
+        .isEqualTo(
+            Put.newBuilder()
+                .namespace(ANY_NAMESPACE_NAME)
+                .table(ANY_TABLE_NAME)
+                .partitionKey(Key.ofText(ANY_NAME_1, ANY_TEXT_1))
+                .clusteringKey(Key.ofText(ANY_NAME_2, ANY_TEXT_2))
+                .intValue(ANY_NAME_3, ANY_INT)
+                .textValue(ID, ANY_ID_2)
+                .intValue(STATE, TransactionState.COMMITTED.get())
+                .bigIntValue(PREPARED_AT, ANY_TIME_MILLIS_3)
+                .bigIntValue(COMMITTED_AT, ANY_TIME_MILLIS_3)
+                .intValue(VERSION, 2) // Incremented version
+                .condition(putIf(column(ID).isEqualToText(ANY_ID_1)).build())
+                .consistency(Consistency.LINEARIZABLE)
+                .build());
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  public void add_PutAndExistingCommittedResultWithBeforeImage_ShouldComposeCorrectly(
+      boolean beforeImageDeemedAsCommitted) throws Exception {
+    // Arrange
+    Put put = preparePut();
+    TransactionResult result = prepareResultWithBeforeImage(ANY_ID_1, beforeImageDeemedAsCommitted);
 
     // Act
     composer.add(put, result);
@@ -395,22 +462,6 @@ public class OnePhaseCommitMutationComposerTest {
                 .bigIntValue(PREPARED_AT, ANY_TIME_MILLIS_3)
                 .bigIntValue(COMMITTED_AT, ANY_TIME_MILLIS_3)
                 .intValue(VERSION, 1) // The first version
-                .textValue(BEFORE_ID, null)
-                .intValue(BEFORE_STATE, null)
-                .intValue(BEFORE_VERSION, null)
-                .bigIntValue(BEFORE_PREPARED_AT, null)
-                .bigIntValue(BEFORE_COMMITTED_AT, null)
-                .intValue(BEFORE_PREFIX + ANY_NAME_3, null)
-                .booleanValue(BEFORE_PREFIX + ANY_NAME_4, null)
-                .bigIntValue(BEFORE_PREFIX + ANY_NAME_5, null)
-                .floatValue(BEFORE_PREFIX + ANY_NAME_6, null)
-                .doubleValue(BEFORE_PREFIX + ANY_NAME_7, null)
-                .textValue(BEFORE_PREFIX + ANY_NAME_8, null)
-                .blobValue(BEFORE_PREFIX + ANY_NAME_9, (byte[]) null)
-                .dateValue(BEFORE_PREFIX + ANY_NAME_10, null)
-                .timeValue(BEFORE_PREFIX + ANY_NAME_11, null)
-                .timestampValue(BEFORE_PREFIX + ANY_NAME_12, null)
-                .timestampTZValue(BEFORE_PREFIX + ANY_NAME_13, null)
                 .condition(putIf(column(ID).isNullText()).build())
                 .consistency(Consistency.LINEARIZABLE)
                 .build());
