@@ -37,7 +37,6 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import javax.annotation.Nullable;
 
@@ -94,7 +93,7 @@ public class UpdateBuilder {
           Attribute<Buildable>,
           AbacReadTagAttribute<Buildable>,
           AbacWriteTagAttribute<Buildable> {
-    final Map<String, Column<?>> columns = new LinkedHashMap<>();
+    final BuilderColumns columns = new BuilderColumns();
     @Nullable Key clusteringKey;
     @Nullable MutationCondition condition;
     final Map<String, String> attributes = new HashMap<>();
@@ -280,7 +279,7 @@ public class UpdateBuilder {
           clusteringKey,
           ImmutableMap.copyOf(attributes),
           condition,
-          ImmutableMap.copyOf(columns));
+          columns.share());
     }
   }
 
@@ -302,7 +301,7 @@ public class UpdateBuilder {
           update.forTable().orElse(null),
           update.getPartitionKey());
       this.clusteringKey = update.getClusteringKey().orElse(null);
-      this.columns.putAll(update.getColumns());
+      this.columns.set(update.columns);
       this.condition = update.getCondition().orElse(null);
       this.attributes.putAll(update.getAttributes());
     }
