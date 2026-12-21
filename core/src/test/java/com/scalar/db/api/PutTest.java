@@ -36,6 +36,7 @@ import java.time.LocalTime;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.assertj.core.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -447,6 +448,18 @@ public class PutTest {
     // Act Assert
     Map<String, Column<?>> values = put.getColumns();
     assertThatThrownBy(() -> values.put(ANY_NAME_3, TextColumn.of(ANY_NAME_3, ANY_TEXT_3)))
+        .isInstanceOf(UnsupportedOperationException.class);
+  }
+
+  @Test
+  public void getContainedColumnNames_TryToModifyReturned_ShouldThrowException() {
+    // Arrange
+    Put put = preparePut();
+    put.withValue(TextColumn.of(ANY_NAME_1, ANY_TEXT_1));
+
+    // Act Assert
+    Set<String> names = put.getContainedColumnNames();
+    assertThatThrownBy(() -> names.remove(ANY_NAME_1))
         .isInstanceOf(UnsupportedOperationException.class);
   }
 
