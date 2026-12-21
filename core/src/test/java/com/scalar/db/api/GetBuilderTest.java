@@ -137,6 +137,23 @@ public class GetBuilderTest {
   }
 
   @Test
+  public void buildGet_WithAttributesSpecifiedBeforeWhere_ShouldBuildGetWithAttributes() {
+    // Arrange Act
+    Get actual =
+        Get.newBuilder()
+            .table(TABLE_1)
+            .partitionKey(partitionKey1)
+            .attribute("a1", "v1")
+            .attributes(ImmutableMap.of("a2", "v2"))
+            .where(ConditionBuilder.column("c1").isEqualToInt(1))
+            .and(ConditionBuilder.column("c2").isEqualToInt(2))
+            .build();
+
+    // Assert
+    assertThat(actual.getAttributes()).isEqualTo(ImmutableMap.of("a1", "v1", "a2", "v2"));
+  }
+
+  @Test
   public void buildGet_WithConjunctiveNormalForm_ShouldBuildGetWithConditionsCorrectly() {
     // Arrange Act
     Get get1 =

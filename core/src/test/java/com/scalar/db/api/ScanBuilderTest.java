@@ -122,6 +122,23 @@ public class ScanBuilderTest {
   }
 
   @Test
+  public void buildScan_WithAttributesSpecifiedBeforeWhere_ShouldBuildScanWithAttributes() {
+    // Arrange Act
+    Scan actual =
+        Scan.newBuilder()
+            .table(TABLE_1)
+            .partitionKey(partitionKey1)
+            .attribute("a1", "v1")
+            .attributes(ImmutableMap.of("a2", "v2"))
+            .where(ConditionBuilder.column("c1").isEqualToInt(1))
+            .and(ConditionBuilder.column("c2").isEqualToInt(2))
+            .build();
+
+    // Assert
+    assertThat(actual.getAttributes()).isEqualTo(ImmutableMap.of("a1", "v1", "a2", "v2"));
+  }
+
+  @Test
   public void buildScan_ScanWithAllParameters_ShouldBuildScanCorrectly() {
     // Arrange Act
     Scan scan =
