@@ -438,6 +438,26 @@ public class PutTest {
   }
 
   @Test
+  public void withValue_ColumnsSharedWithBuilderAndCopy_ShouldChangeOnlyPutItself() {
+    // Arrange
+    PutBuilder.Buildable builder =
+        Put.newBuilder().table("t").partitionKey(Key.ofInt("p", 1)).intValue("c1", 1);
+    Put put = builder.build();
+    Put copy = new Put(put);
+    Map<String, Column<?>> columnsBeforeChange = put.getColumns();
+
+    // Act
+    put.withValue("c1", 2);
+
+    // Assert
+    assertThat(put.getColumns()).isEqualTo(ImmutableMap.of("c1", IntColumn.of("c1", 2)));
+    assertThat(copy.getColumns()).isEqualTo(ImmutableMap.of("c1", IntColumn.of("c1", 1)));
+    assertThat(builder.build().getColumns())
+        .isEqualTo(ImmutableMap.of("c1", IntColumn.of("c1", 1)));
+    assertThat(columnsBeforeChange).isEqualTo(ImmutableMap.of("c1", IntColumn.of("c1", 1)));
+  }
+
+  @Test
   public void getColumns_TryToModifyReturned_ShouldThrowException() {
     // Arrange
     Put put = preparePut();

@@ -370,7 +370,7 @@ public class PutBuilder {
     BuildableFromExisting(Put put) {
       super(put.forNamespace().orElse(null), put.forTable().orElse(null), put.getPartitionKey());
       this.clusteringKey = put.getClusteringKey().orElse(null);
-      this.columns.putAll(put.getColumns());
+      this.columns.set(put.columns);
       this.consistency = put.getConsistency();
       this.condition = put.getCondition().orElse(null);
       this.attributes.putAll(put.getAttributes());

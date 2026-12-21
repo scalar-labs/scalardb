@@ -6,9 +6,9 @@ import java.util.Map;
 import javax.annotation.concurrent.NotThreadSafe;
 
 /**
- * The columns that a builder collects. The builder shares them with the operations it builds, and
- * copies them only before the first change after that, so that the change does not affect the
- * operations already built.
+ * The columns that a builder collects. The builder shares them with the operations it builds and
+ * the operation it is created from, and copies them only before the first change after that, so
+ * that the change does not affect those operations.
  */
 @NotThreadSafe
 final class BuilderColumns {
@@ -18,11 +18,6 @@ final class BuilderColumns {
   void put(String columnName, Column<?> column) {
     copyIfShared();
     columns.put(columnName, column);
-  }
-
-  void putAll(Map<String, Column<?>> columns) {
-    copyIfShared();
-    this.columns.putAll(columns);
   }
 
   void remove(String columnName) {
@@ -35,7 +30,21 @@ final class BuilderColumns {
     shared = false;
   }
 
-  /** Returns the columns to pass to an operation. */
+  /**
+   * Replaces the columns with the ones of an existing operation.
+   *
+   * @param columns the columns of an operation, which must never be changed
+   */
+  void set(Map<String, Column<?>> columns) {
+    this.columns = columns;
+    shared = true;
+  }
+
+  /**
+   * Returns the columns to pass to an operation.
+   *
+   * @return the columns, which the operation must never change
+   */
   Map<String, Column<?>> share() {
     shared = true;
     return columns;

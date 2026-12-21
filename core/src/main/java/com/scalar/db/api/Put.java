@@ -45,7 +45,8 @@ import javax.annotation.concurrent.NotThreadSafe;
 @NotThreadSafe
 public class Put extends Mutation {
 
-  private final Map<String, Column<?>> columns;
+  // Builders and other Puts may share this map, so it must be replaced, not changed
+  Map<String, Column<?>> columns;
 
   Put(
       @Nullable String namespace,
@@ -86,7 +87,7 @@ public class Put extends Mutation {
   @Deprecated
   public Put(Key partitionKey, Key clusteringKey) {
     super(partitionKey, clusteringKey);
-    columns = new LinkedHashMap<>();
+    columns = Collections.emptyMap();
   }
 
   /**
@@ -100,7 +101,7 @@ public class Put extends Mutation {
   @Deprecated
   public Put(Put put) {
     super(put);
-    columns = new LinkedHashMap<>(put.columns);
+    columns = put.columns;
   }
 
   /**
@@ -165,8 +166,7 @@ public class Put extends Mutation {
   @SuppressWarnings("InlineMeSuggester")
   @Deprecated
   public Put withBooleanValue(String columnName, boolean value) {
-    columns.put(columnName, BooleanColumn.of(columnName, value));
-    return this;
+    return withValue(BooleanColumn.of(columnName, value));
   }
 
   /**
@@ -184,8 +184,7 @@ public class Put extends Mutation {
     if (value != null) {
       return withBooleanValue(columnName, value.booleanValue());
     }
-    columns.put(columnName, BooleanColumn.ofNull(columnName));
-    return this;
+    return withValue(BooleanColumn.ofNull(columnName));
   }
 
   /**
@@ -215,8 +214,7 @@ public class Put extends Mutation {
   @SuppressWarnings("InlineMeSuggester")
   @Deprecated
   public Put withIntValue(String columnName, int value) {
-    columns.put(columnName, IntColumn.of(columnName, value));
-    return this;
+    return withValue(IntColumn.of(columnName, value));
   }
 
   /**
@@ -234,8 +232,7 @@ public class Put extends Mutation {
     if (value != null) {
       return withIntValue(columnName, value.intValue());
     }
-    columns.put(columnName, IntColumn.ofNull(columnName));
-    return this;
+    return withValue(IntColumn.ofNull(columnName));
   }
 
   /**
@@ -265,8 +262,7 @@ public class Put extends Mutation {
   @SuppressWarnings("InlineMeSuggester")
   @Deprecated
   public Put withBigIntValue(String columnName, long value) {
-    columns.put(columnName, BigIntColumn.of(columnName, value));
-    return this;
+    return withValue(BigIntColumn.of(columnName, value));
   }
 
   /**
@@ -284,8 +280,7 @@ public class Put extends Mutation {
     if (value != null) {
       return withBigIntValue(columnName, value.longValue());
     }
-    columns.put(columnName, BigIntColumn.ofNull(columnName));
-    return this;
+    return withValue(BigIntColumn.ofNull(columnName));
   }
 
   /**
@@ -315,8 +310,7 @@ public class Put extends Mutation {
   @SuppressWarnings("InlineMeSuggester")
   @Deprecated
   public Put withFloatValue(String columnName, float value) {
-    columns.put(columnName, FloatColumn.of(columnName, value));
-    return this;
+    return withValue(FloatColumn.of(columnName, value));
   }
 
   /**
@@ -334,8 +328,7 @@ public class Put extends Mutation {
     if (value != null) {
       return withFloatValue(columnName, value.floatValue());
     }
-    columns.put(columnName, FloatColumn.ofNull(columnName));
-    return this;
+    return withValue(FloatColumn.ofNull(columnName));
   }
 
   /**
@@ -365,8 +358,7 @@ public class Put extends Mutation {
   @SuppressWarnings("InlineMeSuggester")
   @Deprecated
   public Put withDoubleValue(String columnName, double value) {
-    columns.put(columnName, DoubleColumn.of(columnName, value));
-    return this;
+    return withValue(DoubleColumn.of(columnName, value));
   }
 
   /**
@@ -384,8 +376,7 @@ public class Put extends Mutation {
     if (value != null) {
       return withDoubleValue(columnName, value.doubleValue());
     }
-    columns.put(columnName, DoubleColumn.ofNull(columnName));
-    return this;
+    return withValue(DoubleColumn.ofNull(columnName));
   }
 
   /**
@@ -415,8 +406,7 @@ public class Put extends Mutation {
   @SuppressWarnings("InlineMeSuggester")
   @Deprecated
   public Put withTextValue(String columnName, @Nullable String value) {
-    columns.put(columnName, TextColumn.of(columnName, value));
-    return this;
+    return withValue(TextColumn.of(columnName, value));
   }
 
   /**
@@ -446,8 +436,7 @@ public class Put extends Mutation {
   @SuppressWarnings("InlineMeSuggester")
   @Deprecated
   public Put withBlobValue(String columnName, @Nullable byte[] value) {
-    columns.put(columnName, BlobColumn.of(columnName, value));
-    return this;
+    return withValue(BlobColumn.of(columnName, value));
   }
 
   /**
@@ -477,8 +466,7 @@ public class Put extends Mutation {
   @SuppressWarnings("InlineMeSuggester")
   @Deprecated
   public Put withBlobValue(String columnName, @Nullable ByteBuffer value) {
-    columns.put(columnName, BlobColumn.of(columnName, value));
-    return this;
+    return withValue(BlobColumn.of(columnName, value));
   }
 
   /**
@@ -490,7 +478,7 @@ public class Put extends Mutation {
    */
   @Deprecated
   public Put withValues(Collection<Value<?>> values) {
-    values.forEach(v -> this.columns.put(v.getName(), ScalarDbUtils.toColumn(v)));
+    values.forEach(v -> withValue(ScalarDbUtils.toColumn(v)));
     return this;
   }
 
@@ -507,7 +495,9 @@ public class Put extends Mutation {
    */
   @Deprecated
   public Put withValue(Column<?> column) {
-    columns.put(column.getName(), column);
+    Map<String, Column<?>> newColumns = new LinkedHashMap<>(columns);
+    newColumns.put(column.getName(), column);
+    columns = newColumns;
     return this;
   }
 
@@ -541,7 +531,7 @@ public class Put extends Mutation {
    * <p>This method is primarily for internal use. Breaking changes can and will be introduced to
    * this method. Users should not depend on it.
    *
-   * @return an unmodifiable view of the map of {@code Column}s
+   * @return an unmodifiable map of {@code Column}s
    */
   public Map<String, Column<?>> getColumns() {
     return Collections.unmodifiableMap(columns);
@@ -767,7 +757,7 @@ public class Put extends Mutation {
   /**
    * Returns a set of the contained column names for the values added to the list of put values.
    *
-   * @return an unmodifiable view of the set of the contained column names
+   * @return an unmodifiable set of the contained column names
    */
   public Set<String> getContainedColumnNames() {
     return Collections.unmodifiableSet(columns.keySet());
