@@ -69,6 +69,7 @@ public class JdbcDatabase extends AbstractDistributedStorage {
   private final VirtualTableInfoManager virtualTableInfoManager;
   private final JdbcCrudService jdbcCrudService;
   private final boolean requiresExplicitCommit;
+  private final int scanFetchSize;
 
   @Inject
   public JdbcDatabase(DatabaseConfig databaseConfig) {
@@ -78,6 +79,7 @@ public class JdbcDatabase extends AbstractDistributedStorage {
     rdbEngine = RdbEngineFactory.create(config);
     dataSource = JdbcUtils.initDataSource(config, rdbEngine);
     requiresExplicitCommit = JdbcUtils.requiresExplicitCommit(dataSource, rdbEngine);
+    scanFetchSize = databaseConfig.getScanFetchSize();
 
     tableMetadataDataSource = JdbcUtils.initDataSourceForTableMetadata(config, rdbEngine);
     JdbcAdmin jdbcAdmin = new JdbcAdmin(tableMetadataDataSource, config, requiresExplicitCommit);
@@ -113,6 +115,7 @@ public class JdbcDatabase extends AbstractDistributedStorage {
     this.tableMetadataManager = tableMetadataManager;
     this.virtualTableInfoManager = virtualTableInfoManager;
     this.requiresExplicitCommit = requiresExplicitCommit;
+    this.scanFetchSize = databaseConfig.getScanFetchSize();
   }
 
   @Override
@@ -148,15 +151,18 @@ public class JdbcDatabase extends AbstractDistributedStorage {
   @Override
   public Scanner scan(Scan scan) throws ExecutionException {
     scan = copyAndSetTargetToIfNot(scan);
+    boolean inTransaction = requiresTransaction(scan);
     Connection connection = null;
     try {
       connection = dataSource.getConnection();
-      connection.setAutoCommit(false);
+      if (inTransaction) {
+        connection.setAutoCommit(false);
+      }
       rdbEngine.setConnectionToReadOnly(connection, true);
       return jdbcCrudService.getScanner(scan, connection);
     } catch (SQLException e) {
       try {
-        if (connection != null) {
+        if (connection != null && inTransaction) {
           connection.rollback();
         }
       } catch (SQLException ex) {
@@ -168,7 +174,7 @@ public class JdbcDatabase extends AbstractDistributedStorage {
           CoreError.JDBC_ERROR_OCCURRED_IN_SELECTION.buildMessage(e.getMessage()), e);
     } catch (Exception e) {
       try {
-        if (connection != null) {
+        if (connection != null && inTransaction) {
           connection.rollback();
         }
       } catch (SQLException ex) {
@@ -178,6 +184,15 @@ public class JdbcDatabase extends AbstractDistributedStorage {
       close(connection);
       throw e;
     }
+  }
+
+  // A scan is read in autocommit, as a Get is, unless the engine requires an explicit commit, or
+  // the driver reads the records of a query one fetch at a time only in a transaction, as the
+  // PostgreSQL one does, and the scan may need more than one fetch
+  private boolean requiresTransaction(Scan scan) {
+    return requiresExplicitCommit
+        || (rdbEngine.requiresTransactionToFetchIncrementally()
+            && (scan.getLimit() <= 0 || scan.getLimit() > scanFetchSize));
   }
 
   @Override

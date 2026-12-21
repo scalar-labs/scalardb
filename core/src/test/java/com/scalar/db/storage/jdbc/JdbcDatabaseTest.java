@@ -55,6 +55,7 @@ public class JdbcDatabaseTest {
 
   private static final String NAMESPACE = "ns";
   private static final String TABLE = "tbl";
+  private static final int SCAN_FETCH_SIZE = 10;
 
   @Mock private DatabaseConfig databaseConfig;
   @Mock private HikariDataSource dataSource;
@@ -77,6 +78,7 @@ public class JdbcDatabaseTest {
 
     // Arrange
     when(dataSource.getConnection()).thenReturn(connection);
+    when(databaseConfig.getScanFetchSize()).thenReturn(SCAN_FETCH_SIZE);
 
     jdbcDatabase =
         new JdbcDatabase(
@@ -235,6 +237,147 @@ public class JdbcDatabaseTest {
     verify(jdbcCrudService).getScanner(any(), any());
     verify(connection).commit();
     verify(connection).rollback();
+    verify(connection).close();
+  }
+
+  @Test
+  public void
+      whenScanOperationWithLimitAtMostScanFetchSizeExecutedAndScannerClosed_shouldReadInAutocommit()
+          throws Exception {
+    // Arrange
+    when(connection.getAutoCommit()).thenReturn(true);
+    when(jdbcCrudService.getScanner(any(), any()))
+        .thenReturn(
+            new ScannerImpl(resultInterpreter, connection, preparedStatement, resultSet, true));
+
+    // Act
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(NAMESPACE)
+            .table(TABLE)
+            .partitionKey(Key.ofText("p1", "val"))
+            .limit(SCAN_FETCH_SIZE)
+            .build();
+    Scanner scanner = jdbcDatabase.scan(scan);
+    scanner.close();
+
+    // Assert
+    verify(connection, never()).setAutoCommit(anyBoolean());
+    verify(connection).setReadOnly(true);
+    verify(jdbcCrudService).getScanner(any(), any());
+    verify(connection, never()).commit();
+    verify(connection).close();
+  }
+
+  @Test
+  public void
+      whenScanOperationWithLimitGreaterThanScanFetchSizeExecutedAndScannerClosed_shouldReadInTransaction()
+          throws Exception {
+    // Arrange
+    when(jdbcCrudService.getScanner(any(), any()))
+        .thenReturn(
+            new ScannerImpl(resultInterpreter, connection, preparedStatement, resultSet, true));
+
+    // Act
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(NAMESPACE)
+            .table(TABLE)
+            .partitionKey(Key.ofText("p1", "val"))
+            .limit(SCAN_FETCH_SIZE + 1)
+            .build();
+    Scanner scanner = jdbcDatabase.scan(scan);
+    scanner.close();
+
+    // Assert
+    verify(connection).setAutoCommit(false);
+    verify(connection).setReadOnly(true);
+    verify(jdbcCrudService).getScanner(any(), any());
+    verify(connection).commit();
+    verify(connection).close();
+  }
+
+  @Test
+  public void
+      whenScanOperationWithLimitAtMostScanFetchSizeExecutedAndScannerClosed_ExplicitCommitRequired_shouldReadInTransaction()
+          throws Exception {
+    // Arrange
+    jdbcDatabase = createJdbcDatabaseWithExplicitCommit();
+    when(jdbcCrudService.getScanner(any(), any()))
+        .thenReturn(
+            new ScannerImpl(resultInterpreter, connection, preparedStatement, resultSet, true));
+
+    // Act
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(NAMESPACE)
+            .table(TABLE)
+            .partitionKey(Key.ofText("p1", "val"))
+            .limit(1)
+            .build();
+    Scanner scanner = jdbcDatabase.scan(scan);
+    scanner.close();
+
+    // Assert
+    verify(connection).setAutoCommit(false);
+    verify(connection).setReadOnly(true);
+    verify(jdbcCrudService).getScanner(any(), any());
+    verify(connection).commit();
+    verify(connection).close();
+  }
+
+  @Test
+  public void
+      whenScanOperationWithoutLimitExecutedAndScannerClosed_DriverFetchingIncrementallyInAutocommit_shouldReadInAutocommit()
+          throws Exception {
+    // Arrange
+    jdbcDatabase = createJdbcDatabase(RdbEngine.MYSQL);
+    when(connection.getAutoCommit()).thenReturn(true);
+    when(jdbcCrudService.getScanner(any(), any()))
+        .thenReturn(
+            new ScannerImpl(resultInterpreter, connection, preparedStatement, resultSet, true));
+
+    // Act
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(NAMESPACE)
+            .table(TABLE)
+            .partitionKey(Key.ofText("p1", "val"))
+            .build();
+    Scanner scanner = jdbcDatabase.scan(scan);
+    scanner.close();
+
+    // Assert
+    verify(connection, never()).setAutoCommit(anyBoolean());
+    verify(jdbcCrudService).getScanner(any(), any());
+    verify(connection, never()).commit();
+    verify(connection).close();
+  }
+
+  @Test
+  public void
+      whenScanOperationWithLimitAtMostScanFetchSizeExecutedAndJdbcCrudServiceThrowsSQLException_shouldThrowExecutionExceptionWithoutRollback()
+          throws Exception {
+    // Arrange
+    when(jdbcCrudService.getScanner(any(), any())).thenThrow(sqlException);
+
+    // Act Assert
+    assertThatThrownBy(
+            () -> {
+              Scan scan =
+                  Scan.newBuilder()
+                      .namespace(NAMESPACE)
+                      .table(TABLE)
+                      .partitionKey(Key.ofText("p1", "val"))
+                      .limit(1)
+                      .build();
+              jdbcDatabase.scan(scan);
+            })
+        .isInstanceOf(ExecutionException.class)
+        .hasCause(sqlException);
+    verify(connection, never()).setAutoCommit(anyBoolean());
+    verify(connection).setReadOnly(true);
+    verify(connection, never()).rollback();
     verify(connection).close();
   }
 
