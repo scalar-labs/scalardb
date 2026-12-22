@@ -193,7 +193,7 @@ public interface TwoPhaseCommitCoordinator extends AutoCloseable {
    * <p>Unlike {@link #commit}, an unknown transaction ID (never begun, or already finished) is a
    * no-op rather than an error: no participants are contacted, and rolling back a transaction the
    * Coordinator does not know about leaves nothing to undo. Any participant context still alive for
-   * such a transaction is reclaimed by the participant's own timeout.
+   * such a transaction is left to the participant's own reaping, if it has any.
    *
    * @param transactionId the canonical transaction ID returned by {@link #begin}
    * @throws RollbackException if the rollback fails due to transient or nontransient faults. Not

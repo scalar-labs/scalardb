@@ -216,10 +216,7 @@ public interface DistributedStorage extends AutoCloseable {
    */
   void mutate(List<? extends Mutation> mutations) throws ExecutionException;
 
-  /**
-   * Closes connections to the cluster. The connections are shared among multiple services such as
-   * StorageService and TransactionService, thus this should only be used when closing applications.
-   */
+  /** Closes the storage and releases any resources it holds. */
   @Override
   void close();
 }
