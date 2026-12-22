@@ -130,6 +130,35 @@ public class RdbEngineTest {
         .containsExactlyInAnyOrderElementsOf(expected);
   }
 
+  @ParameterizedTest
+  @EnumSource(RdbEngine.class)
+  public void supportsComparisonWithList_ShouldReturnTrueOnlyForDataTypesSupportedByEngine(
+      RdbEngine rdbEngineType) {
+    RdbEngineStrategy rdbEngine = RdbEngine.createRdbEngineStrategy(rdbEngineType);
+    List<DataType> expected;
+    switch (rdbEngineType) {
+      case YUGABYTE:
+        expected =
+            Arrays.stream(DataType.values())
+                .filter(dataType -> dataType != DataType.FLOAT && dataType != DataType.DOUBLE)
+                .collect(Collectors.toList());
+        break;
+      case MYSQL:
+      case MARIADB:
+        expected =
+            Arrays.stream(DataType.values())
+                .filter(dataType -> dataType != DataType.FLOAT)
+                .collect(Collectors.toList());
+        break;
+      default:
+        expected = Arrays.asList(DataType.values());
+        break;
+    }
+
+    assertThat(Arrays.stream(DataType.values()).filter(rdbEngine::supportsComparisonWithList))
+        .containsExactlyInAnyOrderElementsOf(expected);
+  }
+
   private static void prepareDataTypeMap() {
     // init
     for (RdbEngine rdbEngine : RdbEngine.values()) {

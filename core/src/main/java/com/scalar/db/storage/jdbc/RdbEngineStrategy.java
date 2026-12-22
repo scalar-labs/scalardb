@@ -441,9 +441,9 @@ public interface RdbEngineStrategy {
   /**
    * Returns whether a comparison of a column of the given data type with an array of values, in the
    * form of {@code column=ANY(?)}, matches the same records as the equality conditions with each of
-   * the values connected with OR, whether or not the database uses an index for it. The equality
-   * conditions of a selection are merged into such a comparison only for the data types for which
-   * this method returns true.
+   * the values connected with OR, whether or not the database uses an index for it. For the data
+   * types for which this method returns true, the equality conditions of a selection are merged
+   * into such a comparison.
    *
    * @param dataType the data type of the column
    * @return true if such a comparison matches the same records, false if it doesn't or if the
@@ -465,6 +465,20 @@ public interface RdbEngineStrategy {
   default void bindArrayToPreparedStatement(
       PreparedStatement preparedStatement, int index, List<Column<?>> columns) throws SQLException {
     throw new UnsupportedOperationException();
+  }
+
+  /**
+   * Returns whether a comparison of a column of the given data type with a list of values, in the
+   * form of {@code column IN (?, ?, ...)}, matches the same records as the equality conditions with
+   * each of the values connected with OR, whether or not the database uses an index for it. For the
+   * data types for which {@link #supportsComparisonWithArray} returns false, the equality
+   * conditions of a selection are merged into such a comparison only if this method returns true.
+   *
+   * @param dataType the data type of the column
+   * @return true if such a comparison matches the same records, false if it doesn't
+   */
+  default boolean supportsComparisonWithList(DataType dataType) {
+    return true;
   }
 
   default DateColumn parseDateColumn(ResultSet resultSet, String columnName) throws SQLException {
