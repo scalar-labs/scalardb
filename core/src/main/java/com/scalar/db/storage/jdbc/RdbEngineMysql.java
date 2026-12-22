@@ -530,6 +530,13 @@ class RdbEngineMysql extends AbstractRdbEngine {
   }
 
   @Override
+  public boolean supportsComparisonWithList(DataType dataType) {
+    // For a column declared with a precision, such as FLOAT(7,4), which an imported table can have,
+    // MySQL and MariaDB match a value like 1.1 with an equality condition, but not with a list
+    return dataType != DataType.FLOAT;
+  }
+
+  @Override
   public String getBinaryTextCollationClause() {
     return "CHARACTER SET utf8mb4 COLLATE " + binaryCollation;
   }

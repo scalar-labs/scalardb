@@ -3,6 +3,7 @@ package com.scalar.db.storage.jdbc.query;
 import com.scalar.db.api.ConditionalExpression;
 import com.scalar.db.api.ConditionalExpression.Operator;
 import com.scalar.db.api.Selection.Conjunction;
+import com.scalar.db.io.DataType;
 import com.scalar.db.storage.jdbc.RdbEngineStrategy;
 import java.util.AbstractMap.SimpleImmutableEntry;
 import java.util.ArrayList;
@@ -19,8 +20,8 @@ import javax.annotation.concurrent.Immutable;
 
 /**
  * The conjunctions of a selection, with the equality conditions that differ only in their values
- * merged where the database can compare a column with an array of the values. The merged form
- * matches the same records. For example:
+ * merged where the database can compare a column with an array or a list of the values. The merged
+ * form matches the same records. For example:
  *
  * <pre>
  *   {@code (c = 1 AND v < 10) OR (c = 2 AND v < 10) OR (c = 1 AND w < 10) OR (c = 2 AND w < 10)}
@@ -144,8 +145,10 @@ final class MergedConjunctions {
   }
 
   private static boolean isMergeable(ConditionalExpression condition, RdbEngineStrategy rdbEngine) {
+    DataType dataType = condition.getColumn().getDataType();
     return condition.getOperator() == Operator.EQ
-        && rdbEngine.supportsComparisonWithArray(condition.getColumn().getDataType());
+        && (rdbEngine.supportsComparisonWithArray(dataType)
+            || rdbEngine.supportsComparisonWithList(dataType));
   }
 
   private static Set<Entry<String, Operator>> getShape(Conjunction conjunction) {
