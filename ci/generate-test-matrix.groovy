@@ -31,6 +31,8 @@ def expandedTestsConfig = expandTests(testsByCategory)
 
 // Filter tests based on environment variables
 expandedTestsConfig = filterTestsByEnvVar(expandedTestsConfig)
+// Temporary: run only the YugabyteDB jobs
+expandedTestsConfig = expandedTestsConfig.findAll { it.label == "yugabytedb" }
 
 // Output the full expanded test configuration as JSON to a file
 // This file will be shared with integration test jobs as a build artifact. This is necessary because

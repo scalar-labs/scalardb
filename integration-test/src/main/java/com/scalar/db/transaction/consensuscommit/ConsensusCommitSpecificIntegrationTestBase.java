@@ -36,6 +36,7 @@ import com.scalar.db.api.Insert;
 import com.scalar.db.api.Put;
 import com.scalar.db.api.Result;
 import com.scalar.db.api.Scan;
+import com.scalar.db.api.Scanner;
 import com.scalar.db.api.Selection;
 import com.scalar.db.api.StorageInfo;
 import com.scalar.db.api.TableMetadata;
@@ -67,7 +68,9 @@ import com.scalar.db.transaction.consensuscommit.proto.v1.Entry;
 import com.scalar.db.transaction.consensuscommit.proto.v1.EntryGroup;
 import com.scalar.db.transaction.consensuscommit.proto.v1.EntryGroups;
 import com.scalar.db.transaction.consensuscommit.proto.v1.WriteSet;
+import com.scalar.db.util.DiagnosticLog;
 import com.scalar.db.util.groupcommit.GroupCommitKeyManipulator.Keys;
+import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -7927,27 +7930,38 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
   }
 
   @ParameterizedTest
-  @MethodSource("isolationAndReadOnlyModeAndOrder")
+  @MethodSource("repeatedIsolationAndReadOnlyModeAndOrder")
   void scan_ScanWithLimitGivenForPartitionStartingWithPreparedInsertion_ShouldReturnRecordsAfterIt(
-      Isolation isolation, boolean readOnly, Scan.Ordering.Order order)
+      Isolation isolation, boolean readOnly, Scan.Ordering.Order order, int repetition)
       throws TransactionException, ExecutionException {
     scanWithLimit_PartitionStartingWithPreparedInsertion_ShouldReturnRecordsAfterIt(
-        false, isolation, readOnly, order);
+        false, isolation, readOnly, order, repetition);
   }
 
   @ParameterizedTest
-  @MethodSource("isolationAndReadOnlyModeAndOrder")
+  @MethodSource("repeatedIsolationAndReadOnlyModeAndOrder")
   void
       getScanner_ScanWithLimitGivenForPartitionStartingWithPreparedInsertion_ShouldReturnRecordsAfterIt(
-          Isolation isolation, boolean readOnly, Scan.Ordering.Order order)
+          Isolation isolation, boolean readOnly, Scan.Ordering.Order order, int repetition)
           throws TransactionException, ExecutionException {
     scanWithLimit_PartitionStartingWithPreparedInsertion_ShouldReturnRecordsAfterIt(
-        true, isolation, readOnly, order);
+        true, isolation, readOnly, order, repetition);
   }
 
   private void scanWithLimit_PartitionStartingWithPreparedInsertion_ShouldReturnRecordsAfterIt(
-      boolean useScanner, Isolation isolation, boolean readOnly, Scan.Ordering.Order order)
+      boolean useScanner,
+      Isolation isolation,
+      boolean readOnly,
+      Scan.Ordering.Order order,
+      int repetition)
       throws TransactionException, ExecutionException {
+    DiagnosticLog.log(
+        "case useScanner={} isolation={} readOnly={} order={} repetition={}",
+        useScanner,
+        isolation,
+        readOnly,
+        order,
+        repetition);
     // Arrange
     ConsensusCommitManager manager = createConsensusCommitManager(isolation);
     boolean ascending = order == Scan.Ordering.Order.ASC;
@@ -7976,12 +7990,18 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
 
     // Act
     List<Result> results = scanOrGetScanner(transaction, scan, useScanner);
+    DiagnosticLog.log("results {}", DiagnosticLog.describe(results));
 
-    // The scan is read with the limit first, and then without it
-    verify(storage).scan(argThat(s -> s.getLimit() == 2));
-    verify(storage).scan(argThat(s -> s.getLimit() == 0));
+    try {
+      // The scan is read with the limit first, and then without it
+      verify(storage).scan(argThat(s -> s.getLimit() == 2));
+      verify(storage).scan(argThat(s -> s.getLimit() == 0));
 
-    transaction.commit();
+      transaction.commit();
+    } catch (AssertionError | TransactionException e) {
+      logStoredRecords(e);
+      throw e;
+    }
     waitForRecoveryCompletion(transaction);
 
     // Assert
@@ -13215,6 +13235,32 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
     return Arrays.stream(Isolation.values())
         .flatMap(
             isolation -> Stream.of(false, true).map(readOnly -> Arguments.of(isolation, readOnly)));
+  }
+
+  static Stream<Arguments> repeatedIsolationAndReadOnlyModeAndOrder() {
+    int repeat = Integer.getInteger("scalardb.diag.repeat", 200);
+    return IntStream.range(0, repeat)
+        .boxed()
+        .flatMap(
+            repetition ->
+                isolationAndReadOnlyModeAndOrder()
+                    .map(
+                        arguments ->
+                            Arguments.of(
+                                arguments.get()[0],
+                                arguments.get()[1],
+                                arguments.get()[2],
+                                repetition)));
+  }
+
+  private void logStoredRecords(Throwable failure) throws ExecutionException {
+    List<Result> stored = new ArrayList<>();
+    try (Scanner scanner = storage.scan(prepareScan(0, namespace1, TABLE_1))) {
+      scanner.forEach(stored::add);
+    } catch (IOException e) {
+      DiagnosticLog.log("closing the diagnostic scanner failed: {}", e.toString());
+    }
+    DiagnosticLog.log("failure {} stored {}", failure.toString(), DiagnosticLog.describe(stored));
   }
 
   static Stream<Arguments> isolationAndReadOnlyModeAndOrder() {

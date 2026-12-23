@@ -29,6 +29,7 @@ import com.scalar.db.exception.transaction.CrudException;
 import com.scalar.db.exception.transaction.ValidationConflictException;
 import com.scalar.db.io.Column;
 import com.scalar.db.transaction.consensuscommit.ParallelExecutor.ParallelExecutorTask;
+import com.scalar.db.util.DiagnosticLog;
 import com.scalar.db.util.ScalarDbUtils;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -806,10 +807,12 @@ public class Snapshot {
           }
 
           // The record is inserted/deleted by another transaction
+          logAntiDependency("key differs", scan, latestTxResult, originalResultEntry, results);
           throwExceptionDueToAntiDependency();
         }
         if (isChanged(latestTxResult, originalResultEntry.getValue())) {
           // The record is updated by another transaction
+          logAntiDependency("changed", scan, latestTxResult, originalResultEntry, results);
           throwExceptionDueToAntiDependency();
         }
 
@@ -827,6 +830,7 @@ public class Snapshot {
           originalResultEntry = Iterators.getNext(originalResultIterator, null);
         } else {
           // The record is inserted/deleted by another transaction
+          logAntiDependency("original missing", scan, null, originalResultEntry, results);
           throwExceptionDueToAntiDependency();
         }
       }
@@ -856,6 +860,7 @@ public class Snapshot {
           latestResult = getNextResult(scanner, scan);
         } else {
           // The record is inserted by another transaction
+          logAntiDependency("remaining record", scan, latestTxResult, null, results);
           throwExceptionDueToAntiDependency();
         }
       }
@@ -875,6 +880,23 @@ public class Snapshot {
     next = next.filter(r -> ConsensusCommitUtils.matchesConjunctions(r.getColumns(), scan));
 
     return next.isPresent() ? next : getNextResult(scanner, scan);
+  }
+
+  private void logAntiDependency(
+      String reason,
+      Scan scan,
+      @Nullable TransactionResult latest,
+      @Nullable Entry<Key, TransactionResult> original,
+      LinkedHashMap<Key, TransactionResult> results) {
+    if (DiagnosticLog.isTarget(scan)) {
+      DiagnosticLog.log(
+          "validation anti-dependency tx={} reason={} latest={} originalKey={} original={}",
+          id,
+          reason,
+          latest == null ? "none" : DiagnosticLog.describe(latest),
+          original == null ? "none" : original.getKey(),
+          DiagnosticLog.describe(results.values()));
+    }
   }
 
   private void validateGetWithIndexResult(

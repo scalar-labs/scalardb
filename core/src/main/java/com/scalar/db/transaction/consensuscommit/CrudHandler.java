@@ -26,6 +26,7 @@ import com.scalar.db.exception.storage.RetriableExecutionException;
 import com.scalar.db.exception.transaction.CrudConflictException;
 import com.scalar.db.exception.transaction.CrudException;
 import com.scalar.db.io.Column;
+import com.scalar.db.util.DiagnosticLog;
 import com.scalar.db.util.ScalarDbUtils;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.io.IOException;
@@ -937,6 +938,15 @@ public class CrudHandler {
       Scanner probeScanner, Scan scan, TableMetadata metadata, String transactionId)
       throws CrudException {
     List<Result> records = readProbe(probeScanner, scan.getLimit(), transactionId);
+    if (DiagnosticLog.isTarget(scan)) {
+      DiagnosticLog.log(
+          "probe tx={} ordering={} limit={} usable={} records={}",
+          transactionId,
+          scan.getOrderings(),
+          scan.getLimit(),
+          isProbeUsable(scan, records),
+          DiagnosticLog.describe(records));
+    }
     if (isProbeUsable(scan, records)) {
       return new ProbedRecordsScanner(records);
     }
