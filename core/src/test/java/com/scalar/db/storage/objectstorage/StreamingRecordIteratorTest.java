@@ -2,6 +2,7 @@ package com.scalar.db.storage.objectstorage;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -217,6 +218,42 @@ public class StreamingRecordIteratorTest {
             CoreError.OBJECT_STORAGE_ERROR_OCCURRED_IN_SELECTION.buildMessage(
                 exception.getMessage()))
         .hasCauseInstanceOf(ExecutionException.class);
+  }
+
+  @Test
+  public void hasNext_WhenCalledAgainAfterLoadingPartitionFailed_ShouldLoadSamePartitionAgain()
+      throws Exception {
+    // Arrange
+    List<String> partitionKeys = Arrays.asList(PARTITION_KEY_1, PARTITION_KEY_2);
+    Map<String, ObjectStorageRecord> records1 = createRecords(2, "record1_");
+    Map<String, ObjectStorageRecord> records2 = createRecords(1, "record2_");
+    String objectKey1 = ObjectStorageUtils.getObjectKey(NAMESPACE, TABLE, PARTITION_KEY_1);
+    when(wrapper.get(objectKey1))
+        .thenThrow(new ObjectStorageWrapperException("Test error", new RuntimeException()))
+        .thenReturn(
+            Optional.of(
+                new ObjectStorageWrapperResponse(
+                    Serializer.serialize(new ObjectStoragePartition(records1)), VERSION)));
+    setupPartitionWithRecords(PARTITION_KEY_2, records2);
+
+    StreamingRecordIterator iterator =
+        new StreamingRecordIterator(wrapper, NAMESPACE, TABLE, partitionKeys);
+
+    // Act
+    Throwable thrown = catchThrowable(iterator::hasNext);
+    List<ObjectStorageRecord> result = new ArrayList<>();
+    while (iterator.hasNext()) {
+      result.add(iterator.next());
+    }
+
+    // Assert
+    assertThat(thrown)
+        .isInstanceOf(RuntimeException.class)
+        .hasCauseInstanceOf(ExecutionException.class);
+    assertThat(result).hasSize(3);
+    assertThat(result.subList(0, 2)).containsAll(records1.values());
+    assertThat(result.subList(2, 3)).containsAll(records2.values());
+    verify(wrapper, times(2)).get(objectKey1);
   }
 
   @Test
