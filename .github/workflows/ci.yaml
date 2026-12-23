@@ -397,11 +397,12 @@ jobs:
           ORG_GRADLE_PROJECT_integrationTestJavaRuntimeVersion: "${{ env.INT_TEST_JAVA_RUNTIME_VERSION }}"
           ORG_GRADLE_PROJECT_integrationTestJavaRuntimeVendor: "${{ env.INT_TEST_JAVA_RUNTIME_VENDOR }}"
           GROUP_COMMIT_PROPERTIES: '"-Dscalardb.consensus_commit.coordinator.group_commit.enabled=true" "-Dscalardb.consensus_commit.coordinator.group_commit.old_group_abort_timeout_millis=15000"'
-        # Temporary: run only the PREPARED-insertion probe tests, in both flavors
+        # Temporary: run only the PREPARED-insertion probe tests and the plain JDBC check, in both flavors
         run: >-
           ${{ env.RUN_CMD }}
           ${{ matrix.group_commit_enabled == 'true' && env.GROUP_COMMIT_PROPERTIES || '' }}
           --tests "com.scalar.db.storage.jdbc.ConsensusCommitSpecificIntegrationTestWithJdbcDatabase.*PartitionStartingWithPreparedInsertion*"
+          --tests "com.scalar.db.storage.jdbc.YugabyteReverseScanVisibilityCheck"
 
       - name: Record the integration test outcome of the test group
         if: ${{ always() && env.REPORT_GROUP != '' }}
