@@ -7,6 +7,8 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.scalar.db.common.CoreError;
+import com.scalar.db.exception.storage.ExecutionException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -209,7 +211,12 @@ public class StreamingRecordIteratorTest {
         new StreamingRecordIterator(wrapper, NAMESPACE, TABLE, partitionKeys);
 
     // Act & Assert
-    assertThatThrownBy(iterator::hasNext).isInstanceOf(RuntimeException.class);
+    assertThatThrownBy(iterator::hasNext)
+        .isInstanceOf(RuntimeException.class)
+        .hasMessage(
+            CoreError.OBJECT_STORAGE_ERROR_OCCURRED_IN_SELECTION.buildMessage(
+                exception.getMessage()))
+        .hasCauseInstanceOf(ExecutionException.class);
   }
 
   @Test
