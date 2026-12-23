@@ -343,7 +343,7 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
     TransactionCrudOperable.Scanner scanner;
     try {
       scanner = transaction.getScanner(copyAndSetTargetToIfNot(scan));
-    } catch (CrudException e) {
+    } catch (CrudException | RuntimeException e) {
       rollbackTransaction(transaction);
       throw e;
     }
@@ -356,12 +356,12 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
       public Optional<Result> one() throws CrudException {
         try {
           return scanner.one();
-        } catch (CrudException e) {
+        } catch (CrudException | RuntimeException e) {
           closed.set(true);
 
           try {
             scanner.close();
-          } catch (CrudException ex) {
+          } catch (CrudException | RuntimeException ex) {
             e.addSuppressed(ex);
           }
 
@@ -374,12 +374,12 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
       public List<Result> all() throws CrudException {
         try {
           return scanner.all();
-        } catch (CrudException e) {
+        } catch (CrudException | RuntimeException e) {
           closed.set(true);
 
           try {
             scanner.close();
-          } catch (CrudException ex) {
+          } catch (CrudException | RuntimeException ex) {
             e.addSuppressed(ex);
           }
 
@@ -397,7 +397,7 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
 
         try {
           scanner.close();
-        } catch (CrudException e) {
+        } catch (CrudException | RuntimeException e) {
           rollbackTransaction(transaction);
           throw e;
         }
@@ -533,7 +533,10 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
       R result = throwableFunction.apply(transaction);
       transaction.commit();
       return result;
-    } catch (CrudException e) {
+    } catch (CrudException | RuntimeException e) {
+      // The caller has no transaction to roll back, so roll it back here for the unchecked
+      // exceptions too. Otherwise, a reserved group commit slot would stay reserved, and the other
+      // transactions in its group would wait for it
       rollbackTransaction(transaction);
       throw e;
     } catch (CommitConflictException e) {
@@ -550,7 +553,7 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
   private void rollbackTransaction(DistributedTransaction transaction) {
     try {
       transaction.rollback();
-    } catch (RollbackException e) {
+    } catch (RollbackException | RuntimeException e) {
       logger.warn(
           "Rolling back the transaction failed. Transaction ID: {}", transaction.getId(), e);
     }
