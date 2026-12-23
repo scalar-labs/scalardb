@@ -11,6 +11,7 @@ import com.scalar.db.storage.jdbc.RdbEngineStrategy;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -130,8 +131,18 @@ public class SimpleSelectQuery implements SelectQuery {
 
   private String convert(Set<ConditionalExpression> alternatives) {
     ConditionalExpression condition = alternatives.iterator().next();
-    return rdbEngine.enclose(condition.getColumn().getName())
-        + (alternatives.size() > 1 ? "=ANY(?)" : convert(condition));
+    String column = rdbEngine.enclose(condition.getColumn().getName());
+    if (alternatives.size() == 1) {
+      return column + convert(condition);
+    }
+    if (isComparedWithArray(condition)) {
+      return column + "=ANY(?)";
+    }
+    return column + " IN (" + String.join(",", Collections.nCopies(alternatives.size(), "?")) + ")";
+  }
+
+  private boolean isComparedWithArray(ConditionalExpression condition) {
+    return rdbEngine.supportsComparisonWithArray(condition.getColumn().getDataType());
   }
 
   private String convert(ConditionalExpression condition) {
@@ -275,11 +286,16 @@ public class SimpleSelectQuery implements SelectQuery {
       throws SQLException {
     for (Set<ConditionalExpression> alternatives : conditions) {
       ConditionalExpression condition = alternatives.iterator().next();
-      if (alternatives.size() > 1) {
+      if (alternatives.size() > 1 && isComparedWithArray(condition)) {
         binder.bindArray(
             alternatives.stream()
                 .map(ConditionalExpression::getColumn)
                 .collect(Collectors.toList()));
+      } else if (alternatives.size() > 1) {
+        for (ConditionalExpression alternative : alternatives) {
+          alternative.getColumn().accept(binder);
+          binder.throwSQLExceptionIfOccurred();
+        }
       } else if (condition.getOperator().equals(Operator.LIKE)
           || condition.getOperator().equals(Operator.NOT_LIKE)) {
         binder.bindLikeClause((LikeExpression) condition);

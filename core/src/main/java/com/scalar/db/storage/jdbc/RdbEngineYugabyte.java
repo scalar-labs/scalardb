@@ -15,4 +15,10 @@ class RdbEngineYugabyte extends RdbEnginePostgresql {
     // disjunction can't, so for a FLOAT or DOUBLE column it can miss records
     return dataType != DataType.FLOAT && dataType != DataType.DOUBLE;
   }
+
+  @Override
+  public boolean supportsComparisonWithList(DataType dataType) {
+    // YugabyteDB turns a comparison with a list into a comparison with an array
+    return supportsComparisonWithArray(dataType);
+  }
 }

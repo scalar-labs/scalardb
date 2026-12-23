@@ -172,6 +172,19 @@ class MergedConjunctionsTest {
   }
 
   @Test
+  void of_DataTypeSupportedOnlyWithList_ShouldMergeThem() {
+    // Arrange
+    when(rdbEngine.supportsComparisonWithList(DataType.DOUBLE)).thenReturn(true);
+
+    // Act
+    MergedConjunctions actual = merge(Conjunction.of(D1), Conjunction.of(D2));
+
+    // Assert
+    assertThat(actual.getCommonConditions()).containsExactly(ImmutableSet.of(D1, D2));
+    assertThat(actual.getDisjuncts()).isEmpty();
+  }
+
+  @Test
   void of_ConjunctionWithSeveralEqualityConditionsOnSameColumn_ShouldNotMerge() {
     // A record can't match a = 1 AND a = 2, so these are not alternatives
     assertNotMerged(Conjunction.of(A1), Conjunction.of(A1, A2));

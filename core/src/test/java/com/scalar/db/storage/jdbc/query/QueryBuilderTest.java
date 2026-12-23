@@ -596,7 +596,7 @@ public class QueryBuilderTest {
   @ParameterizedTest
   @EnumSource(RdbEngine.class)
   public void
-      selectQuery_ForScanWithEqualityConditionsDifferingOnlyInValues_ShouldCompareWithArrayIfSupported(
+      selectQuery_ForScanWithEqualityConditionsDifferingOnlyInValues_ShouldCompareWithArrayOrList(
           RdbEngine rdbEngineType) throws SQLException {
     // Arrange
     RdbEngineStrategy rdbEngine = RdbEngine.createRdbEngineStrategy(rdbEngineType);
@@ -645,19 +645,14 @@ public class QueryBuilderTest {
       assertThat(query.sql())
           .isEqualTo(
               encloseSql(
-                  "SELECT * FROM n1.t1 WHERE (p1=?) AND"
-                      + " (c1=? AND v1<? OR c1=? AND v1<? OR c1=? AND v2<? OR c1=? AND v2<?)"
+                  "SELECT * FROM n1.t1 WHERE (p1=?) AND (c1 IN (?,?) AND (v1<? OR v2<?))"
                       + " ORDER BY c1 ASC,c2 DESC",
                   rdbEngine));
       verify(preparedStatement).setString(1, "p1Value");
       verify(preparedStatement).setString(2, "a");
-      verify(preparedStatement).setString(3, "x");
-      verify(preparedStatement).setString(4, "b");
-      verify(preparedStatement).setString(5, "x");
-      verify(preparedStatement).setString(6, "a");
-      verify(preparedStatement).setString(7, "y");
-      verify(preparedStatement).setString(8, "b");
-      verify(preparedStatement).setString(9, "y");
+      verify(preparedStatement).setString(3, "b");
+      verify(preparedStatement).setString(4, "x");
+      verify(preparedStatement).setString(5, "y");
     }
     verifyNoMoreInteractions(preparedStatement);
   }
@@ -665,7 +660,7 @@ public class QueryBuilderTest {
   @ParameterizedTest
   @EnumSource(RdbEngine.class)
   public void
-      selectQuery_ForCrossPartitionScanWithEqualityConditionsDifferingOnlyInValues_ShouldCompareWithArrayIfSupported(
+      selectQuery_ForCrossPartitionScanWithEqualityConditionsDifferingOnlyInValues_ShouldCompareWithArrayOrList(
           RdbEngine rdbEngineType) throws SQLException {
     // Arrange
     RdbEngineStrategy rdbEngine = RdbEngine.createRdbEngineStrategy(rdbEngineType);
@@ -701,8 +696,7 @@ public class QueryBuilderTest {
       assertThat(query.sql())
           .isEqualTo(
               encloseSql(
-                  "SELECT * FROM n1.t1 WHERE"
-                      + " v1=? AND v3 IS NULL OR v1=? AND v3 IS NULL OR v2=? OR v2=?",
+                  "SELECT * FROM n1.t1 WHERE v1 IN (?,?) AND v3 IS NULL OR v2 IN (?,?)",
                   rdbEngine));
       verify(preparedStatement).setString(1, "a");
       verify(preparedStatement).setString(2, "b");
