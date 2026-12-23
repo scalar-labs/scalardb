@@ -218,7 +218,7 @@ public class JdbcTransactionManager extends AbstractDistributedTransactionManage
     TransactionCrudOperable.Scanner scanner;
     try {
       scanner = transaction.getScanner(copyAndSetTargetToIfNot(scan));
-    } catch (CrudException e) {
+    } catch (CrudException | RuntimeException e) {
       rollbackTransaction(transaction);
       throw e;
     }
@@ -231,12 +231,12 @@ public class JdbcTransactionManager extends AbstractDistributedTransactionManage
       public Optional<Result> one() throws CrudException {
         try {
           return scanner.one();
-        } catch (CrudException e) {
+        } catch (CrudException | RuntimeException e) {
           closed.set(true);
 
           try {
             scanner.close();
-          } catch (CrudException ex) {
+          } catch (CrudException | RuntimeException ex) {
             e.addSuppressed(ex);
           }
 
@@ -249,12 +249,12 @@ public class JdbcTransactionManager extends AbstractDistributedTransactionManage
       public List<Result> all() throws CrudException {
         try {
           return scanner.all();
-        } catch (CrudException e) {
+        } catch (CrudException | RuntimeException e) {
           closed.set(true);
 
           try {
             scanner.close();
-          } catch (CrudException ex) {
+          } catch (CrudException | RuntimeException ex) {
             e.addSuppressed(ex);
           }
 
@@ -272,7 +272,7 @@ public class JdbcTransactionManager extends AbstractDistributedTransactionManage
 
         try {
           scanner.close();
-        } catch (CrudException e) {
+        } catch (CrudException | RuntimeException e) {
           rollbackTransaction(transaction);
           throw e;
         }
@@ -407,7 +407,9 @@ public class JdbcTransactionManager extends AbstractDistributedTransactionManage
       R result = throwableFunction.apply(transaction);
       transaction.commit();
       return result;
-    } catch (CrudException e) {
+    } catch (CrudException | RuntimeException e) {
+      // The caller has no transaction to roll back, so roll it back here for the unchecked
+      // exceptions too. Otherwise, the connection would never be returned to the pool
       rollbackTransaction(transaction);
       throw e;
     } catch (CommitConflictException e) {
