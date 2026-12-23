@@ -118,14 +118,18 @@ public class CrudHandler {
           .snapshot
           .getResult(key, get)
           .map(
-              r -> new FilteredResult(r, get.getProjections(), metadata, isIncludeMetadataEnabled));
+              r ->
+                  new FilteredResult(
+                      r, get.getProjections(), txMetadata, isIncludeMetadataEnabled));
     } else {
       Optional<TransactionResult> result = read(key, get, context, txMetadata);
       return context
           .snapshot
           .mergeResult(key, result, get.getConjunctions())
           .map(
-              r -> new FilteredResult(r, get.getProjections(), metadata, isIncludeMetadataEnabled));
+              r ->
+                  new FilteredResult(
+                      r, get.getProjections(), txMetadata, isIncludeMetadataEnabled));
     }
   }
 
@@ -496,14 +500,14 @@ public class CrudHandler {
 
   public List<Result> scan(Scan scan, TransactionContext context) throws CrudException {
     TransactionTableMetadata txMetadata = getTransactionTableMetadata(scan, context.transactionId);
-    TableMetadata metadata = txMetadata.getTableMetadata();
     LinkedHashMap<Snapshot.Key, TransactionResult> results =
         scanInternal(scan, context, txMetadata);
     // The batch scan path exempts nothing: no write can be interleaved with it, so a key found in
     // the write set here was necessarily written before the scan ran.
     verifyNoOverlap(scan, results, Collections.emptySet(), context);
     return results.values().stream()
-        .map(r -> new FilteredResult(r, scan.getProjections(), metadata, isIncludeMetadataEnabled))
+        .map(
+            r -> new FilteredResult(r, scan.getProjections(), txMetadata, isIncludeMetadataEnabled))
         .collect(Collectors.toList());
   }
 
@@ -577,13 +581,12 @@ public class CrudHandler {
   public TransactionCrudOperable.Scanner getScanner(Scan scan, TransactionContext context)
       throws CrudException {
     TransactionTableMetadata txMetadata = getTransactionTableMetadata(scan, context.transactionId);
-    TableMetadata metadata = txMetadata.getTableMetadata();
     ConsensusCommitScanner scanner;
     Optional<LinkedHashMap<Snapshot.Key, TransactionResult>> resultsInSnapshot =
         context.snapshot.getResults(scan);
     if (resultsInSnapshot.isPresent()) {
       scanner =
-          new ConsensusCommitSnapshotScanner(scan, context, metadata, resultsInSnapshot.get());
+          new ConsensusCommitSnapshotScanner(scan, context, txMetadata, resultsInSnapshot.get());
     } else {
       scanner = new ConsensusCommitStorageScanner(scan, context, txMetadata);
     }
@@ -1313,7 +1316,7 @@ public class CrudHandler {
               new FilteredResult(
                   processedScanResult.get(),
                   scan.getProjections(),
-                  metadata,
+                  txMetadata,
                   isIncludeMetadataEnabled));
         }
       } catch (ExecutionException e) {
@@ -1410,7 +1413,7 @@ public class CrudHandler {
 
     private final Scan scan;
     private final TransactionContext context;
-    private final TableMetadata metadata;
+    private final TransactionTableMetadata txMetadata;
     private final Iterator<Map.Entry<Snapshot.Key, TransactionResult>> resultsIterator;
 
     private final LinkedHashMap<Snapshot.Key, TransactionResult> results = new LinkedHashMap<>();
@@ -1423,11 +1426,11 @@ public class CrudHandler {
     public ConsensusCommitSnapshotScanner(
         Scan scan,
         TransactionContext context,
-        TableMetadata metadata,
+        TransactionTableMetadata txMetadata,
         LinkedHashMap<Snapshot.Key, TransactionResult> resultsInSnapshot) {
       this.scan = scan;
       this.context = context;
-      this.metadata = metadata;
+      this.txMetadata = txMetadata;
       resultsIterator = resultsInSnapshot.entrySet().iterator();
       exemptKeys = isOverlapVerificationRequired(context) ? new HashSet<>() : null;
     }
@@ -1448,7 +1451,7 @@ public class CrudHandler {
 
       return Optional.of(
           new FilteredResult(
-              entry.getValue(), scan.getProjections(), metadata, isIncludeMetadataEnabled));
+              entry.getValue(), scan.getProjections(), txMetadata, isIncludeMetadataEnabled));
     }
 
     @Override
