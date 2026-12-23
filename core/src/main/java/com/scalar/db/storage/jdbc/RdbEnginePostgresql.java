@@ -2,6 +2,7 @@ package com.scalar.db.storage.jdbc;
 
 import static com.scalar.db.storage.jdbc.JdbcUtils.shortenIndexNameIfNeeded;
 
+import com.google.common.base.Splitter;
 import com.google.common.collect.ImmutableSet;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.common.CoreError;
@@ -28,6 +29,8 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
+import java.util.function.IntFunction;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
@@ -52,9 +55,40 @@ class RdbEnginePostgresql extends AbstractRdbEngine {
       ImmutableSet.of(
           "libc:C", "libc:POSIX", "builtin:C", "builtin:C.UTF-8", "builtin:PG_UNICODE_FAST");
   private final RdbEngineTimeTypePostgresql timeTypeEngine;
+  private final boolean insertWithArraysSupported;
+
+  RdbEnginePostgresql(JdbcConfig config) {
+    timeTypeEngine = new RdbEngineTimeTypePostgresql();
+    String jdbcUrl = config.getJdbcUrl();
+    insertWithArraysSupported =
+        !"unspecified".equalsIgnoreCase(getJdbcUrlParameter(jdbcUrl, "stringtype"))
+            && !"simple".equals(getJdbcUrlParameter(jdbcUrl, "preferQueryMode"));
+  }
 
   public RdbEnginePostgresql() {
     timeTypeEngine = new RdbEngineTimeTypePostgresql();
+    insertWithArraysSupported = true;
+  }
+
+  /**
+   * Returns the value of a parameter in the JDBC URL, or null if the URL doesn't have it. If the
+   * URL has the parameter more than once, the last one is returned, which is the one the driver
+   * uses.
+   */
+  @Nullable
+  private static String getJdbcUrlParameter(String jdbcUrl, String name) {
+    int index = jdbcUrl.indexOf('?');
+    if (index < 0) {
+      return null;
+    }
+    String prefix = name + "=";
+    String value = null;
+    for (String parameter : Splitter.on('&').split(jdbcUrl.substring(index + 1))) {
+      if (parameter.startsWith(prefix)) {
+        value = parameter.substring(prefix.length());
+      }
+    }
+    return value;
   }
 
   @Override
@@ -531,8 +565,7 @@ class RdbEnginePostgresql extends AbstractRdbEngine {
   @Override
   public void bindArrayToPreparedStatement(
       PreparedStatement preparedStatement, int index, List<Column<?>> columns) throws SQLException {
-    DataType dataType = columns.get(0).getDataType();
-    if (dataType == DataType.TEXT) {
+    if (columns.get(0).getDataType() == DataType.TEXT) {
       // Leave the type of the array to the database, which takes it from the column. A TEXT column
       // of an imported table can be of a type that PostgreSQL can't compare with an array of
       // strings, such as an enum, or can't use an index for such a comparison, such as CHAR
@@ -544,6 +577,35 @@ class RdbEnginePostgresql extends AbstractRdbEngine {
           Types.OTHER);
       return;
     }
+    setArray(preparedStatement, index, columns);
+  }
+
+  @Override
+  public boolean supportsInsertWithArrays() {
+    // PostgreSQL doesn't convert a string in an array, which has a type, to some types that a TEXT
+    // column of an imported table can be, such as an enum. With stringtype=unspecified, the JDBC
+    // driver binds a string without a type, which such a column accepts, so an INSERT with arrays
+    // would fail where an INSERT with rows of values succeeds.
+    // With preferQueryMode=simple, the JDBC driver writes an array into the statement as a string
+    // without a type, for which PostgreSQL can't resolve unnest
+    return insertWithArraysSupported;
+  }
+
+  @Override
+  public void bindArrayForInsertToPreparedStatement(
+      PreparedStatement preparedStatement, int index, List<Column<?>> columns) throws SQLException {
+    setArray(preparedStatement, index, columns);
+  }
+
+  @Override
+  public int getMaxRowsOfMultiRowInsert(int parametersPerRow) {
+    // The JDBC driver allows at most 65,535 parameters in a statement
+    return 65535 / parametersPerRow;
+  }
+
+  private void setArray(PreparedStatement preparedStatement, int index, List<Column<?>> columns)
+      throws SQLException {
+    DataType dataType = columns.get(0).getDataType();
     preparedStatement.setArray(
         index,
         preparedStatement
@@ -553,6 +615,8 @@ class RdbEnginePostgresql extends AbstractRdbEngine {
 
   private static String getArrayElementTypeName(DataType dataType) {
     switch (dataType) {
+      case TEXT:
+        return "varchar";
       case BOOLEAN:
         return "bool";
       case INT:
@@ -583,36 +647,41 @@ class RdbEnginePostgresql extends AbstractRdbEngine {
     RdbEngineTimeTypeStrategy<?, ?, ?, ?> timeTypeStrategy = getTimeTypeStrategy();
     switch (dataType) {
       case BOOLEAN:
-        return columns.stream().map(Column::getBooleanValue).toArray(Boolean[]::new);
+        return toArray(columns, Column::getBooleanValue, Boolean[]::new);
       case INT:
-        return columns.stream().map(Column::getIntValue).toArray(Integer[]::new);
+        return toArray(columns, Column::getIntValue, Integer[]::new);
       case BIGINT:
-        return columns.stream().map(Column::getBigIntValue).toArray(Long[]::new);
+        return toArray(columns, Column::getBigIntValue, Long[]::new);
       case FLOAT:
-        return columns.stream().map(Column::getFloatValue).toArray(Float[]::new);
+        return toArray(columns, Column::getFloatValue, Float[]::new);
       case DOUBLE:
-        return columns.stream().map(Column::getDoubleValue).toArray(Double[]::new);
+        return toArray(columns, Column::getDoubleValue, Double[]::new);
+      case TEXT:
+        return toArray(columns, Column::getTextValue, String[]::new);
       case BLOB:
-        return columns.stream().map(Column::getBlobValueAsBytes).toArray(byte[][]::new);
+        return toArray(columns, Column::getBlobValueAsBytes, byte[][]::new);
       case DATE:
-        return columns.stream()
-            .map(c -> timeTypeStrategy.convert(encode((DateColumn) c)))
-            .toArray();
+        return toArray(
+            columns, c -> timeTypeStrategy.convert(encode((DateColumn) c)), Object[]::new);
       case TIME:
-        return columns.stream()
-            .map(c -> timeTypeStrategy.convert(encode((TimeColumn) c)))
-            .toArray();
+        return toArray(
+            columns, c -> timeTypeStrategy.convert(encode((TimeColumn) c)), Object[]::new);
       case TIMESTAMP:
-        return columns.stream()
-            .map(c -> timeTypeStrategy.convert(encode((TimestampColumn) c)))
-            .toArray();
+        return toArray(
+            columns, c -> timeTypeStrategy.convert(encode((TimestampColumn) c)), Object[]::new);
       case TIMESTAMPTZ:
-        return columns.stream()
-            .map(c -> timeTypeStrategy.convert(encode((TimestampTZColumn) c)))
-            .toArray();
+        return toArray(
+            columns, c -> timeTypeStrategy.convert(encode((TimestampTZColumn) c)), Object[]::new);
       default:
         throw new AssertionError("Unsupported data type: " + dataType);
     }
+  }
+
+  private static <T> T[] toArray(
+      List<Column<?>> columns, Function<Column<?>, T> toElement, IntFunction<T[]> generator) {
+    return columns.stream()
+        .map(c -> c.hasNullValue() ? null : toElement.apply(c))
+        .toArray(generator);
   }
 
   private static String quoteArrayElement(String value) {

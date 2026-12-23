@@ -236,6 +236,13 @@ class RdbEngineSqlServer extends AbstractRdbEngine {
   }
 
   @Override
+  public int getMaxRowsOfMultiRowInsert(int parametersPerRow) {
+    // SQL Server allows at most 1,000 rows in an INSERT statement with VALUES and 2,100 parameters
+    // in a request, 2 of which the JDBC driver uses
+    return Math.min(1000, 2098 / parametersPerRow);
+  }
+
+  @Override
   public String getDataTypeForEngine(DataType scalarDbDataType) {
     switch (scalarDbDataType) {
       case BIGINT:

@@ -378,6 +378,12 @@ class RdbEngineDb2 extends AbstractRdbEngine {
   }
 
   @Override
+  public int getMaxRowsOfMultiRowInsert(int parametersPerRow) {
+    // Db2 allows at most 32,767 parameters in a statement
+    return 32767 / parametersPerRow;
+  }
+
+  @Override
   public boolean isDuplicateTableError(SQLException e) {
     // "if not exists" syntax exists so we return false in any case
     return false;

@@ -76,6 +76,18 @@ class RdbEngineSpanner extends RdbEnginePostgresql {
     preparedStatement.setObject(index, toArrayValue(columns));
   }
 
+  @Override
+  public boolean supportsInsertWithArrays() {
+    // Spanner doesn't support unnest with multiple arrays
+    return false;
+  }
+
+  @Override
+  public int getMaxRowsOfMultiRowInsert(int parametersPerRow) {
+    // Spanner allows at most 10,000 parameters in a statement, but its emulator allows only 950
+    return 950 / parametersPerRow;
+  }
+
   private Value toArrayValue(List<Column<?>> columns) {
     // The values of the time types are the same as for a condition with a single value
     DataType dataType = columns.get(0).getDataType();
