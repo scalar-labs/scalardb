@@ -88,9 +88,9 @@ subprojects {
         slf4jVersion = '1.7.36'
         cassandraDriverVersion = '3.13.0'
         azureCosmosVersion = '4.83.0'
-        azureBlobStorageVersion = '12.37.2'
+        azureBlobStorageVersion = '12.37.3'
         jooqVersion = '3.14.16'
-        awssdkVersion = '2.60.3'
+        awssdkVersion = '2.61.2'
         hikariCpVersion = '4.0.3'
         postgresqlDriverVersion = '42.7.15'
         oracleDriverVersion = '23.26.4.0.0'
@@ -103,8 +103,8 @@ subprojects {
         // version, and only defines one for v3.
         mariadDbDriverVersion = '3.5.11'
         alloyDbJdbcConnectorVersion = '1.5.0'
-        googleCloudStorageVersion = '2.81.0'
-        spannerDriverVersion = '2.52.0'
+        googleCloudStorageVersion = '2.82.0'
+        spannerDriverVersion = '2.53.0'
         awsAdvancedJdbcWrapperVersion = '4.8.0'
         picocliVersion = '4.7.7'
         commonsTextVersion = '1.15.0'
@@ -118,10 +118,10 @@ subprojects {
         // new version on all the storages whose libraries use it, by running their integration
         // tests (the pull request CI runs only some of them). See declaredFamilyExclusions in
         // core/build.gradle
-        jacksonVersion = '2.23.0'
+        jacksonVersion = '2.23.1'
         nettyVersion = '4.2.22.Final'
         bouncycastleJdk18onVersion = '1.87'
-        micrometerVersion = '1.18.0'
+        micrometerVersion = '1.18.1'
         assertjVersion = '3.27.7'
         mockitoVersion = '4.11.0'
         spotbugsVersion = '4.8.6'
