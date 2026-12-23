@@ -3,22 +3,28 @@ package com.scalar.db.storage.jdbc;
 import static com.scalar.db.storage.jdbc.JdbcUtils.shortenIndexNameIfNeeded;
 
 import com.google.auth.oauth2.GoogleCredentials;
+import com.google.cloud.ByteArray;
+import com.google.cloud.Timestamp;
+import com.google.cloud.spanner.Value;
 import com.google.cloud.spanner.jdbc.JdbcDriver;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.rpc.Code;
 import com.scalar.db.api.LikeExpression;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.common.CoreError;
+import com.scalar.db.io.Column;
 import com.scalar.db.io.DataType;
 import com.scalar.db.io.DateColumn;
 import com.scalar.db.io.TimeColumn;
 import com.scalar.db.io.TimestampColumn;
+import com.scalar.db.io.TimestampTZColumn;
 import com.zaxxer.hikari.HikariConfig;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.JDBCType;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
@@ -29,6 +35,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 
 class RdbEngineSpanner extends RdbEnginePostgresql {
@@ -54,6 +61,81 @@ class RdbEngineSpanner extends RdbEnginePostgresql {
     // Unlike the PostgreSQL driver, the Spanner driver streams the records of a query in autocommit
     // as well
     return false;
+  }
+
+  @Override
+  public boolean supportsComparisonWithArray(DataType dataType) {
+    // Spanner doesn't support comparing a FLOAT or DOUBLE column with an array
+    return dataType != DataType.FLOAT && dataType != DataType.DOUBLE;
+  }
+
+  @Override
+  public void bindArrayToPreparedStatement(
+      PreparedStatement preparedStatement, int index, List<Column<?>> columns) throws SQLException {
+    preparedStatement.setObject(index, toArrayValue(columns));
+  }
+
+  private Value toArrayValue(List<Column<?>> columns) {
+    // The values of the time types are the same as for a condition with a single value
+    DataType dataType = columns.get(0).getDataType();
+    switch (dataType) {
+      case BOOLEAN:
+        return Value.boolArray(
+            columns.stream().map(Column::getBooleanValue).collect(Collectors.toList()));
+      case INT:
+        return Value.int64Array(
+            columns.stream().map(c -> (long) c.getIntValue()).collect(Collectors.toList()));
+      case BIGINT:
+        return Value.int64Array(
+            columns.stream().map(Column::getBigIntValue).collect(Collectors.toList()));
+      case TEXT:
+        return Value.stringArray(
+            columns.stream().map(Column::getTextValue).collect(Collectors.toList()));
+      case BLOB:
+        return Value.bytesArray(
+            columns.stream()
+                .map(c -> ByteArray.copyFrom(c.getBlobValueAsBytes()))
+                .collect(Collectors.toList()));
+      case DATE:
+        // An array created by createArrayOf() needs java.sql.Date, which shifts some dates around
+        // the Julian-to-Gregorian calendar transition (October 1582), so use the date of Spanner
+        return Value.dateArray(
+            columns.stream()
+                .map(c -> toSpannerDate(getTimeTypeStrategy().convert(encode((DateColumn) c))))
+                .collect(Collectors.toList()));
+      case TIME:
+        return Value.timestampArray(
+            columns.stream()
+                .map(c -> toSpannerTimestamp(getTimeTypeStrategy().convert(encode((TimeColumn) c))))
+                .collect(Collectors.toList()));
+      case TIMESTAMP:
+        return Value.timestampArray(
+            columns.stream()
+                .map(
+                    c ->
+                        toSpannerTimestamp(
+                            getTimeTypeStrategy().convert(encode((TimestampColumn) c))))
+                .collect(Collectors.toList()));
+      case TIMESTAMPTZ:
+        return Value.timestampArray(
+            columns.stream()
+                .map(
+                    c ->
+                        toSpannerTimestamp(
+                            getTimeTypeStrategy().convert(encode((TimestampTZColumn) c))))
+                .collect(Collectors.toList()));
+      default:
+        throw new AssertionError("Unsupported data type: " + dataType);
+    }
+  }
+
+  private static com.google.cloud.Date toSpannerDate(LocalDate date) {
+    return com.google.cloud.Date.fromYearMonthDay(
+        date.getYear(), date.getMonthValue(), date.getDayOfMonth());
+  }
+
+  private static Timestamp toSpannerTimestamp(OffsetDateTime timestamp) {
+    return Timestamp.ofTimeSecondsAndNanos(timestamp.toEpochSecond(), timestamp.getNano());
   }
 
   @Override

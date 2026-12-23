@@ -5,7 +5,12 @@ import static com.scalar.db.storage.jdbc.JdbcUtils.shortenIndexNameIfNeeded;
 import com.google.common.collect.ImmutableSet;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.common.CoreError;
+import com.scalar.db.io.Column;
 import com.scalar.db.io.DataType;
+import com.scalar.db.io.DateColumn;
+import com.scalar.db.io.TimeColumn;
+import com.scalar.db.io.TimestampColumn;
+import com.scalar.db.io.TimestampTZColumn;
 import com.scalar.db.storage.jdbc.query.InsertOnConflictDoUpdateQuery;
 import com.scalar.db.storage.jdbc.query.SelectQuery;
 import com.scalar.db.storage.jdbc.query.SelectWithLimitQuery;
@@ -516,6 +521,102 @@ class RdbEnginePostgresql extends AbstractRdbEngine {
   public boolean requiresTransactionToFetchIncrementally() {
     // The PostgreSQL driver reads the records of a query with a cursor only when autocommit is off
     return true;
+  }
+
+  @Override
+  public boolean supportsComparisonWithArray(DataType dataType) {
+    return true;
+  }
+
+  @Override
+  public void bindArrayToPreparedStatement(
+      PreparedStatement preparedStatement, int index, List<Column<?>> columns) throws SQLException {
+    DataType dataType = columns.get(0).getDataType();
+    if (dataType == DataType.TEXT) {
+      // Leave the type of the array to the database, which takes it from the column. A TEXT column
+      // of an imported table can be of a type that PostgreSQL can't compare with an array of
+      // strings, such as an enum, or can't use an index for such a comparison, such as CHAR
+      preparedStatement.setObject(
+          index,
+          columns.stream()
+              .map(c -> quoteArrayElement(c.getTextValue()))
+              .collect(Collectors.joining(",", "{", "}")),
+          Types.OTHER);
+      return;
+    }
+    preparedStatement.setArray(
+        index,
+        preparedStatement
+            .getConnection()
+            .createArrayOf(getArrayElementTypeName(dataType), toArrayElements(dataType, columns)));
+  }
+
+  private static String getArrayElementTypeName(DataType dataType) {
+    switch (dataType) {
+      case BOOLEAN:
+        return "bool";
+      case INT:
+        return "int4";
+      case BIGINT:
+        return "int8";
+      case FLOAT:
+        return "float4";
+      case DOUBLE:
+        return "float8";
+      case BLOB:
+        return "bytea";
+      case DATE:
+        return "date";
+      case TIME:
+        return "time";
+      case TIMESTAMP:
+        return "timestamp";
+      case TIMESTAMPTZ:
+        return "timestamptz";
+      default:
+        throw new AssertionError("Unsupported data type: " + dataType);
+    }
+  }
+
+  private Object[] toArrayElements(DataType dataType, List<Column<?>> columns) {
+    // The values of the time types are the same as for a condition with a single value
+    RdbEngineTimeTypeStrategy<?, ?, ?, ?> timeTypeStrategy = getTimeTypeStrategy();
+    switch (dataType) {
+      case BOOLEAN:
+        return columns.stream().map(Column::getBooleanValue).toArray(Boolean[]::new);
+      case INT:
+        return columns.stream().map(Column::getIntValue).toArray(Integer[]::new);
+      case BIGINT:
+        return columns.stream().map(Column::getBigIntValue).toArray(Long[]::new);
+      case FLOAT:
+        return columns.stream().map(Column::getFloatValue).toArray(Float[]::new);
+      case DOUBLE:
+        return columns.stream().map(Column::getDoubleValue).toArray(Double[]::new);
+      case BLOB:
+        return columns.stream().map(Column::getBlobValueAsBytes).toArray(byte[][]::new);
+      case DATE:
+        return columns.stream()
+            .map(c -> timeTypeStrategy.convert(encode((DateColumn) c)))
+            .toArray();
+      case TIME:
+        return columns.stream()
+            .map(c -> timeTypeStrategy.convert(encode((TimeColumn) c)))
+            .toArray();
+      case TIMESTAMP:
+        return columns.stream()
+            .map(c -> timeTypeStrategy.convert(encode((TimestampColumn) c)))
+            .toArray();
+      case TIMESTAMPTZ:
+        return columns.stream()
+            .map(c -> timeTypeStrategy.convert(encode((TimestampTZColumn) c)))
+            .toArray();
+      default:
+        throw new AssertionError("Unsupported data type: " + dataType);
+    }
+  }
+
+  private static String quoteArrayElement(String value) {
+    return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
   }
 
   @Override

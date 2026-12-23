@@ -12,33 +12,50 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.google.cloud.ByteArray;
+import com.google.cloud.Timestamp;
+import com.google.cloud.spanner.Value;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.rpc.Code;
 import com.scalar.db.api.LikeExpression;
 import com.scalar.db.api.Scan.Ordering.Order;
 import com.scalar.db.api.TableMetadata;
+import com.scalar.db.io.BigIntColumn;
+import com.scalar.db.io.BlobColumn;
+import com.scalar.db.io.BooleanColumn;
+import com.scalar.db.io.Column;
 import com.scalar.db.io.DataType;
 import com.scalar.db.io.DateColumn;
+import com.scalar.db.io.IntColumn;
+import com.scalar.db.io.TextColumn;
 import com.scalar.db.io.TimeColumn;
 import com.scalar.db.io.TimestampColumn;
+import com.scalar.db.io.TimestampTZColumn;
 import com.zaxxer.hikari.HikariConfig;
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 
 public class RdbEngineSpannerTest {
 
@@ -455,6 +472,76 @@ public class RdbEngineSpannerTest {
 
     // Assert
     assertThat(clause).isEqualTo("");
+  }
+
+  @ParameterizedTest
+  @MethodSource("provideColumnsAndArrayValues")
+  void bindArrayToPreparedStatement_ShouldBindArrayValueOfTheType(
+      List<Column<?>> columns, Value expected) throws SQLException {
+    // Arrange
+    JdbcConfig config = mock(JdbcConfig.class);
+    when(config.getSpannerTimeColumnDefaultDateComponent()).thenReturn(LocalDate.of(1970, 1, 1));
+    PreparedStatement preparedStatement = mock(PreparedStatement.class);
+
+    // Act
+    new RdbEngineSpanner(config).bindArrayToPreparedStatement(preparedStatement, 3, columns);
+
+    // Assert
+    verify(preparedStatement).setObject(3, expected);
+  }
+
+  private static Stream<Arguments> provideColumnsAndArrayValues() {
+    return Stream.of(
+        Arguments.of(
+            Arrays.asList(BooleanColumn.of("c", true), BooleanColumn.of("c", false)),
+            Value.boolArray(Arrays.asList(true, false))),
+        Arguments.of(
+            Arrays.asList(IntColumn.of("c", 1), IntColumn.of("c", 2)),
+            Value.int64Array(Arrays.asList(1L, 2L))),
+        Arguments.of(
+            Arrays.asList(BigIntColumn.of("c", 1L), BigIntColumn.of("c", 2L)),
+            Value.int64Array(Arrays.asList(1L, 2L))),
+        Arguments.of(
+            Arrays.asList(TextColumn.of("c", "a"), TextColumn.of("c", "\"{,}")),
+            Value.stringArray(Arrays.asList("a", "\"{,}"))),
+        Arguments.of(
+            Arrays.asList(
+                BlobColumn.of("c", new byte[] {0}), BlobColumn.of("c", new byte[] {1, 2})),
+            Value.bytesArray(
+                Arrays.asList(
+                    ByteArray.copyFrom(new byte[] {0}), ByteArray.copyFrom(new byte[] {1, 2})))),
+        Arguments.of(
+            Arrays.asList(
+                DateColumn.of("c", LocalDate.of(1582, 10, 10)),
+                DateColumn.of("c", LocalDate.of(2026, 12, 19))),
+            Value.dateArray(
+                Arrays.asList(
+                    com.google.cloud.Date.fromYearMonthDay(1582, 10, 10),
+                    com.google.cloud.Date.fromYearMonthDay(2026, 12, 19)))),
+        Arguments.of(
+            Arrays.asList(
+                TimeColumn.of("c", LocalTime.of(0, 0)),
+                TimeColumn.of("c", LocalTime.of(12, 34, 56, 123_456_000))),
+            Value.timestampArray(
+                Arrays.asList(
+                    Timestamp.parseTimestamp("1970-01-01T00:00:00Z"),
+                    Timestamp.parseTimestamp("1970-01-01T12:34:56.123456Z")))),
+        Arguments.of(
+            Arrays.asList(
+                TimestampColumn.of("c", LocalDateTime.of(1000, 1, 1, 0, 0)),
+                TimestampColumn.of("c", LocalDateTime.of(2026, 12, 19, 12, 34, 56, 789_000_000))),
+            Value.timestampArray(
+                Arrays.asList(
+                    Timestamp.parseTimestamp("1000-01-01T00:00:00Z"),
+                    Timestamp.parseTimestamp("2026-12-19T12:34:56.789Z")))),
+        Arguments.of(
+            Arrays.asList(
+                TimestampTZColumn.of("c", Instant.parse("1000-01-01T00:00:00Z")),
+                TimestampTZColumn.of("c", Instant.parse("2026-12-19T12:34:56.789Z"))),
+            Value.timestampArray(
+                Arrays.asList(
+                    Timestamp.parseTimestamp("1000-01-01T00:00:00Z"),
+                    Timestamp.parseTimestamp("2026-12-19T12:34:56.789Z")))));
   }
 
   @Test

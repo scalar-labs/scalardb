@@ -12,9 +12,13 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 import com.scalar.db.io.DataType;
 import java.sql.JDBCType;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.Immutable;
 import org.junit.jupiter.api.BeforeAll;
@@ -98,6 +102,32 @@ public class RdbEngineTest {
 
     assertThat(rdbEngine.requiresTransactionToFetchIncrementally())
         .isEqualTo(rdbEngineType == POSTGRESQL || rdbEngineType == YUGABYTE);
+  }
+
+  @ParameterizedTest
+  @EnumSource(RdbEngine.class)
+  public void supportsComparisonWithArray_ShouldReturnTrueOnlyForDataTypesSupportedByEngine(
+      RdbEngine rdbEngineType) {
+    RdbEngineStrategy rdbEngine = RdbEngine.createRdbEngineStrategy(rdbEngineType);
+    List<DataType> expected;
+    switch (rdbEngineType) {
+      case POSTGRESQL:
+        expected = Arrays.asList(DataType.values());
+        break;
+      case YUGABYTE:
+      case SPANNER:
+        expected =
+            Arrays.stream(DataType.values())
+                .filter(dataType -> dataType != DataType.FLOAT && dataType != DataType.DOUBLE)
+                .collect(Collectors.toList());
+        break;
+      default:
+        expected = Collections.emptyList();
+        break;
+    }
+
+    assertThat(Arrays.stream(DataType.values()).filter(rdbEngine::supportsComparisonWithArray))
+        .containsExactlyInAnyOrderElementsOf(expected);
   }
 
   private static void prepareDataTypeMap() {
