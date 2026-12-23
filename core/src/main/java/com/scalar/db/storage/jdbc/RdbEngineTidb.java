@@ -7,6 +7,7 @@ import com.scalar.db.io.DataType;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -81,9 +82,10 @@ public class RdbEngineTidb extends RdbEngineMysql {
   }
 
   @Override
-  public void validateImportColumnAttributes(ResultSet resultSet, String namespace, String table)
+  public void validateImportColumnAttributes(
+      ResultSet resultSet, String namespace, String table, Set<String> primaryKeyColumnNames)
       throws SQLException {
-    super.validateImportColumnAttributes(resultSet, namespace, table);
+    super.validateImportColumnAttributes(resultSet, namespace, table, primaryKeyColumnNames);
 
     // We treat an AUTO_RANDOM column as an auto-increment column. TiDB rejects a value specified
     // for an AUTO_RANDOM column by default, and replaces 0 with a generated value even if the

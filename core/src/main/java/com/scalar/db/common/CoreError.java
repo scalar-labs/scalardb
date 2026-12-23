@@ -1163,9 +1163,15 @@ public enum CoreError implements ScalarDbError {
       "The transaction has already failed due to an error in a previous operation and can only be rolled back. Previous error: %s",
       "",
       ""),
-  MULTI_STORAGE_STORAGE_PROPERTY_NOT_SPECIFIED(
+  JDBC_IMPORT_PRIMARY_KEY_COLUMN_WITH_ON_UPDATE_NOT_SUPPORTED(
       Category.USER_ERROR,
       "0310",
+      "Importing a table with a primary key column that has the ON UPDATE attribute is not supported. Table: %s; Column: %s",
+      "",
+      ""),
+  MULTI_STORAGE_STORAGE_PROPERTY_NOT_SPECIFIED(
+      Category.USER_ERROR,
+      "0311",
       "The storage property is not specified for a storage in the multi-storage configuration. Storage: %s; Property: %s",
       "",
       ""),
