@@ -8,9 +8,11 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -34,13 +36,16 @@ import com.scalar.db.storage.jdbc.query.QueryBuilder;
 import com.scalar.db.storage.jdbc.query.SelectQuery;
 import com.scalar.db.storage.jdbc.query.UpdateQuery;
 import com.scalar.db.storage.jdbc.query.UpsertQuery;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.sql.BatchUpdateException;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
@@ -904,6 +909,362 @@ public class JdbcCrudServiceTest {
   }
 
   @Test
+  public void mutate_withMultiplePutIfNotExists_whenInsertWithArraysSupported_shouldInsertAllInOne()
+      throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = new RdbEnginePostgresql();
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.getConnection()).thenReturn(connection);
+    when(preparedStatement.executeUpdate()).thenReturn(3);
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(
+                    preparePutIfNotExists("val1"),
+                    preparePutIfNotExists("val2"),
+                    preparePutIfNotExists("val3")),
+                connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    verify(connection)
+        .prepareStatement("INSERT INTO \"ns\".\"tbl\" (\"p1\",\"v1\") SELECT * FROM unnest(?,?)");
+    verify(preparedStatement, times(2)).setArray(anyInt(), any());
+    verify(preparedStatement).executeUpdate();
+    verify(preparedStatement, never()).executeBatch();
+  }
+
+  @Test
+  public void
+      mutate_withMultiplePutIfNotExists_whenArraysNotSupported_shouldInsertWithStatementsOfMaxRows()
+          throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = spy(new RdbEngineMysql());
+    doReturn(2).when(engine).getMaxRowsOfMultiRowInsert(2);
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeBatch()).thenReturn(new int[] {2, 2});
+    when(preparedStatement.executeUpdate()).thenReturn(1);
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(
+                    preparePutIfNotExists("val1"),
+                    preparePutIfNotExists("val2"),
+                    preparePutIfNotExists("val3"),
+                    preparePutIfNotExists("val4"),
+                    preparePutIfNotExists("val5")),
+                connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    // The statements with two rows are executed in a batch
+    InOrder inOrder = inOrder(connection, preparedStatement);
+    inOrder
+        .verify(connection)
+        .prepareStatement("INSERT INTO `ns`.`tbl` (`p1`,`v1`) VALUES (?,?),(?,?)");
+    inOrder.verify(preparedStatement).setString(1, "val1");
+    inOrder.verify(preparedStatement).setString(3, "val2");
+    inOrder.verify(preparedStatement).addBatch();
+    inOrder.verify(preparedStatement).setString(1, "val3");
+    inOrder.verify(preparedStatement).setString(3, "val4");
+    inOrder.verify(preparedStatement).addBatch();
+    inOrder.verify(preparedStatement).executeBatch();
+    inOrder.verify(connection).prepareStatement("INSERT INTO `ns`.`tbl` (`p1`,`v1`) VALUES (?,?)");
+    inOrder.verify(preparedStatement).setString(1, "val5");
+    inOrder.verify(preparedStatement).executeUpdate();
+  }
+
+  @Test
+  public void mutate_withMultiplePutIfNotExists_whenMaxRowsIsZero_shouldInsertWithSingleRows()
+      throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = spy(new RdbEngineMysql());
+    // A record has more values than the parameters that a statement with multiple rows can have
+    doReturn(0).when(engine).getMaxRowsOfMultiRowInsert(2);
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeBatch()).thenReturn(new int[] {1, 1});
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(preparePutIfNotExists("val1"), preparePutIfNotExists("val2")),
+                connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    verify(connection).prepareStatement("INSERT INTO `ns`.`tbl` (`p1`,`v1`) VALUES (?,?)");
+    verify(preparedStatement, times(2)).addBatch();
+    verify(preparedStatement).executeBatch();
+  }
+
+  @Test
+  public void mutate_withMultiplePutIfNotExists_whenTextsExceedMaxLength_shouldSplitStatements()
+      throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = spy(new RdbEngineMysql());
+    // Each record has "valN" and "val", which are 7 characters in total
+    doReturn(15).when(engine).getMaxTextAndBlobLengthOfMultiRowInsert();
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeUpdate()).thenReturn(2, 1);
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(
+                    preparePutIfNotExists("val1"),
+                    preparePutIfNotExists("val2"),
+                    preparePutIfNotExists("val3")),
+                connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    InOrder inOrder = inOrder(connection);
+    inOrder
+        .verify(connection)
+        .prepareStatement("INSERT INTO `ns`.`tbl` (`p1`,`v1`) VALUES (?,?),(?,?)");
+    inOrder.verify(connection).prepareStatement("INSERT INTO `ns`.`tbl` (`p1`,`v1`) VALUES (?,?)");
+    verify(preparedStatement, times(2)).executeUpdate();
+    verify(preparedStatement, never()).executeBatch();
+  }
+
+  @Test
+  public void mutate_withMultiplePutIfNotExists_whenBlobsExceedMaxLength_shouldSplitStatements()
+      throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = spy(new RdbEngineMysql());
+    // Each record has "valN" and 3 bytes, which are 7 in total
+    doReturn(15).when(engine).getMaxTextAndBlobLengthOfMultiRowInsert();
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    List<Put> puts = new ArrayList<>();
+    for (String partitionKey : Arrays.asList("val1", "val2", "val3")) {
+      puts.add(
+          Put.newBuilder()
+              .namespace(NAMESPACE)
+              .table(TABLE)
+              .partitionKey(Key.ofText("p1", partitionKey))
+              .blobValue("v1", new byte[] {1, 2, 3})
+              .condition(ConditionBuilder.putIfNotExists())
+              .build());
+    }
+    when(preparedStatement.executeUpdate()).thenReturn(2, 1);
+
+    // Act
+    boolean ret = createJdbcCrudService(engine).mutate(puts, connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    verify(connection).prepareStatement("INSERT INTO `ns`.`tbl` (`p1`,`v1`) VALUES (?,?),(?,?)");
+    verify(connection).prepareStatement("INSERT INTO `ns`.`tbl` (`p1`,`v1`) VALUES (?,?)");
+  }
+
+  @Test
+  public void
+      mutate_withMultiplePutIfNotExists_whenRowCountsAlternate_shouldBatchStatementsWithSameRowCount()
+          throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = spy(new RdbEngineMysql());
+    // A record with "val1longer" has 13 characters in total, and one with "val2" has 7, so the
+    // statements have 1, 2, 1, and 2 rows
+    doReturn(15).when(engine).getMaxTextAndBlobLengthOfMultiRowInsert();
+    PreparedStatement oneRow = mock(PreparedStatement.class);
+    PreparedStatement twoRows = mock(PreparedStatement.class);
+    when(connection.prepareStatement("INSERT INTO `ns`.`tbl` (`p1`,`v1`) VALUES (?,?)"))
+        .thenReturn(oneRow);
+    when(connection.prepareStatement("INSERT INTO `ns`.`tbl` (`p1`,`v1`) VALUES (?,?),(?,?)"))
+        .thenReturn(twoRows);
+    when(oneRow.executeBatch()).thenReturn(new int[] {1, 1});
+    when(twoRows.executeBatch()).thenReturn(new int[] {2, 2});
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(
+                    preparePutIfNotExists("val1longer"),
+                    preparePutIfNotExists("val2"),
+                    preparePutIfNotExists("val3"),
+                    preparePutIfNotExists("val4longer"),
+                    preparePutIfNotExists("val5"),
+                    preparePutIfNotExists("val6")),
+                connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    verify(connection, times(2)).prepareStatement(any());
+    verify(oneRow).setString(1, "val1longer");
+    verify(oneRow).setString(1, "val4longer");
+    verify(oneRow, times(2)).addBatch();
+    verify(oneRow).executeBatch();
+    verify(twoRows).setString(1, "val2");
+    verify(twoRows).setString(3, "val3");
+    verify(twoRows).setString(1, "val5");
+    verify(twoRows).setString(3, "val6");
+    verify(twoRows, times(2)).addBatch();
+    verify(twoRows).executeBatch();
+  }
+
+  @Test
+  public void mutate_withInsertWithArrays_whenSomeRecordsAreSkipped_shouldReturnFalse()
+      throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = new RdbEnginePostgresql();
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.getConnection()).thenReturn(connection);
+    when(preparedStatement.executeUpdate()).thenReturn(2);
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(
+                    preparePutIfNotExists("val1"),
+                    preparePutIfNotExists("val2"),
+                    preparePutIfNotExists("val3")),
+                connection);
+
+    // Assert
+    assertThat(ret).isFalse();
+    verify(preparedStatement).executeUpdate();
+  }
+
+  @Test
+  public void mutate_withMultiRowInsert_whenSomeRecordsAreSkipped_shouldReturnFalse()
+      throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = new RdbEngineMysql();
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeUpdate()).thenReturn(1);
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(preparePutIfNotExists("val1"), preparePutIfNotExists("val2")),
+                connection);
+
+    // Assert
+    assertThat(ret).isFalse();
+    verify(preparedStatement).executeUpdate();
+  }
+
+  @Test
+  public void mutate_withMultiRowInsertBatch_whenSomeRecordsAreSkipped_shouldReturnFalse()
+      throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = spy(new RdbEngineMysql());
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    doReturn(2).when(engine).getMaxRowsOfMultiRowInsert(2);
+    when(preparedStatement.executeBatch()).thenReturn(new int[] {2, 1});
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(
+                    preparePutIfNotExists("val1"),
+                    preparePutIfNotExists("val2"),
+                    preparePutIfNotExists("val3"),
+                    preparePutIfNotExists("val4")),
+                connection);
+
+    // Assert
+    assertThat(ret).isFalse();
+    verify(preparedStatement).executeBatch();
+  }
+
+  @Test
+  @SuppressFBWarnings("OBL_UNSATISFIED_OBLIGATION_EXCEPTION_EDGE")
+  public void mutate_withMultiRowInsert_whenDuplicateKeyErrorOccurs_shouldReturnFalse()
+      throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = spy(new RdbEngineMysql());
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeUpdate()).thenThrow(sqlException);
+    doReturn(true).when(engine).isDuplicateKeyError(sqlException);
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(preparePutIfNotExists("val1"), preparePutIfNotExists("val2")),
+                connection);
+
+    // Assert
+    assertThat(ret).isFalse();
+    verify(preparedStatement).close();
+  }
+
+  @Test
+  public void mutate_withMultiRowInsert_whenOtherErrorOccurs_shouldThrowSQLException()
+      throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = spy(new RdbEngineMysql());
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeUpdate()).thenThrow(sqlException);
+    doReturn(false).when(engine).isDuplicateKeyError(sqlException);
+
+    // Act Assert
+    assertThatThrownBy(
+            () ->
+                createJdbcCrudService(engine)
+                    .mutate(
+                        Arrays.asList(preparePutIfNotExists("val1"), preparePutIfNotExists("val2")),
+                        connection))
+        .isSameAs(sqlException);
+  }
+
+  @Test
+  public void
+      mutate_withMultiplePutIfNotExists_whenColumnsDiffer_shouldInsertRecordsOfEachColumnSetSeparately()
+          throws Exception {
+    // Arrange
+    PreparedStatement withValue = mock(PreparedStatement.class);
+    PreparedStatement withoutValue = mock(PreparedStatement.class);
+    when(connection.prepareStatement("INSERT INTO `ns`.`tbl` (`p1`,`v1`) VALUES (?,?),(?,?)"))
+        .thenReturn(withValue);
+    when(connection.prepareStatement("INSERT INTO `ns`.`tbl` (`p1`) VALUES (?),(?)"))
+        .thenReturn(withoutValue);
+    when(withValue.executeUpdate()).thenReturn(2);
+    when(withoutValue.executeUpdate()).thenReturn(2);
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(new RdbEngineMysql())
+            .mutate(
+                Arrays.asList(
+                    preparePutIfNotExists("val1"),
+                    preparePutIfNotExistsWithoutValue("val3"),
+                    preparePutIfNotExists("val2"),
+                    preparePutIfNotExistsWithoutValue("val4")),
+                connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    verify(connection, times(2)).prepareStatement(any());
+    verify(withValue).setString(1, "val1");
+    verify(withValue).setString(3, "val2");
+    verify(withValue).executeUpdate();
+    verify(withoutValue).setString(1, "val3");
+    verify(withoutValue).setString(2, "val4");
+    verify(withoutValue).executeUpdate();
+  }
+
+  private Put preparePutIfNotExistsWithoutValue(String partitionKey) {
+    return Put.newBuilder()
+        .namespace(NAMESPACE)
+        .table(TABLE)
+        .partitionKey(Key.ofText("p1", partitionKey))
+        .condition(ConditionBuilder.putIfNotExists())
+        .build();
+  }
+
+  @Test
   public void mutate_withConditionalMutationsBatch_whenConditionNotMet_shouldReturnFalse()
       throws Exception {
     // Arrange
@@ -1145,7 +1506,7 @@ public class JdbcCrudServiceTest {
   public void mutate_withMultiplePutIfNotExists_shouldInsertThemInOrderOfKeys() throws Exception {
     // Arrange
     when(connection.prepareStatement(any())).thenReturn(preparedStatement);
-    when(preparedStatement.executeBatch()).thenReturn(new int[] {1, 1, 1});
+    when(preparedStatement.executeUpdate()).thenReturn(3);
 
     // Act
     boolean ret =
@@ -1159,14 +1520,13 @@ public class JdbcCrudServiceTest {
 
     // Assert
     assertThat(ret).isTrue();
+    verify(connection)
+        .prepareStatement("INSERT INTO `ns`.`tbl` (`p1`,`v1`) VALUES (?,?),(?,?),(?,?)");
     InOrder inOrder = inOrder(preparedStatement);
     inOrder.verify(preparedStatement).setString(1, "val1");
-    inOrder.verify(preparedStatement).addBatch();
-    inOrder.verify(preparedStatement).setString(1, "val2");
-    inOrder.verify(preparedStatement).addBatch();
-    inOrder.verify(preparedStatement).setString(1, "val3");
-    inOrder.verify(preparedStatement).addBatch();
-    inOrder.verify(preparedStatement).executeBatch();
+    inOrder.verify(preparedStatement).setString(3, "val2");
+    inOrder.verify(preparedStatement).setString(5, "val3");
+    inOrder.verify(preparedStatement).executeUpdate();
   }
 
   private JdbcCrudService createJdbcCrudService(RdbEngineStrategy engine) {

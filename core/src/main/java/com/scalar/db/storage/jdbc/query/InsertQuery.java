@@ -1,19 +1,23 @@
 package com.scalar.db.storage.jdbc.query;
 
+import com.google.common.collect.ImmutableList;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.io.Column;
 import com.scalar.db.io.Key;
 import com.scalar.db.storage.jdbc.RdbEngineStrategy;
-import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
-import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import javax.annotation.concurrent.ThreadSafe;
 
+/**
+ * A query that inserts records with an INSERT statement that has a row of values for each record,
+ * in the form of {@code INSERT INTO table (...) VALUES (?, ...), (?, ...), ...}.
+ */
 @ThreadSafe
 public class InsertQuery implements Query {
 
@@ -21,60 +25,53 @@ public class InsertQuery implements Query {
   private final String schema;
   private final String table;
   private final TableMetadata tableMetadata;
-  private final Key partitionKey;
-  private final Optional<Key> clusteringKey;
-  private final Map<String, Column<?>> columns;
+  // The values of each record, all of which are for the same columns in the same order
+  private final ImmutableList<ImmutableList<Column<?>>> rows;
 
-  private InsertQuery(Builder builder) {
+  InsertQuery(Builder builder) {
     rdbEngine = builder.rdbEngine;
     schema = builder.schema;
     table = builder.table;
     tableMetadata = builder.tableMetadata;
-    partitionKey = builder.partitionKey;
-    clusteringKey = builder.clusteringKey;
-    columns = builder.columns;
+    rows = builder.rows.build();
   }
 
   @Override
   public String sql() {
-    return "INSERT INTO "
-        + rdbEngine.encloseFullTableName(schema, table)
-        + " "
-        + makeValuesSqlString();
+    String row = "(" + String.join(",", Collections.nCopies(rows.get(0).size(), "?")) + ")";
+    return insertIntoSqlString()
+        + " VALUES "
+        + String.join(",", Collections.nCopies(rows.size(), row));
   }
 
-  private String makeValuesSqlString() {
-    List<String> names = new ArrayList<>();
-    partitionKey.getColumns().forEach(v -> names.add(v.getName()));
-    clusteringKey.ifPresent(k -> k.getColumns().forEach(v -> names.add(v.getName())));
-    names.addAll(columns.keySet());
-    return "("
-        + names.stream().map(rdbEngine::enclose).collect(Collectors.joining(","))
-        + ") VALUES ("
-        + names.stream().map(n -> "?").collect(Collectors.joining(","))
+  /** Returns the part of the SQL up to the column names, such as {@code INSERT INTO t (c1,c2)}. */
+  String insertIntoSqlString() {
+    return "INSERT INTO "
+        + rdbEngine.encloseFullTableName(schema, table)
+        + " ("
+        + rows.get(0).stream()
+            .map(c -> rdbEngine.enclose(c.getName()))
+            .collect(Collectors.joining(","))
         + ")";
+  }
+
+  /** Returns the values of each record, in the order of the columns in the SQL. */
+  List<ImmutableList<Column<?>>> getRows() {
+    return rows;
+  }
+
+  PreparedStatementBinder createBinder(PreparedStatement preparedStatement) {
+    return new PreparedStatementBinder(preparedStatement, tableMetadata, rdbEngine);
   }
 
   @Override
   public void bind(PreparedStatement preparedStatement) throws SQLException {
-    PreparedStatementBinder binder =
-        new PreparedStatementBinder(preparedStatement, tableMetadata, rdbEngine);
-
-    for (Column<?> column : partitionKey.getColumns()) {
-      column.accept(binder);
-      binder.throwSQLExceptionIfOccurred();
-    }
-
-    if (clusteringKey.isPresent()) {
-      for (Column<?> column : clusteringKey.get().getColumns()) {
+    PreparedStatementBinder binder = createBinder(preparedStatement);
+    for (List<Column<?>> row : rows) {
+      for (Column<?> column : row) {
         column.accept(binder);
         binder.throwSQLExceptionIfOccurred();
       }
-    }
-
-    for (Column<?> column : columns.values()) {
-      column.accept(binder);
-      binder.throwSQLExceptionIfOccurred();
     }
   }
 
@@ -83,9 +80,7 @@ public class InsertQuery implements Query {
     private final String schema;
     private final String table;
     private final TableMetadata tableMetadata;
-    private Key partitionKey;
-    private Optional<Key> clusteringKey;
-    private Map<String, Column<?>> columns;
+    private final ImmutableList.Builder<ImmutableList<Column<?>>> rows = ImmutableList.builder();
 
     Builder(RdbEngineStrategy rdbEngine, String schema, String table, TableMetadata tableMetadata) {
       this.rdbEngine = rdbEngine;
@@ -94,17 +89,38 @@ public class InsertQuery implements Query {
       this.tableMetadata = tableMetadata;
     }
 
-    @SuppressFBWarnings("EI_EXPOSE_REP2")
+    /**
+     * Adds the values of a record to insert. The records of a query have values for the same
+     * columns, in the same order.
+     *
+     * @param partitionKey the partition key of the record
+     * @param clusteringKey the clustering key of the record
+     * @param columns the values of the other columns of the record
+     * @return this builder
+     */
     public Builder values(
         Key partitionKey, Optional<Key> clusteringKey, Map<String, Column<?>> columns) {
-      this.partitionKey = partitionKey;
-      this.clusteringKey = clusteringKey;
-      this.columns = columns;
+      ImmutableList.Builder<Column<?>> row = ImmutableList.builder();
+      row.addAll(partitionKey.getColumns());
+      clusteringKey.ifPresent(k -> row.addAll(k.getColumns()));
+      row.addAll(columns.values());
+      rows.add(row.build());
       return this;
     }
 
     public InsertQuery build() {
       return new InsertQuery(this);
+    }
+
+    /**
+     * Builds a query that inserts the records with an INSERT statement that takes an array of the
+     * values of each column. This method is called only if {@link
+     * RdbEngineStrategy#supportsInsertWithArrays} returns true.
+     *
+     * @return the query
+     */
+    public InsertWithArraysQuery buildWithArrays() {
+      return new InsertWithArraysQuery(this);
     }
   }
 }

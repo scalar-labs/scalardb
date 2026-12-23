@@ -228,4 +228,15 @@ class RdbEngineSqlServerTest {
     when(rs.getInt(1)).thenReturn(codePage);
     return connection;
   }
+
+  @Test
+  void getMaxRowsOfMultiRowInsert_ShouldReturnRowsWithinLimitsOfRowsAndParameters() {
+    // Arrange
+    RdbEngineSqlServer rdbEngine = new RdbEngineSqlServer();
+
+    // Act Assert
+    assertThat(rdbEngine.getMaxRowsOfMultiRowInsert(2)).isEqualTo(1000);
+    // 700 rows would take 2,100 parameters, 2 of which the JDBC driver uses
+    assertThat(rdbEngine.getMaxRowsOfMultiRowInsert(3)).isEqualTo(699);
+  }
 }
