@@ -388,13 +388,24 @@ class RdbEngineDb2 extends AbstractRdbEngine {
     // SQL error code -803:  AN INSERTED OR UPDATED VALUE IS INVALID BECAUSE THE INDEX IN INDEX
     // SPACE indexspace-name CONSTRAINS COLUMNS OF THE TABLE SO NO TWO ROWS CAN CONTAIN DUPLICATE
     // VALUES IN THOSE COLUMNS. RID OF EXISTING ROW IS X record-id
-    return e.getErrorCode() == -803;
+    return hasErrorCode(e, -803);
   }
 
   @Override
   public boolean isConflict(SQLException e) {
     // Sql error code -911: THE CURRENT UNIT OF WORK HAS BEEN ROLLED BACK DUE TO DEADLOCK OR TIMEOUT
-    return e.getErrorCode() == -911;
+    return hasErrorCode(e, -911);
+  }
+
+  // The exception that PreparedStatement.executeBatch() throws has an error code that means a batch
+  // failure, and the errors of the statements in the batch are chained to it
+  private static boolean hasErrorCode(SQLException e, int errorCode) {
+    for (SQLException current = e; current != null; current = current.getNextException()) {
+      if (current.getErrorCode() == errorCode) {
+        return true;
+      }
+    }
+    return false;
   }
 
   @Override
