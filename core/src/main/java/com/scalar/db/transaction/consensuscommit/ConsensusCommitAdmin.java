@@ -246,7 +246,7 @@ public class ConsensusCommitAdmin implements DistributedTransactionAdmin {
       TableMetadata rawMetadata = admin.getTableMetadata(namespace, table);
       if (rawMetadata != null) {
         String beforeColumnName = Attribute.BEFORE_PREFIX + columnName;
-        if (rawMetadata.getColumnNames().contains(beforeColumnName)) {
+        if (ConsensusCommitUtils.isBeforeImageColumn(beforeColumnName, rawMetadata)) {
           admin.createIndex(namespace, table, beforeColumnName, options);
         }
       }
@@ -265,7 +265,7 @@ public class ConsensusCommitAdmin implements DistributedTransactionAdmin {
       TableMetadata rawMetadata = admin.getTableMetadata(namespace, table);
       if (rawMetadata != null) {
         String beforeColumnName = Attribute.BEFORE_PREFIX + columnName;
-        if (rawMetadata.getColumnNames().contains(beforeColumnName)) {
+        if (ConsensusCommitUtils.isBeforeImageColumn(beforeColumnName, rawMetadata)) {
           admin.dropIndex(namespace, table, beforeColumnName, true);
         }
       }

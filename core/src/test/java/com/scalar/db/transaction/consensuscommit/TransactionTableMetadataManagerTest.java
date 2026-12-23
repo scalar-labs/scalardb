@@ -286,6 +286,33 @@ public class TransactionTableMetadataManagerTest {
     assertThat(actual.hasBeforeImageSecondaryIndex(BALANCE)).isFalse();
   }
 
+  @Test
+  public void
+      hasBeforeImageSecondaryIndex_PrimaryKeyColumnsGiven_ShouldReturnFalseEvenIfColumnsWithBeforePrefixAreIndexed() {
+    // Arrange
+    TransactionTableMetadata transactionTableMetadata =
+        new TransactionTableMetadata(
+            ConsensusCommitUtils.buildTransactionTableMetadata(
+                TableMetadata.newBuilder()
+                    .addColumn("pk", DataType.INT)
+                    .addColumn("ck", DataType.INT)
+                    .addColumn("before_pk", DataType.TEXT)
+                    .addColumn("before_ck", DataType.TEXT)
+                    .addPartitionKey("pk")
+                    .addClusteringKey("ck")
+                    .addSecondaryIndex("pk")
+                    .addSecondaryIndex("ck")
+                    .addSecondaryIndex("before_pk")
+                    .addSecondaryIndex("before_ck")
+                    .build()));
+
+    // Act Assert
+    assertThat(transactionTableMetadata.hasBeforeImageSecondaryIndex("pk")).isFalse();
+    assertThat(transactionTableMetadata.hasBeforeImageSecondaryIndex("ck")).isFalse();
+    assertThat(transactionTableMetadata.hasBeforeImageSecondaryIndex("before_pk")).isTrue();
+    assertThat(transactionTableMetadata.hasBeforeImageSecondaryIndex("before_ck")).isTrue();
+  }
+
   private void assertTransactionMetadata(TransactionTableMetadata actual) {
     assertThat(actual).isNotNull();
     assertThat(actual.getTableMetadata()).isEqualTo(tableMetadata);
