@@ -35,7 +35,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -1195,7 +1195,7 @@ public class ScanBuilder extends SelectionBuilder {
     private final boolean isScanWithIndex;
     private final boolean isScanAll;
     private Key indexKey;
-    final Set<Set<ConditionalExpression>> conjunctions = new HashSet<>();
+    final Set<Set<ConditionalExpression>> conjunctions = new LinkedHashSet<>();
 
     BuildableScanOrScanAllFromExisting(Scan scan) {
       super(scan.forNamespace().orElse(null), scan.forTable().orElse(null), scan.getPartitionKey());
@@ -1224,7 +1224,7 @@ public class ScanBuilder extends SelectionBuilder {
       conjunctions.addAll(
           scan.getConjunctions().stream()
               .map(Conjunction::getConditions)
-              .collect(Collectors.toSet()));
+              .collect(Collectors.toCollection(LinkedHashSet::new)));
     }
 
     @Override
