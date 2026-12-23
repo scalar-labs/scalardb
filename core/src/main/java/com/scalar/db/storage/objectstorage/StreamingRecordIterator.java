@@ -54,8 +54,9 @@ public class StreamingRecordIterator implements Iterator<ObjectStorageRecord> {
       ObjectStoragePartition partition = getPartition(partitionKey);
       partitionRecordIterator = partition.getRecords().values().iterator();
     } catch (ExecutionException e) {
-      throw new RuntimeException(
-          CoreError.OBJECT_STORAGE_ERROR_OCCURRED_IN_SELECTION.buildMessage(e.getMessage()), e);
+      // An Iterator cannot throw a checked exception, so the ExecutionException is wrapped in a
+      // RuntimeException. ScannerImpl unwraps it.
+      throw new RuntimeException(e.getMessage(), e);
     }
   }
 

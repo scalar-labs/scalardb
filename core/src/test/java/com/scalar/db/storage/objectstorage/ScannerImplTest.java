@@ -1,9 +1,16 @@
 package com.scalar.db.storage.objectstorage;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.scalar.db.api.Result;
+import com.scalar.db.common.CoreError;
+import com.scalar.db.exception.storage.ExecutionException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -20,6 +27,7 @@ import org.mockito.MockitoAnnotations;
 public class ScannerImplTest {
 
   @Mock ResultInterpreter resultInterpreter;
+  @Mock ObjectStorageWrapper wrapper;
   @Mock ObjectStorageRecord record1;
   @Mock ObjectStorageRecord record2;
   @Mock ObjectStorageRecord record3;
@@ -40,7 +48,7 @@ public class ScannerImplTest {
   }
 
   @Test
-  public void one_WithSingleRecord_ShouldContainOnlyOneResult() {
+  public void one_WithSingleRecord_ShouldContainOnlyOneResult() throws Exception {
     // Arrange
     ScannerImpl scanner = buildScanner(Collections.singletonList(record1));
 
@@ -54,7 +62,7 @@ public class ScannerImplTest {
   }
 
   @Test
-  public void all_WithSingleRecord_ShouldContainOnlyOneResult() {
+  public void all_WithSingleRecord_ShouldContainOnlyOneResult() throws Exception {
     // Arrange
     ScannerImpl scanner = buildScanner(Collections.singletonList(record1));
 
@@ -68,7 +76,7 @@ public class ScannerImplTest {
   }
 
   @Test
-  public void all_WithMultipleRecords_ShouldReturnAllResults() {
+  public void all_WithMultipleRecords_ShouldReturnAllResults() throws Exception {
     // Arrange
     ScannerImpl scanner = buildScanner(Arrays.asList(record1, record2, record3, record4));
 
@@ -80,7 +88,7 @@ public class ScannerImplTest {
   }
 
   @Test
-  public void one_WithMultipleRecords_ShouldReturnAllResults() {
+  public void one_WithMultipleRecords_ShouldReturnAllResults() throws Exception {
     // Arrange
     ScannerImpl scanner = buildScanner(Arrays.asList(record1, record2, record3, record4));
 
@@ -100,7 +108,7 @@ public class ScannerImplTest {
   }
 
   @Test
-  public void oneAndAll_WithMultipleRecords_ShouldReturnAllResults() {
+  public void oneAndAll_WithMultipleRecords_ShouldReturnAllResults() throws Exception {
     // Arrange
     ScannerImpl scanner = buildScanner(Arrays.asList(record1, record2, record3, record4));
 
@@ -118,7 +126,7 @@ public class ScannerImplTest {
   }
 
   @Test
-  public void one_WithNoRecord_ShouldReturnEmpty() {
+  public void one_WithNoRecord_ShouldReturnEmpty() throws Exception {
     // Arrange
     ScannerImpl scanner = buildScanner(Collections.emptyList());
 
@@ -130,7 +138,7 @@ public class ScannerImplTest {
   }
 
   @Test
-  public void all_WithNoRecord_ShouldReturnEmpty() {
+  public void all_WithNoRecord_ShouldReturnEmpty() throws Exception {
     // Arrange
     ScannerImpl scanner = buildScanner(Collections.emptyList());
 
@@ -142,7 +150,7 @@ public class ScannerImplTest {
   }
 
   @Test
-  public void one_WithRecordCountLimit_ShouldReturnLimitedResults() {
+  public void one_WithRecordCountLimit_ShouldReturnLimitedResults() throws Exception {
     // Arrange
     ScannerImpl scanner =
         buildScannerWithLimit(Arrays.asList(record1, record2, record3, record4), 2);
@@ -159,7 +167,7 @@ public class ScannerImplTest {
   }
 
   @Test
-  public void all_WithRecordCountLimit_ShouldReturnLimitedResults() {
+  public void all_WithRecordCountLimit_ShouldReturnLimitedResults() throws Exception {
     // Arrange
     ScannerImpl scanner =
         buildScannerWithLimit(Arrays.asList(record1, record2, record3, record4), 2);
@@ -172,7 +180,7 @@ public class ScannerImplTest {
   }
 
   @Test
-  public void oneAndAll_WithRecordCountLimit_ShouldReturnLimitedResults() {
+  public void oneAndAll_WithRecordCountLimit_ShouldReturnLimitedResults() throws Exception {
     // Arrange
     ScannerImpl scanner =
         buildScannerWithLimit(Arrays.asList(record1, record2, record3, record4), 3);
@@ -187,7 +195,7 @@ public class ScannerImplTest {
   }
 
   @Test
-  public void all_WithZeroRecordCountLimit_ShouldReturnAllResults() {
+  public void all_WithZeroRecordCountLimit_ShouldReturnAllResults() throws Exception {
     // Arrange
     ScannerImpl scanner = buildScannerWithLimit(Arrays.asList(record1, record2, record3), 0);
 
@@ -196,6 +204,96 @@ public class ScannerImplTest {
 
     // Assert
     assertThat(actualResults).containsExactly(result1, result2, result3);
+  }
+
+  @Test
+  public void all_WithRecordCountLimitInCrossPartitionScan_ShouldNotLoadPartitionAfterLimitReached()
+      throws Exception {
+    // Arrange
+    ObjectStorageRecord record =
+        ObjectStorageRecord.newBuilder()
+            .id("record")
+            .partitionKey(Collections.singletonMap("pk", "partition1"))
+            .clusteringKey(Collections.emptyMap())
+            .values(Collections.singletonMap("col", 1))
+            .build();
+    ObjectStoragePartition partition =
+        new ObjectStoragePartition(Collections.singletonMap("record", record));
+    String objectKey1 = ObjectStorageUtils.getObjectKey("ns", "tbl", "partition1");
+    String objectKey2 = ObjectStorageUtils.getObjectKey("ns", "tbl", "partition2");
+    when(wrapper.get(objectKey1))
+        .thenReturn(
+            Optional.of(
+                new ObjectStorageWrapperResponse(Serializer.serialize(partition), "version")));
+    when(resultInterpreter.interpret(any(ObjectStorageRecord.class))).thenReturn(result1);
+    StreamingRecordIterator iterator =
+        new StreamingRecordIterator(
+            wrapper, "ns", "tbl", Arrays.asList("partition1", "partition2"));
+    ScannerImpl scanner = new ScannerImpl(iterator, resultInterpreter, 1);
+
+    // Act
+    List<Result> actualResults = scanner.all();
+
+    // Assert
+    assertThat(actualResults).containsExactly(result1);
+    verify(wrapper).get(objectKey1);
+    verify(wrapper, never()).get(objectKey2);
+  }
+
+  @Test
+  public void one_WhenLoadingPartitionFailsInCrossPartitionScan_ShouldThrowExecutionException()
+      throws Exception {
+    // Arrange
+    // For a cross-partition scan, the partitions are loaded lazily while iterating the records
+    ObjectStorageWrapperException toThrow =
+        new ObjectStorageWrapperException("Test error", new RuntimeException());
+    when(wrapper.get(anyString())).thenThrow(toThrow);
+    ScannerImpl scanner = buildCrossPartitionScanner();
+
+    // Act Assert
+    assertThatThrownBy(scanner::one)
+        .isInstanceOf(ExecutionException.class)
+        .hasMessage(
+            CoreError.OBJECT_STORAGE_ERROR_OCCURRED_IN_SELECTION.buildMessage(toThrow.getMessage()))
+        .hasCause(toThrow);
+  }
+
+  @Test
+  public void all_WhenLoadingPartitionFailsInCrossPartitionScan_ShouldThrowExecutionException()
+      throws Exception {
+    // Arrange
+    ObjectStorageWrapperException toThrow =
+        new ObjectStorageWrapperException("Test error", new RuntimeException());
+    when(wrapper.get(anyString())).thenThrow(toThrow);
+    ScannerImpl scanner = buildCrossPartitionScanner();
+
+    // Act Assert
+    assertThatThrownBy(scanner::all)
+        .isInstanceOf(ExecutionException.class)
+        .hasMessage(
+            CoreError.OBJECT_STORAGE_ERROR_OCCURRED_IN_SELECTION.buildMessage(toThrow.getMessage()))
+        .hasCause(toThrow);
+  }
+
+  @Test
+  public void one_WhenInterpretingRecordThrowsRuntimeException_ShouldThrowItAsIs() {
+    // Arrange
+    // The cause is an ExecutionException, so the exception would be unwrapped if it were taken
+    // for a failure in loading a partition
+    RuntimeException toThrow =
+        new RuntimeException("Test error", new ExecutionException("Test cause"));
+    when(resultInterpreter.interpret(record1)).thenThrow(toThrow);
+    ScannerImpl scanner = buildScanner(Collections.singletonList(record1));
+
+    // Act Assert
+    assertThatThrownBy(scanner::one).isSameAs(toThrow);
+  }
+
+  private ScannerImpl buildCrossPartitionScanner() {
+    StreamingRecordIterator iterator =
+        new StreamingRecordIterator(
+            wrapper, "ns", "tbl", Collections.singletonList("partition_key"));
+    return new ScannerImpl(iterator, resultInterpreter, 0);
   }
 
   private ScannerImpl buildScanner(List<ObjectStorageRecord> records) {
