@@ -24,6 +24,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
 import com.google.common.collect.Sets;
+import com.google.common.util.concurrent.Uninterruptibles;
 import com.scalar.db.api.Consistency;
 import com.scalar.db.api.Delete;
 import com.scalar.db.api.DistributedStorage;
@@ -10188,6 +10189,161 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
     assertThat(getBalance(result1.get())).isEqualTo(1);
 
     assertThat(result2.isPresent()).isFalse();
+  }
+
+  @Test
+  public void commit_OnePhaseCommitOfUpdateGiven_ShouldUpdateRecordWithoutBeforeImage()
+      throws TransactionException, ExecutionException {
+    if (isGroupCommitEnabled()) {
+      // Enabling both one-phase commit and group commit is not supported
+      return;
+    }
+
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(Isolation.SNAPSHOT, true);
+    populateCommittedRecordWithBalance(storage, namespace1, TABLE_1, 0, 0, INITIAL_BALANCE);
+    DistributedTransaction transaction = manager.begin();
+
+    // Act
+    transaction.update(
+        Update.newBuilder()
+            .namespace(namespace1)
+            .table(TABLE_1)
+            .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+            .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 0))
+            .intValue(BALANCE, NEW_BALANCE)
+            .build());
+    transaction.commit();
+
+    // Assert
+    verify(commit).onePhaseCommitRecords(any(TransactionContext.class));
+    assertCommittedRecordWithoutBeforeImage(NEW_BALANCE);
+  }
+
+  @Test
+  public void
+      commit_OnePhaseCommitOfUpdateOfRecordWithBeforeImageGiven_ShouldUpdateRecordWithoutBeforeImage()
+          throws TransactionException, ExecutionException {
+    if (isGroupCommitEnabled()) {
+      // Enabling both one-phase commit and group commit is not supported
+      return;
+    }
+
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(Isolation.SNAPSHOT, true);
+
+    // A committed record that still has the before image of the record it overwrote
+    originalStorage.put(
+        Put.newBuilder()
+            .namespace(namespace1)
+            .table(TABLE_1)
+            .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+            .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 0))
+            .intValue(BALANCE, INITIAL_BALANCE)
+            .textValue(SOME_COLUMN, "aaa")
+            .textValue(Attribute.ID, ANY_ID_2)
+            .intValue(Attribute.STATE, TransactionState.COMMITTED.get())
+            .intValue(Attribute.VERSION, 2)
+            .bigIntValue(Attribute.PREPARED_AT, 2)
+            .bigIntValue(Attribute.COMMITTED_AT, 2)
+            .intValue(Attribute.BEFORE_PREFIX + BALANCE, 0)
+            .textValue(Attribute.BEFORE_PREFIX + SOME_COLUMN, "aaa")
+            .textValue(Attribute.BEFORE_ID, ANY_ID_1)
+            .intValue(Attribute.BEFORE_STATE, TransactionState.COMMITTED.get())
+            .intValue(Attribute.BEFORE_VERSION, 1)
+            .bigIntValue(Attribute.BEFORE_PREPARED_AT, 1)
+            .bigIntValue(Attribute.BEFORE_COMMITTED_AT, 1)
+            .build());
+    DistributedTransaction transaction = manager.begin();
+
+    // Act
+    transaction.update(
+        Update.newBuilder()
+            .namespace(namespace1)
+            .table(TABLE_1)
+            .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+            .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 0))
+            .intValue(BALANCE, NEW_BALANCE)
+            .build());
+    transaction.commit();
+
+    // Assert
+    verify(commit).onePhaseCommitRecords(any(TransactionContext.class));
+    assertCommittedRecordWithoutBeforeImage(NEW_BALANCE);
+  }
+
+  @Test
+  public void
+      commit_OnePhaseCommitOfUpdateOfPreparedRecordWithCoordinatorStateCommittedGiven_ShouldUpdateRecordWithoutBeforeImage()
+          throws TransactionException, ExecutionException, CoordinatorException {
+    if (isGroupCommitEnabled()) {
+      // Enabling both one-phase commit and group commit is not supported
+      return;
+    }
+
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(Isolation.SNAPSHOT, true);
+    populatePreparedRecordAndCoordinatorStateRecord(
+        storage,
+        namespace1,
+        TABLE_1,
+        TransactionState.PREPARED,
+        System.currentTimeMillis(),
+        TransactionState.COMMITTED,
+        CommitType.NORMAL_COMMIT);
+
+    // Delay the roll-forward, which removes the before image, so that a commit that doesn't wait
+    // for it updates the record while the record still has the before image
+    doAnswer(
+            invocation -> {
+              Uninterruptibles.sleepUninterruptibly(1, TimeUnit.SECONDS);
+              return invocation.callRealMethod();
+            })
+        .when(recovery)
+        .rollforwardRecord(any(Selection.class), any(TransactionResult.class), anyLong());
+    DistributedTransaction transaction = manager.begin();
+
+    // Act
+    transaction.update(
+        Update.newBuilder()
+            .namespace(namespace1)
+            .table(TABLE_1)
+            .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+            .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 0))
+            .intValue(BALANCE, NEW_BALANCE + 100)
+            .build());
+    transaction.commit();
+
+    // Assert
+    verify(recovery)
+        .rollforwardRecord(any(Selection.class), any(TransactionResult.class), anyLong());
+    verify(commit).onePhaseCommitRecords(any(TransactionContext.class));
+    assertCommittedRecordWithoutBeforeImage(NEW_BALANCE + 100);
+  }
+
+  private void assertCommittedRecordWithoutBeforeImage(int balance) throws ExecutionException {
+    Optional<Result> record =
+        originalStorage.get(
+            Get.newBuilder()
+                .namespace(namespace1)
+                .table(TABLE_1)
+                .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+                .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 0))
+                .build());
+    assertThat(record).isPresent();
+    assertThat(record.get().getInt(BALANCE)).isEqualTo(balance);
+    assertThat(record.get().getInt(Attribute.STATE)).isEqualTo(TransactionState.COMMITTED.get());
+    for (String beforeImageColumnName :
+        Arrays.asList(
+            Attribute.BEFORE_PREFIX + BALANCE,
+            Attribute.BEFORE_PREFIX + SOME_COLUMN,
+            Attribute.BEFORE_ID,
+            Attribute.BEFORE_STATE,
+            Attribute.BEFORE_VERSION,
+            Attribute.BEFORE_PREPARED_AT,
+            Attribute.BEFORE_COMMITTED_AT)) {
+      assertThat(record.get().isNull(beforeImageColumnName)).as(beforeImageColumnName).isTrue();
+    }
   }
 
   @ParameterizedTest

@@ -87,13 +87,19 @@ public class OnePhaseCommitMutationComposer extends AbstractMutationComposer {
                 .build());
       }
 
-      // Set before image columns to null
-      TransactionTableMetadata transactionTableMetadata =
-          getTransactionTableMetadata(tableMetadataManager, base);
-      LinkedHashSet<String> beforeImageColumnNames =
-          transactionTableMetadata.getBeforeImageColumnNames();
-      TableMetadata tableMetadata = transactionTableMetadata.getTableMetadata();
-      setBeforeImageColumnsToNull(putBuilder, beforeImageColumnNames, tableMetadata);
+      // Set the before image columns to null if the record has a before image. If the result has
+      // none, neither does the record when the put is applied: the condition above ensures that the
+      // record is still the version that was read, and if it was still prepared at that time, the
+      // recovery that removes its before image has completed before the commit (see
+      // CrudHandler#waitForRecoveryCompletionIfNecessary())
+      if (result.hasBeforeImage()) {
+        TransactionTableMetadata transactionTableMetadata =
+            getTransactionTableMetadata(tableMetadataManager, base);
+        LinkedHashSet<String> beforeImageColumnNames =
+            transactionTableMetadata.getBeforeImageColumnNames();
+        TableMetadata tableMetadata = transactionTableMetadata.getTableMetadata();
+        setBeforeImageColumnsToNull(putBuilder, beforeImageColumnNames, tableMetadata);
+      }
     } else { // initial record or insert mode enabled
       putBuilder.intValue(Attribute.VERSION, getNextTxVersion(null));
 
