@@ -3,6 +3,7 @@ package com.scalar.db.storage.jdbc;
 import static com.google.common.base.Preconditions.checkArgument;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.collect.Iterables;
 import com.scalar.db.api.Delete;
 import com.scalar.db.api.Get;
 import com.scalar.db.api.Mutation;
@@ -17,6 +18,8 @@ import com.scalar.db.common.CoreError;
 import com.scalar.db.common.TableMetadataManager;
 import com.scalar.db.common.checker.OperationChecker;
 import com.scalar.db.exception.storage.ExecutionException;
+import com.scalar.db.io.Column;
+import com.scalar.db.io.DataType;
 import com.scalar.db.io.Key;
 import com.scalar.db.storage.jdbc.query.InsertQuery;
 import com.scalar.db.storage.jdbc.query.Query;
@@ -29,6 +32,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
@@ -226,23 +230,26 @@ public class JdbcCrudService {
     // for batching, because grouping the others would make the order depend on the SQL
     List<Mutation> sortedMutations = new ArrayList<>(mutations);
     sortedMutations.sort(RECORD_ORDER);
-    List<List<Query>> groups = new ArrayList<>();
+    List<MutationGroup> groups = new ArrayList<>();
     String lastSql = null;
     for (Mutation mutation : sortedMutations) {
       TableMetadata tableMetadata = tableMetadataManager.getTableMetadata(mutation);
+      // A PutIfNotExists is grouped by the SQL of the INSERT for its record, which is the same for
+      // the records with values for the same columns of the same table. Each group of them is
+      // inserted with statements built from all its records
       Query query =
           isPutIfNotExists(mutation)
-              ? buildInsertQuery((Put) mutation, tableMetadata)
+              ? insertInto(Collections.singletonList((Put) mutation), tableMetadata).build()
               : buildMutationQuery(mutation, tableMetadata);
       String sql = query.sql();
       if (!sql.equals(lastSql)) {
-        groups.add(new ArrayList<>());
+        groups.add(new MutationGroup());
         lastSql = sql;
       }
-      groups.get(groups.size() - 1).add(query);
+      groups.get(groups.size() - 1).add(mutation, query);
     }
 
-    for (List<Query> group : groups) {
+    for (MutationGroup group : groups) {
       if (!executeGroup(group, connection)) {
         return false;
       }
@@ -251,13 +258,14 @@ public class JdbcCrudService {
     return true;
   }
 
-  private boolean executeGroup(List<Query> queries, Connection connection) throws SQLException {
+  private boolean executeGroup(MutationGroup group, Connection connection)
+      throws SQLException, ExecutionException {
     // The queries have the same SQL, so either all or none of them are for PutIfNotExists
-    if (queries.get(0) instanceof InsertQuery) {
-      return executeInserts(queries, connection);
+    if (group.queries.get(0) instanceof InsertQuery) {
+      return insertRecords(group.getPuts(), connection);
     }
 
-    return executeBatch(queries, connection);
+    return executeBatch(group.queries, connection);
   }
 
   private static boolean isPutIfNotExists(Mutation mutation) {
@@ -290,10 +298,87 @@ public class JdbcCrudService {
   }
 
   /**
-   * Executes the INSERTs for PutIfNotExists that have the same SQL, in a batch if there are more
-   * than one of them.
+   * Inserts the records of PutIfNotExists that have values for the same columns of the same table,
+   * with INSERT statements that have multiple rows of values or take arrays if the database
+   * supports them.
    */
-  private boolean executeInserts(List<Query> queries, Connection connection) throws SQLException {
+  private boolean insertRecords(List<Put> puts, Connection connection)
+      throws SQLException, ExecutionException {
+    TableMetadata tableMetadata = tableMetadataManager.getTableMetadata(puts.get(0));
+    if (puts.size() > 1 && rdbEngine.supportsInsertWithArrays()) {
+      InsertQuery query = insertInto(puts, tableMetadata).buildWithArrays();
+      return executeInserts(Collections.singletonList(query), puts.size(), connection);
+    }
+
+    int maxRows = rdbEngine.getMaxRowsOfMultiRowInsert(getValueCount(puts.get(0)));
+    // Statements with the same number of rows have the same SQL. Only consecutive ones are executed
+    // in a batch to save round trips, so that the records are inserted in the given order
+    List<InsertQuery> queries = new ArrayList<>();
+    int rowCount = 0;
+    for (List<Put> chunk : splitIntoChunks(puts, maxRows)) {
+      if (!queries.isEmpty() && chunk.size() != rowCount) {
+        if (!executeInserts(queries, rowCount, connection)) {
+          return false;
+        }
+        queries = new ArrayList<>();
+      }
+      queries.add(insertInto(chunk, tableMetadata).build());
+      rowCount = chunk.size();
+    }
+    return executeInserts(queries, rowCount, connection);
+  }
+
+  private List<List<Put>> splitIntoChunks(List<Put> puts, int maxRows) {
+    int maxLength = rdbEngine.getMaxTextAndBlobLengthOfMultiRowInsert();
+    List<List<Put>> chunks = new ArrayList<>();
+    List<Put> chunk = new ArrayList<>();
+    long length = 0;
+    for (Put put : puts) {
+      long putLength = getTextAndBlobLength(put);
+      if (!chunk.isEmpty() && (chunk.size() >= maxRows || length + putLength > maxLength)) {
+        chunks.add(chunk);
+        chunk = new ArrayList<>();
+        length = 0;
+      }
+      chunk.add(put);
+      length += putLength;
+    }
+    chunks.add(chunk);
+    return chunks;
+  }
+
+  /** Returns the number of the values that the INSERT statement for the Put has. */
+  private static int getValueCount(Put put) {
+    return put.getPartitionKey().size()
+        + put.getClusteringKey().map(Key::size).orElse(0)
+        + put.getColumns().size();
+  }
+
+  private static long getTextAndBlobLength(Put put) {
+    long length = 0;
+    for (Column<?> value :
+        Iterables.concat(
+            put.getPartitionKey().getColumns(),
+            put.getClusteringKey().map(Key::getColumns).orElse(Collections.emptyList()),
+            put.getColumns().values())) {
+      if (value.hasNullValue()) {
+        continue;
+      }
+      if (value.getDataType() == DataType.TEXT) {
+        length += value.getTextValue().length();
+      } else if (value.getDataType() == DataType.BLOB) {
+        length += value.getBlobValueAsByteBuffer().remaining();
+      }
+    }
+    return length;
+  }
+
+  /**
+   * Executes the INSERTs for PutIfNotExists that have the same SQL, in a batch if there are more
+   * than one of them. Each INSERT has the specified number of rows.
+   */
+  private boolean executeInserts(List<InsertQuery> queries, int rowCount, Connection connection)
+      throws SQLException {
     try (PreparedStatement preparedStatement = connection.prepareStatement(queries.get(0).sql())) {
       int[] updateCounts;
       if (queries.size() == 1) {
@@ -307,10 +392,11 @@ public class JdbcCrudService {
         updateCounts = preparedStatement.executeBatch();
       }
 
-      // An INSERT can skip its record without an error, for example, because of a trigger or the
-      // IGNORE_DUP_KEY option of SQL Server. A negative count is not a skipped record, because JDBC
-      // allows a driver to return SUCCESS_NO_INFO, which is negative, for a batch
-      return Arrays.stream(updateCounts).noneMatch(updateCount -> updateCount == 0);
+      // An INSERT can skip records without an error, for example, because of a trigger or the
+      // IGNORE_DUP_KEY option of SQL Server. A negative count does not mean skipped records,
+      // because JDBC allows a driver to return SUCCESS_NO_INFO, which is negative, for a batch
+      return Arrays.stream(updateCounts)
+          .noneMatch(updateCount -> updateCount >= 0 && updateCount < rowCount);
     } catch (SQLException e) {
       // A duplicate key error means that the condition of PutIfNotExists is not met
       if (rdbEngine.isDuplicateKeyError(e)) {
@@ -343,11 +429,14 @@ public class JdbcCrudService {
     }
   }
 
-  private InsertQuery buildInsertQuery(Put put, TableMetadata tableMetadata) {
-    return queryBuilder
-        .insertInto(put.forNamespace().get(), put.forTable().get(), tableMetadata)
-        .values(put.getPartitionKey(), put.getClusteringKey(), put.getColumns())
-        .build();
+  private InsertQuery.Builder insertInto(List<Put> puts, TableMetadata tableMetadata) {
+    Put first = puts.get(0);
+    InsertQuery.Builder builder =
+        queryBuilder.insertInto(first.forNamespace().get(), first.forTable().get(), tableMetadata);
+    for (Put put : puts) {
+      builder.values(put.getPartitionKey(), put.getClusteringKey(), put.getColumns());
+    }
+    return builder;
   }
 
   private Query buildMutationQuery(Mutation mutation, TableMetadata tableMetadata) {
@@ -369,6 +458,29 @@ public class JdbcCrudService {
           .deleteFrom(delete.forNamespace().get(), delete.forTable().get(), tableMetadata)
           .where(delete.getPartitionKey(), delete.getClusteringKey())
           .build();
+    }
+  }
+
+  /**
+   * Consecutive mutations that have the same SQL when each of them is executed with its own
+   * statement.
+   */
+  private static final class MutationGroup {
+    private final List<Mutation> mutations = new ArrayList<>();
+    private final List<Query> queries = new ArrayList<>();
+
+    private void add(Mutation mutation, Query query) {
+      mutations.add(mutation);
+      queries.add(query);
+    }
+
+    /** Returns the mutations as Puts. The mutations must be Puts. */
+    private List<Put> getPuts() {
+      List<Put> result = new ArrayList<>(mutations.size());
+      for (Mutation mutation : mutations) {
+        result.add((Put) mutation);
+      }
+      return result;
     }
   }
 }

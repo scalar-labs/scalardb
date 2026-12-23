@@ -1,8 +1,17 @@
 package com.scalar.db.storage.jdbc;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.scalar.db.io.DataType;
 
 class RdbEngineYugabyte extends RdbEnginePostgresql {
+
+  RdbEngineYugabyte(JdbcConfig config) {
+    super(config);
+  }
+
+  @VisibleForTesting
+  RdbEngineYugabyte() {}
+
   @Override
   public String getDriverClassName() {
     return com.yugabyte.Driver.class.getName();

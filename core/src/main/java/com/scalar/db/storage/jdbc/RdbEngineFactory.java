@@ -22,7 +22,7 @@ public final class RdbEngineFactory {
     if (jdbcUrl.startsWith("jdbc:mysql:")) {
       return createMysqlOrTidbEngine(config);
     } else if (jdbcUrl.startsWith("jdbc:postgresql:")) {
-      return new RdbEnginePostgresql();
+      return new RdbEnginePostgresql(config);
     } else if (jdbcUrl.startsWith("jdbc:oracle:")) {
       return new RdbEngineOracle(config);
     } else if (jdbcUrl.startsWith("jdbc:sqlserver:")) {
@@ -30,7 +30,7 @@ public final class RdbEngineFactory {
     } else if (jdbcUrl.startsWith("jdbc:sqlite:")) {
       return new RdbEngineSqlite();
     } else if (jdbcUrl.startsWith("jdbc:yugabytedb:")) {
-      return new RdbEngineYugabyte();
+      return new RdbEngineYugabyte(config);
     } else if (jdbcUrl.startsWith("jdbc:mariadb:")) {
       return new RdbEngineMariaDB();
     } else if (jdbcUrl.startsWith("jdbc:db2:")) {
@@ -59,7 +59,7 @@ public final class RdbEngineFactory {
     String underlyingUrl = JdbcUtils.removeAwsWrapperPrefix(jdbcUrl);
 
     if (underlyingUrl.startsWith("jdbc:postgresql:")) {
-      return new RdbEnginePostgresql();
+      return new RdbEnginePostgresql(config);
     } else if (underlyingUrl.startsWith("jdbc:mysql:")) {
       RdbEngineStrategy engine = createMysqlOrTidbEngine(config);
       if (!(engine instanceof RdbEngineTidb)) {
