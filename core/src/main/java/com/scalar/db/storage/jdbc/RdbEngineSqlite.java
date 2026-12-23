@@ -349,6 +349,12 @@ class RdbEngineSqlite extends AbstractRdbEngine {
   }
 
   @Override
+  public int getMaxRowsOfMultiRowInsert(int parametersPerRow) {
+    // SQLite allows at most 32,766 parameters in a statement by default
+    return 32766 / parametersPerRow;
+  }
+
+  @Override
   public String getDriverClassName() {
     return org.sqlite.JDBC.class.getName();
   }

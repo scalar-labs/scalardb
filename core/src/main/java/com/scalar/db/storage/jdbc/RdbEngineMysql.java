@@ -549,6 +549,21 @@ class RdbEngineMysql extends AbstractRdbEngine {
   }
 
   @Override
+  public int getMaxRowsOfMultiRowInsert(int parametersPerRow) {
+    // MySQL rejects a statement larger than max_allowed_packet, which is 4 MiB by default in MySQL
+    // 5.7, and MariaDB Connector/J writes the values into the statement. A value other than a TEXT
+    // or BLOB value takes about 30 bytes at most there, so 10,000 of them take about 300 KiB
+    return 10000 / parametersPerRow;
+  }
+
+  @Override
+  public int getMaxTextAndBlobLengthOfMultiRowInsert() {
+    // A character of a TEXT value takes up to 3 bytes in a statement, and a byte of a BLOB value up
+    // to 2 bytes, so with the other values, a statement stays below 4 MiB
+    return 1024 * 1024;
+  }
+
+  @Override
   public String getBinaryTextCollationClause() {
     return "CHARACTER SET utf8mb4 COLLATE " + binaryCollation;
   }

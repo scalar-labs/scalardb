@@ -481,6 +481,60 @@ public interface RdbEngineStrategy {
     return true;
   }
 
+  /**
+   * Returns whether the database can insert records with an INSERT statement that takes an array of
+   * the values of each column, in the form of {@code INSERT INTO table (column1, column2, ...)
+   * SELECT * FROM unnest(?, ?, ...)}, with the same results as inserting each record with its own
+   * INSERT statement. If this method returns true, the records that a mutation inserts into the
+   * same columns of a table are inserted with such a statement.
+   *
+   * @return true if the database can insert records with such a statement
+   */
+  default boolean supportsInsertWithArrays() {
+    return false;
+  }
+
+  /**
+   * Binds the values of the given columns to a prepared statement as an array, for an INSERT
+   * statement that takes an array of the values of each column. This method is called only if
+   * {@link #supportsInsertWithArrays} returns true.
+   *
+   * @param preparedStatement the prepared statement
+   * @param index the index of the parameter to bind the array to
+   * @param columns the columns that have the values, which are of the same data type and can be
+   *     null
+   * @throws SQLException if binding the array fails
+   */
+  default void bindArrayForInsertToPreparedStatement(
+      PreparedStatement preparedStatement, int index, List<Column<?>> columns) throws SQLException {
+    throw new UnsupportedOperationException();
+  }
+
+  /**
+   * Returns the maximum number of rows that an INSERT statement with multiple rows of values, in
+   * the form of {@code INSERT INTO table (...) VALUES (?, ...), (?, ...), ...}, can have. If {@link
+   * #supportsInsertWithArrays} returns false, the records that a mutation inserts into the same
+   * columns of a table are inserted with such statements, each of which has at most this number of
+   * rows.
+   *
+   * @param parametersPerRow the number of parameters in a row
+   * @return the maximum number of rows, or 1 if the database doesn't support such a statement
+   */
+  default int getMaxRowsOfMultiRowInsert(int parametersPerRow) {
+    return 1;
+  }
+
+  /**
+   * Returns the maximum total length of the TEXT and BLOB values, in characters and bytes, that an
+   * INSERT statement with multiple rows of values can take. A record whose values are longer than
+   * this is inserted with its own statement.
+   *
+   * @return the maximum total length of the TEXT and BLOB values
+   */
+  default int getMaxTextAndBlobLengthOfMultiRowInsert() {
+    return Integer.MAX_VALUE;
+  }
+
   default DateColumn parseDateColumn(ResultSet resultSet, String columnName) throws SQLException {
     return DateColumn.of(columnName, resultSet.getObject(columnName, LocalDate.class));
   }
