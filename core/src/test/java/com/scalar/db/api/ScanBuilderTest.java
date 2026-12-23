@@ -101,6 +101,44 @@ public class ScanBuilderTest {
   }
 
   @Test
+  public void buildScan_BuilderReusedAfterBuild_ShouldNotChangeBuiltScan() {
+    // Arrange
+    ScanBuilder.BuildableScan builder =
+        Scan.newBuilder()
+            .table(TABLE_1)
+            .partitionKey(partitionKey1)
+            .projection("c1")
+            .ordering(ordering1);
+
+    // Act
+    Scan scan1 = builder.build();
+    Scan scan2 = builder.projection("c2").ordering(ordering2).build();
+
+    // Assert
+    assertThat(scan1.getProjections()).containsExactly("c1");
+    assertThat(scan1.getOrderings()).containsExactly(ordering1);
+    assertThat(scan2.getProjections()).containsExactly("c1", "c2");
+    assertThat(scan2.getOrderings()).containsExactly(ordering1, ordering2);
+  }
+
+  @Test
+  public void buildScan_WithAttributesSpecifiedBeforeWhere_ShouldBuildScanWithAttributes() {
+    // Arrange Act
+    Scan actual =
+        Scan.newBuilder()
+            .table(TABLE_1)
+            .partitionKey(partitionKey1)
+            .attribute("a1", "v1")
+            .attributes(ImmutableMap.of("a2", "v2"))
+            .where(ConditionBuilder.column("c1").isEqualToInt(1))
+            .and(ConditionBuilder.column("c2").isEqualToInt(2))
+            .build();
+
+    // Assert
+    assertThat(actual.getAttributes()).isEqualTo(ImmutableMap.of("a1", "v1", "a2", "v2"));
+  }
+
+  @Test
   public void buildScan_ScanWithAllParameters_ShouldBuildScanCorrectly() {
     // Arrange Act
     Scan scan =

@@ -9,7 +9,6 @@ import com.google.common.collect.ImmutableSet;
 import com.scalar.db.api.ScanBuilder.BuildableScanOrScanAllFromExisting;
 import com.scalar.db.api.ScanBuilder.Namespace;
 import com.scalar.db.io.Key;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
@@ -35,7 +34,7 @@ public class Scan extends Selection {
   private boolean startInclusive;
   @Nullable private Key endClusteringKey;
   private boolean endInclusive;
-  private final List<Ordering> orderings;
+  private ImmutableList<Ordering> orderings;
   private int limit;
 
   Scan(
@@ -65,7 +64,7 @@ public class Scan extends Selection {
     this.startInclusive = startInclusive;
     this.endClusteringKey = endClusteringKey;
     this.endInclusive = endInclusive;
-    this.orderings = orderings;
+    this.orderings = ImmutableList.copyOf(orderings);
     this.limit = limit;
   }
 
@@ -82,7 +81,7 @@ public class Scan extends Selection {
     super(partitionKey, null);
     startClusteringKey = null;
     endClusteringKey = null;
-    orderings = new ArrayList<>();
+    orderings = ImmutableList.of();
     limit = 0;
   }
 
@@ -101,7 +100,7 @@ public class Scan extends Selection {
     startInclusive = scan.startInclusive;
     endClusteringKey = scan.endClusteringKey;
     endInclusive = scan.endInclusive;
-    orderings = new ArrayList<>(scan.orderings);
+    orderings = scan.orderings;
     limit = scan.limit;
   }
 
@@ -229,7 +228,7 @@ public class Scan extends Selection {
    */
   @Nonnull
   public List<Ordering> getOrderings() {
-    return ImmutableList.copyOf(orderings);
+    return orderings;
   }
 
   /**
@@ -243,7 +242,7 @@ public class Scan extends Selection {
    */
   @Deprecated
   public Scan withOrdering(Ordering ordering) {
-    orderings.add(ordering);
+    orderings = ImmutableList.<Ordering>builder().addAll(orderings).add(ordering).build();
     return this;
   }
 

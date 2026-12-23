@@ -135,6 +135,7 @@ public class ScanBuilder extends SelectionBuilder {
       this.endInclusive = buildable.endInclusive;
       this.limit = buildable.limit;
       this.consistency = buildable.consistency;
+      this.attributes.putAll(buildable.attributes);
     }
 
     @Override
