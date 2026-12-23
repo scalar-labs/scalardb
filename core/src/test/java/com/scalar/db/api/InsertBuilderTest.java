@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.google.common.collect.ImmutableMap;
 import com.scalar.db.io.DateColumn;
+import com.scalar.db.io.IntColumn;
 import com.scalar.db.io.Key;
 import com.scalar.db.io.TextColumn;
 import com.scalar.db.io.TimeColumn;
@@ -204,6 +205,48 @@ public class InsertBuilderTest {
     assertThat(actual.getClusteringKey()).isEmpty();
     assertThat(actual.getColumns().size()).isEqualTo(1);
     assertThat(actual.getColumns().get("bigint").getTextValue()).isEqualTo("a_value");
+  }
+
+  @Test
+  public void build_BuilderReusedAfterBuild_ShouldNotChangeBuiltInsert() {
+    // Arrange
+    InsertBuilder.Buildable builder =
+        Insert.newBuilder().table(TABLE_1).partitionKey(partitionKey1).intValue("c1", 1);
+
+    // Act
+    Insert insert1 = builder.build();
+    Insert insert2 = builder.intValue("c1", 2).intValue("c2", 3).build();
+
+    // Assert
+    assertThat(insert1.getColumns()).isEqualTo(ImmutableMap.of("c1", IntColumn.of("c1", 1)));
+    assertThat(insert2.getColumns())
+        .isEqualTo(ImmutableMap.of("c1", IntColumn.of("c1", 2), "c2", IntColumn.of("c2", 3)));
+  }
+
+  @Test
+  public void build_FromExistingAndValuesChanged_ShouldNotChangeExistingInsert() {
+    // Arrange
+    Insert existingInsert =
+        Insert.newBuilder()
+            .table(TABLE_1)
+            .partitionKey(partitionKey1)
+            .intValue("c1", 1)
+            .intValue("c2", 2)
+            .build();
+
+    // Act
+    Insert actual =
+        Insert.newBuilder(existingInsert)
+            .intValue("c1", 3)
+            .clearValue("c2")
+            .intValue("c3", 4)
+            .build();
+
+    // Assert
+    assertThat(actual.getColumns())
+        .isEqualTo(ImmutableMap.of("c1", IntColumn.of("c1", 3), "c3", IntColumn.of("c3", 4)));
+    assertThat(existingInsert.getColumns())
+        .isEqualTo(ImmutableMap.of("c1", IntColumn.of("c1", 1), "c2", IntColumn.of("c2", 2)));
   }
 
   @Test

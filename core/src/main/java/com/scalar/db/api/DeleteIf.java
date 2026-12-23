@@ -4,8 +4,6 @@ import static com.google.common.base.Preconditions.checkNotNull;
 
 import com.google.common.base.MoreObjects;
 import com.google.common.collect.ImmutableList;
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import javax.annotation.Nonnull;
@@ -19,7 +17,7 @@ import javax.annotation.concurrent.Immutable;
  */
 @Immutable
 public class DeleteIf implements MutationCondition {
-  private final List<ConditionalExpression> expressions;
+  private final ImmutableList<ConditionalExpression> expressions;
 
   /**
    * Constructs a {@code DeleteIf} with the specified conditional expressions.
@@ -31,8 +29,7 @@ public class DeleteIf implements MutationCondition {
   @Deprecated
   public DeleteIf(ConditionalExpression... expressions) {
     checkNotNull(expressions);
-    this.expressions = new ArrayList<>(expressions.length);
-    this.expressions.addAll(Arrays.asList(expressions));
+    this.expressions = ImmutableList.copyOf(expressions);
   }
 
   /**
@@ -45,8 +42,7 @@ public class DeleteIf implements MutationCondition {
   @Deprecated
   public DeleteIf(List<ConditionalExpression> expressions) {
     checkNotNull(expressions);
-    this.expressions = new ArrayList<>(expressions.size());
-    this.expressions.addAll(expressions);
+    this.expressions = ImmutableList.copyOf(expressions);
   }
 
   /**
@@ -57,7 +53,7 @@ public class DeleteIf implements MutationCondition {
   @Override
   @Nonnull
   public List<ConditionalExpression> getExpressions() {
-    return ImmutableList.copyOf(expressions);
+    return expressions;
   }
 
   @Override

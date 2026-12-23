@@ -35,11 +35,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
 import javax.annotation.CheckReturnValue;
 import javax.annotation.Nullable;
 
@@ -1196,7 +1194,7 @@ public class ScanBuilder extends SelectionBuilder {
     private final boolean isScanWithIndex;
     private final boolean isScanAll;
     private Key indexKey;
-    final Set<Set<ConditionalExpression>> conjunctions = new LinkedHashSet<>();
+    private ImmutableSet<Conjunction> conjunctions;
 
     BuildableScanOrScanAllFromExisting(Scan scan) {
       super(scan.forNamespace().orElse(null), scan.forTable().orElse(null), scan.getPartitionKey());
@@ -1222,10 +1220,7 @@ public class ScanBuilder extends SelectionBuilder {
       projections.addAll(scan.getProjections());
       consistency = scan.getConsistency();
       attributes.putAll(scan.getAttributes());
-      conjunctions.addAll(
-          scan.getConjunctions().stream()
-              .map(Conjunction::getConditions)
-              .collect(Collectors.toCollection(LinkedHashSet::new)));
+      conjunctions = ImmutableSet.copyOf(scan.getConjunctions());
     }
 
     @Override
@@ -1429,7 +1424,7 @@ public class ScanBuilder extends SelectionBuilder {
 
     @Override
     public BuildableScanOrScanAllFromExisting clearConditions() {
-      this.conjunctions.clear();
+      this.conjunctions = ImmutableSet.of();
       return this;
     }
 
@@ -1501,8 +1496,7 @@ public class ScanBuilder extends SelectionBuilder {
 
     @Override
     public Scan build() {
-      return build(
-          conjunctions.stream().map(Conjunction::of).collect(ImmutableSet.toImmutableSet()));
+      return build(conjunctions);
     }
 
     private Scan build(ImmutableSet<Conjunction> conjunctions) {

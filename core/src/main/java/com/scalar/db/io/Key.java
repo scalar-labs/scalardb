@@ -15,7 +15,6 @@ import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
@@ -30,7 +29,10 @@ import javax.annotation.concurrent.Immutable;
  */
 @Immutable
 public final class Key implements Comparable<Key>, Iterable<Value<?>> {
-  private final List<Column<?>> columns;
+  private final ImmutableList<Column<?>> columns;
+
+  // A key is immutable and can be hashed many times, so its hash code is computed only once
+  private final int hashCode;
 
   /**
    * Constructs a {@code Key} with the specified {@link Value}s
@@ -40,9 +42,10 @@ public final class Key implements Comparable<Key>, Iterable<Value<?>> {
    */
   @Deprecated
   public Key(Value<?>... values) {
-    checkNotNull(values);
-    this.columns = new ArrayList<>(values.length);
-    Arrays.stream(values).map(ScalarDbUtils::toColumn).forEach(columns::add);
+    this(
+        Arrays.stream(checkNotNull(values))
+            .map(ScalarDbUtils::toColumn)
+            .collect(ImmutableList.toImmutableList()));
   }
 
   /**
@@ -53,9 +56,10 @@ public final class Key implements Comparable<Key>, Iterable<Value<?>> {
    */
   @Deprecated
   public Key(List<Value<?>> values) {
-    checkNotNull(values);
-    this.columns = new ArrayList<>(values.size());
-    values.stream().map(ScalarDbUtils::toColumn).forEach(columns::add);
+    this(
+        checkNotNull(values).stream()
+            .map(ScalarDbUtils::toColumn)
+            .collect(ImmutableList.toImmutableList()));
   }
 
   /**
@@ -63,9 +67,9 @@ public final class Key implements Comparable<Key>, Iterable<Value<?>> {
    *
    * @param columns a list of {@link Column}s which this key is composed of
    */
-  private Key(Collection<Column<?>> columns) {
-    checkNotNull(columns);
-    this.columns = new ArrayList<>(columns);
+  private Key(ImmutableList<Column<?>> columns) {
+    this.columns = columns;
+    this.hashCode = Objects.hash(columns);
   }
 
   /**
@@ -78,7 +82,7 @@ public final class Key implements Comparable<Key>, Iterable<Value<?>> {
    */
   @Deprecated
   public Key(String columnName, boolean booleanValue) {
-    columns = Collections.singletonList(BooleanColumn.of(columnName, booleanValue));
+    this(ImmutableList.of(BooleanColumn.of(columnName, booleanValue)));
   }
 
   /**
@@ -91,7 +95,7 @@ public final class Key implements Comparable<Key>, Iterable<Value<?>> {
    */
   @Deprecated
   public Key(String columnName, int intValue) {
-    columns = Collections.singletonList(IntColumn.of(columnName, intValue));
+    this(ImmutableList.of(IntColumn.of(columnName, intValue)));
   }
 
   /**
@@ -104,7 +108,7 @@ public final class Key implements Comparable<Key>, Iterable<Value<?>> {
    */
   @Deprecated
   public Key(String columnName, long bigIntValue) {
-    columns = Collections.singletonList(BigIntColumn.of(columnName, bigIntValue));
+    this(ImmutableList.of(BigIntColumn.of(columnName, bigIntValue)));
   }
 
   /**
@@ -117,7 +121,7 @@ public final class Key implements Comparable<Key>, Iterable<Value<?>> {
    */
   @Deprecated
   public Key(String columnName, float floatValue) {
-    columns = Collections.singletonList(FloatColumn.of(columnName, floatValue));
+    this(ImmutableList.of(FloatColumn.of(columnName, floatValue)));
   }
 
   /**
@@ -130,7 +134,7 @@ public final class Key implements Comparable<Key>, Iterable<Value<?>> {
    */
   @Deprecated
   public Key(String columnName, double doubleValue) {
-    columns = Collections.singletonList(DoubleColumn.of(columnName, doubleValue));
+    this(ImmutableList.of(DoubleColumn.of(columnName, doubleValue)));
   }
 
   /**
@@ -143,7 +147,7 @@ public final class Key implements Comparable<Key>, Iterable<Value<?>> {
    */
   @Deprecated
   public Key(String columnName, String textValue) {
-    columns = Collections.singletonList(TextColumn.of(columnName, textValue));
+    this(ImmutableList.of(TextColumn.of(columnName, textValue)));
   }
 
   /**
@@ -156,7 +160,7 @@ public final class Key implements Comparable<Key>, Iterable<Value<?>> {
    */
   @Deprecated
   public Key(String columnName, byte[] blobValue) {
-    columns = Collections.singletonList(BlobColumn.of(columnName, blobValue));
+    this(ImmutableList.of(BlobColumn.of(columnName, blobValue)));
   }
 
   /**
@@ -169,7 +173,7 @@ public final class Key implements Comparable<Key>, Iterable<Value<?>> {
    */
   @Deprecated
   public Key(String columnName, ByteBuffer blobValue) {
-    columns = Collections.singletonList(BlobColumn.of(columnName, blobValue));
+    this(ImmutableList.of(BlobColumn.of(columnName, blobValue)));
   }
 
   /**
@@ -184,7 +188,7 @@ public final class Key implements Comparable<Key>, Iterable<Value<?>> {
    */
   @Deprecated
   public Key(String n1, Object v1, String n2, Object v2) {
-    columns = Arrays.asList(toColumn(n1, v1), toColumn(n2, v2));
+    this(ImmutableList.of(toColumn(n1, v1), toColumn(n2, v2)));
   }
 
   /**
@@ -201,7 +205,7 @@ public final class Key implements Comparable<Key>, Iterable<Value<?>> {
    */
   @Deprecated
   public Key(String n1, Object v1, String n2, Object v2, String n3, Object v3) {
-    columns = Arrays.asList(toColumn(n1, v1), toColumn(n2, v2), toColumn(n3, v3));
+    this(ImmutableList.of(toColumn(n1, v1), toColumn(n2, v2), toColumn(n3, v3)));
   }
 
   /**
@@ -221,7 +225,7 @@ public final class Key implements Comparable<Key>, Iterable<Value<?>> {
   @Deprecated
   public Key(
       String n1, Object v1, String n2, Object v2, String n3, Object v3, String n4, Object v4) {
-    columns = Arrays.asList(toColumn(n1, v1), toColumn(n2, v2), toColumn(n3, v3), toColumn(n4, v4));
+    this(ImmutableList.of(toColumn(n1, v1), toColumn(n2, v2), toColumn(n3, v3), toColumn(n4, v4)));
   }
 
   /**
@@ -252,16 +256,16 @@ public final class Key implements Comparable<Key>, Iterable<Value<?>> {
       Object v4,
       String n5,
       Object v5) {
-    columns =
-        Arrays.asList(
+    this(
+        ImmutableList.of(
             toColumn(n1, v1),
             toColumn(n2, v2),
             toColumn(n3, v3),
             toColumn(n4, v4),
-            toColumn(n5, v5));
+            toColumn(n5, v5)));
   }
 
-  private Column<?> toColumn(String name, Object value) {
+  private static Column<?> toColumn(String name, Object value) {
     if (value instanceof Boolean) {
       return BooleanColumn.of(name, (Boolean) value);
     } else if (value instanceof Integer) {
@@ -317,7 +321,7 @@ public final class Key implements Comparable<Key>, Iterable<Value<?>> {
    * @return list of {@code Column} which this key is composed of
    */
   public List<Column<?>> getColumns() {
-    return ImmutableList.copyOf(columns);
+    return columns;
   }
 
   /**
@@ -489,7 +493,7 @@ public final class Key implements Comparable<Key>, Iterable<Value<?>> {
 
   @Override
   public int hashCode() {
-    return Objects.hash(columns);
+    return hashCode;
   }
 
   /**
@@ -649,7 +653,7 @@ public final class Key implements Comparable<Key>, Iterable<Value<?>> {
    * @return a {@code Key} object
    */
   public static Key ofDate(String columnName, LocalDate value) {
-    return new Key(Collections.singletonList(DateColumn.of(columnName, value)));
+    return new Key(ImmutableList.of(DateColumn.of(columnName, value)));
   }
 
   /**
@@ -661,7 +665,7 @@ public final class Key implements Comparable<Key>, Iterable<Value<?>> {
    * @return a {@code Key} object
    */
   public static Key ofTime(String columnName, LocalTime value) {
-    return new Key(Collections.singletonList(TimeColumn.of(columnName, value)));
+    return new Key(ImmutableList.of(TimeColumn.of(columnName, value)));
   }
 
   /**
@@ -673,7 +677,7 @@ public final class Key implements Comparable<Key>, Iterable<Value<?>> {
    * @return a {@code Key} object
    */
   public static Key ofTimestamp(String columnName, LocalDateTime value) {
-    return new Key(Collections.singletonList(TimestampColumn.of(columnName, value)));
+    return new Key(ImmutableList.of(TimestampColumn.of(columnName, value)));
   }
 
   /**
@@ -685,7 +689,7 @@ public final class Key implements Comparable<Key>, Iterable<Value<?>> {
    * @return a {@code Key} object
    */
   public static Key ofTimestampTZ(String columnName, Instant value) {
-    return new Key(Collections.singletonList(TimestampTZColumn.of(columnName, value)));
+    return new Key(ImmutableList.of(TimestampTZColumn.of(columnName, value)));
   }
 
   /**
@@ -979,7 +983,7 @@ public final class Key implements Comparable<Key>, Iterable<Value<?>> {
     }
 
     public Key build() {
-      return new Key(columns);
+      return new Key(ImmutableList.copyOf(columns));
     }
   }
 }

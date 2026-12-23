@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -213,6 +214,22 @@ public class ResultInterpreterTest {
     assertThat(columns.containsKey(ANY_COLUMN_NAME_11)).isTrue();
     assertThat(columns.get(ANY_COLUMN_NAME_11).hasNullValue()).isFalse();
     assertThat(columns.get(ANY_COLUMN_NAME_11).getTimestampTZValue()).isEqualTo(ANY_TIMESTAMPTZ);
+  }
+
+  @Test
+  public void interpret_SameProjectionGivenTwice_ShouldReturnColumn() {
+    // Arrange
+    Map<String, AttributeValue> item =
+        Collections.singletonMap(ANY_COLUMN_NAME_2, AttributeValue.builder().n("1").build());
+    List<String> projections = Arrays.asList(ANY_COLUMN_NAME_2, ANY_COLUMN_NAME_2);
+    ResultInterpreter interpreter = new ResultInterpreter(projections, TABLE_METADATA);
+
+    // Act
+    Result result = interpreter.interpret(item);
+
+    // Assert
+    assertThat(result.getContainedColumnNames()).containsExactly(ANY_COLUMN_NAME_2);
+    assertThat(result.getInt(ANY_COLUMN_NAME_2)).isEqualTo(1);
   }
 
   @Test

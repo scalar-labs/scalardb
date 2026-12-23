@@ -6,6 +6,7 @@ import com.google.common.base.MoreObjects;
 import com.google.common.collect.ImmutableMap;
 import com.scalar.db.io.Column;
 import com.scalar.db.io.Key;
+import java.util.Collections;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -17,7 +18,7 @@ import javax.annotation.concurrent.NotThreadSafe;
 @NotThreadSafe
 public class Upsert extends Mutation {
 
-  private final ImmutableMap<String, Column<?>> columns;
+  final Map<String, Column<?>> columns;
 
   Upsert(
       @Nullable String namespace,
@@ -25,13 +26,13 @@ public class Upsert extends Mutation {
       Key partitionKey,
       @Nullable Key clusteringKey,
       ImmutableMap<String, String> attributes,
-      ImmutableMap<String, Column<?>> columns) {
+      Map<String, Column<?>> columns) {
     super(namespace, tableName, partitionKey, clusteringKey, null, attributes, null);
     this.columns = columns;
   }
 
   public Map<String, Column<?>> getColumns() {
-    return columns;
+    return Collections.unmodifiableMap(columns);
   }
 
   /** @deprecated As of release 3.13.0. Will be removed in release 4.0.0. */

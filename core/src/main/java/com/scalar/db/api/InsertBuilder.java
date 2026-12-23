@@ -31,7 +31,6 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import javax.annotation.Nullable;
 
@@ -83,7 +82,7 @@ public class InsertBuilder {
 
   public static class Buildable extends OperationBuilder.Buildable<Insert>
       implements ClusteringKey<Buildable>, Values<Buildable>, Attribute<Buildable> {
-    final Map<String, Column<?>> columns = new LinkedHashMap<>();
+    final BuilderColumns columns = new BuilderColumns();
     @Nullable Key clusteringKey;
     final Map<String, String> attributes = new HashMap<>();
 
@@ -244,7 +243,7 @@ public class InsertBuilder {
           partitionKey,
           clusteringKey,
           ImmutableMap.copyOf(attributes),
-          ImmutableMap.copyOf(columns));
+          columns.share());
     }
   }
 
@@ -263,7 +262,7 @@ public class InsertBuilder {
           insert.forTable().orElse(null),
           insert.getPartitionKey());
       this.clusteringKey = insert.getClusteringKey().orElse(null);
-      this.columns.putAll(insert.getColumns());
+      this.columns.set(insert.columns);
       this.attributes.putAll(insert.getAttributes());
     }
 

@@ -25,6 +25,7 @@ import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -202,6 +203,21 @@ public class ResultInterpreterTest {
     assertThat(columns.containsKey(ANY_COLUMN_NAME_11)).isTrue();
     assertThat(columns.get(ANY_COLUMN_NAME_11).hasNullValue()).isFalse();
     assertThat(columns.get(ANY_COLUMN_NAME_11).getTimestampTZValue()).isEqualTo(ANY_TIMESTAMPTZ);
+  }
+
+  @Test
+  public void interpret_SameProjectionGivenTwice_ShouldReturnColumn() throws SQLException {
+    // Arrange
+    when(resultSet.getInt(ANY_COLUMN_NAME_2)).thenReturn(1);
+    List<String> projections = Arrays.asList(ANY_COLUMN_NAME_2, ANY_COLUMN_NAME_2);
+    ResultInterpreter interpreter = new ResultInterpreter(projections, TABLE_METADATA, rdbEngine);
+
+    // Act
+    Result result = interpreter.interpret(resultSet);
+
+    // Assert
+    assertThat(result.getContainedColumnNames()).containsExactly(ANY_COLUMN_NAME_2);
+    assertThat(result.getInt(ANY_COLUMN_NAME_2)).isEqualTo(1);
   }
 
   @Test

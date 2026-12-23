@@ -33,6 +33,7 @@ import com.scalar.db.io.TimestampTZColumn;
 import com.scalar.db.util.ScalarDbUtils;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
@@ -420,7 +421,17 @@ public class RecoveryExecutor implements AutoCloseable {
 
     addNullBeforeImageColumns(columns, beforeImageColumnNames, tableMetadata);
 
-    return Optional.of(new TransactionResult(new ResultImpl(columns, tableMetadata)));
+    // Put the columns in the order of the table metadata, as in a result that a storage returns. A
+    // mutation that updates the record has the before image columns in this order, and a storage
+    // may be able to batch mutations only when their columns are in the same order
+    Map<String, Column<?>> orderedColumns = new LinkedHashMap<>();
+    for (String columnName : tableMetadata.getColumnNames()) {
+      if (columns.containsKey(columnName)) {
+        orderedColumns.put(columnName, columns.get(columnName));
+      }
+    }
+
+    return Optional.of(new TransactionResult(new ResultImpl(orderedColumns, tableMetadata)));
   }
 
   private Optional<TransactionResult> createResultFromAfterImage(
@@ -435,7 +446,8 @@ public class RecoveryExecutor implements AutoCloseable {
         getTransactionTableMetadata(selection, transactionId);
     TableMetadata tableMetadata = transactionTableMetadata.getTableMetadata();
 
-    Map<String, Column<?>> columns = new HashMap<>();
+    // Keep the order of the columns for the same reason as in createRecordFromBeforeImage()
+    Map<String, Column<?>> columns = new LinkedHashMap<>();
     result
         .getColumns()
         .forEach(

@@ -1,42 +1,38 @@
 package com.scalar.db.storage.objectstorage;
 
+import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.scalar.db.api.Result;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.common.ResultImpl;
 import com.scalar.db.io.Column;
-import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
-import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import javax.annotation.concurrent.ThreadSafe;
 
 @ThreadSafe
 public class ResultInterpreter {
-  private final List<String> projections;
+  private final Set<String> columnNames;
   private final TableMetadata metadata;
 
-  @SuppressFBWarnings("EI_EXPOSE_REP2")
   public ResultInterpreter(List<String> projections, TableMetadata metadata) {
-    this.projections = Collections.unmodifiableList(Objects.requireNonNull(projections));
+    Objects.requireNonNull(projections);
     this.metadata = Objects.requireNonNull(metadata);
+    // The same column can be specified in the projections more than once
+    this.columnNames =
+        projections.isEmpty() ? metadata.getColumnNames() : ImmutableSet.copyOf(projections);
   }
 
   public Result interpret(ObjectStorageRecord record) {
-    Map<String, Column<?>> ret = new HashMap<>();
-
-    if (projections.isEmpty()) {
-      metadata.getColumnNames().forEach(name -> add(ret, name, record, metadata));
-    } else {
-      projections.forEach(name -> add(ret, name, record, metadata));
-    }
-
-    return new ResultImpl(ret, metadata);
+    ImmutableMap.Builder<String, Column<?>> columns =
+        ImmutableMap.builderWithExpectedSize(columnNames.size());
+    columnNames.forEach(name -> add(columns, name, record, metadata));
+    return new ResultImpl(columns.build(), metadata);
   }
 
   private void add(
-      Map<String, Column<?>> columns,
+      ImmutableMap.Builder<String, Column<?>> columns,
       String name,
       ObjectStorageRecord record,
       TableMetadata metadata) {

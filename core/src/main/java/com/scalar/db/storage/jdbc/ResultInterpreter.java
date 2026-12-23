@@ -1,5 +1,7 @@
 package com.scalar.db.storage.jdbc;
 
+import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.scalar.db.api.Result;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.common.ResultImpl;
@@ -19,39 +21,36 @@ import com.scalar.db.io.TimestampTZColumn;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import javax.annotation.concurrent.ThreadSafe;
 
 @ThreadSafe
 public class ResultInterpreter {
 
-  private final List<String> projections;
+  private final Set<String> columnNames;
   private final TableMetadata metadata;
   private final RdbEngineStrategy rdbEngine;
 
   @SuppressFBWarnings("EI_EXPOSE_REP2")
   public ResultInterpreter(
       List<String> projections, TableMetadata metadata, RdbEngineStrategy rdbEngine) {
-    this.projections = Objects.requireNonNull(projections);
+    Objects.requireNonNull(projections);
     this.metadata = Objects.requireNonNull(metadata);
+    // The same column can be specified in the projections more than once
+    this.columnNames =
+        projections.isEmpty() ? metadata.getColumnNames() : ImmutableSet.copyOf(projections);
     this.rdbEngine = rdbEngine;
   }
 
   public Result interpret(ResultSet resultSet) throws SQLException {
-    Map<String, Column<?>> ret = new HashMap<>();
-    if (projections.isEmpty()) {
-      for (String projection : metadata.getColumnNames()) {
-        ret.put(projection, convert(projection, resultSet));
-      }
-    } else {
-      for (String projection : projections) {
-        ret.put(projection, convert(projection, resultSet));
-      }
+    ImmutableMap.Builder<String, Column<?>> columns =
+        ImmutableMap.builderWithExpectedSize(columnNames.size());
+    for (String columnName : columnNames) {
+      columns.put(columnName, convert(columnName, resultSet));
     }
-    return new ResultImpl(ret, metadata);
+    return new ResultImpl(columns.build(), metadata);
   }
 
   private Column<?> convert(String name, ResultSet resultSet) throws SQLException {
@@ -60,48 +59,35 @@ public class ResultInterpreter {
     DataType dataType = metadata.getColumnDataType(name);
     switch (dataType) {
       case BOOLEAN:
-        ret = BooleanColumn.of(name, resultSet.getBoolean(name));
-        if (resultSet.wasNull()) {
-          ret = BooleanColumn.ofNull(name);
-        }
+        boolean booleanValue = resultSet.getBoolean(name);
+        ret =
+            resultSet.wasNull() ? BooleanColumn.ofNull(name) : BooleanColumn.of(name, booleanValue);
         break;
       case INT:
-        ret = IntColumn.of(name, resultSet.getInt(name));
-        if (resultSet.wasNull()) {
-          ret = IntColumn.ofNull(name);
-        }
+        int intValue = resultSet.getInt(name);
+        ret = resultSet.wasNull() ? IntColumn.ofNull(name) : IntColumn.of(name, intValue);
         break;
       case BIGINT:
-        ret = BigIntColumn.of(name, resultSet.getLong(name));
-        if (resultSet.wasNull()) {
-          ret = BigIntColumn.ofNull(name);
-        }
+        long bigIntValue = resultSet.getLong(name);
+        ret = resultSet.wasNull() ? BigIntColumn.ofNull(name) : BigIntColumn.of(name, bigIntValue);
         break;
       case FLOAT:
         // To handle Float.MAX_VALUE in MySQL, we need to get the value as double, then cast it to
         // float
-        ret = FloatColumn.of(name, (float) resultSet.getDouble(name));
-        if (resultSet.wasNull()) {
-          ret = FloatColumn.ofNull(name);
-        }
+        float floatValue = (float) resultSet.getDouble(name);
+        ret = resultSet.wasNull() ? FloatColumn.ofNull(name) : FloatColumn.of(name, floatValue);
         break;
       case DOUBLE:
-        ret = DoubleColumn.of(name, resultSet.getDouble(name));
-        if (resultSet.wasNull()) {
-          ret = DoubleColumn.ofNull(name);
-        }
+        double doubleValue = resultSet.getDouble(name);
+        ret = resultSet.wasNull() ? DoubleColumn.ofNull(name) : DoubleColumn.of(name, doubleValue);
         break;
       case TEXT:
-        ret = TextColumn.of(name, resultSet.getString(name));
-        if (resultSet.wasNull()) {
-          ret = TextColumn.ofNull(name);
-        }
+        String textValue = resultSet.getString(name);
+        ret = resultSet.wasNull() ? TextColumn.ofNull(name) : TextColumn.of(name, textValue);
         break;
       case BLOB:
-        ret = BlobColumn.of(name, resultSet.getBytes(name));
-        if (resultSet.wasNull()) {
-          ret = BlobColumn.ofNull(name);
-        }
+        byte[] blobValue = resultSet.getBytes(name);
+        ret = resultSet.wasNull() ? BlobColumn.ofNull(name) : BlobColumn.of(name, blobValue);
         break;
       case DATE:
         ret = rdbEngine.parseDateColumn(resultSet, name);
