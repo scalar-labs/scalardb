@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -564,6 +565,199 @@ public class JdbcTransactionManagerTest {
     verify(spied).beginReadOnly();
     verify(scanner).close();
     verify(transaction).rollback();
+  }
+
+  @Test
+  public void
+      getScanner_IllegalArgumentExceptionThrownByTransactionGetScanner_ShouldRollbackTransactionAndThrowSameException()
+          throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    JdbcTransactionManager spied = spy(manager);
+    doReturn(transaction).when(spied).beginReadOnly();
+
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(NAMESPACE)
+            .table(TABLE)
+            .partitionKey(Key.ofText("p1", "val"))
+            .build();
+
+    IllegalArgumentException exception = new IllegalArgumentException("error");
+    when(transaction.getScanner(scan)).thenThrow(exception);
+
+    // Act Assert
+    assertThatThrownBy(() -> spied.getScanner(scan)).isSameAs(exception);
+
+    verify(transaction).rollback();
+    verify(transaction, never()).commit();
+  }
+
+  @Test
+  public void
+      getScannerAndScannerOne_RuntimeExceptionThrownByScannerOne_ShouldRollbackTransactionAndThrowSameException()
+          throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    JdbcTransactionManager spied = spy(manager);
+    doReturn(transaction).when(spied).beginReadOnly();
+
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(NAMESPACE)
+            .table(TABLE)
+            .partitionKey(Key.ofText("p1", "val"))
+            .build();
+
+    TransactionCrudOperable.Scanner scanner = mock(TransactionCrudOperable.Scanner.class);
+    when(transaction.getScanner(scan)).thenReturn(scanner);
+
+    RuntimeException exception = new RuntimeException("error");
+    when(scanner.one()).thenThrow(exception);
+
+    // Act Assert
+    TransactionManagerCrudOperable.Scanner actual = spied.getScanner(scan);
+    assertThatThrownBy(actual::one).isSameAs(exception);
+    actual.close();
+
+    verify(scanner).close();
+    verify(transaction).rollback();
+    verify(transaction, never()).commit();
+  }
+
+  @Test
+  public void
+      getScannerAndScannerAll_RuntimeExceptionThrownByScannerAll_ShouldRollbackTransactionAndThrowSameException()
+          throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    JdbcTransactionManager spied = spy(manager);
+    doReturn(transaction).when(spied).beginReadOnly();
+
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(NAMESPACE)
+            .table(TABLE)
+            .partitionKey(Key.ofText("p1", "val"))
+            .build();
+
+    TransactionCrudOperable.Scanner scanner = mock(TransactionCrudOperable.Scanner.class);
+    when(transaction.getScanner(scan)).thenReturn(scanner);
+
+    RuntimeException exception = new RuntimeException("error");
+    when(scanner.all()).thenThrow(exception);
+
+    // Act Assert
+    TransactionManagerCrudOperable.Scanner actual = spied.getScanner(scan);
+    assertThatThrownBy(actual::all).isSameAs(exception);
+    actual.close();
+
+    verify(scanner).close();
+    verify(transaction).rollback();
+    verify(transaction, never()).commit();
+  }
+
+  @Test
+  public void
+      getScannerAndScannerOne_RuntimeExceptionThrownByScannerOneAndScannerClose_ShouldRollbackTransactionAndThrowExceptionOfScannerOne()
+          throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    JdbcTransactionManager spied = spy(manager);
+    doReturn(transaction).when(spied).beginReadOnly();
+
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(NAMESPACE)
+            .table(TABLE)
+            .partitionKey(Key.ofText("p1", "val"))
+            .build();
+
+    TransactionCrudOperable.Scanner scanner = mock(TransactionCrudOperable.Scanner.class);
+    when(transaction.getScanner(scan)).thenReturn(scanner);
+
+    RuntimeException exception = new RuntimeException("error");
+    RuntimeException closeException = new RuntimeException("close error");
+    when(scanner.one()).thenThrow(exception);
+    doThrow(closeException).when(scanner).close();
+
+    // Act Assert
+    TransactionManagerCrudOperable.Scanner actual = spied.getScanner(scan);
+    assertThatThrownBy(actual::one).isSameAs(exception).hasSuppressedException(closeException);
+
+    verify(scanner).close();
+    verify(transaction).rollback();
+    verify(transaction, never()).commit();
+  }
+
+  @Test
+  public void
+      getScannerAndScannerAll_RuntimeExceptionThrownByScannerAllAndScannerClose_ShouldRollbackTransactionAndThrowExceptionOfScannerAll()
+          throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    JdbcTransactionManager spied = spy(manager);
+    doReturn(transaction).when(spied).beginReadOnly();
+
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(NAMESPACE)
+            .table(TABLE)
+            .partitionKey(Key.ofText("p1", "val"))
+            .build();
+
+    TransactionCrudOperable.Scanner scanner = mock(TransactionCrudOperable.Scanner.class);
+    when(transaction.getScanner(scan)).thenReturn(scanner);
+
+    RuntimeException exception = new RuntimeException("error");
+    RuntimeException closeException = new RuntimeException("close error");
+    when(scanner.all()).thenThrow(exception);
+    doThrow(closeException).when(scanner).close();
+
+    // Act Assert
+    TransactionManagerCrudOperable.Scanner actual = spied.getScanner(scan);
+    assertThatThrownBy(actual::all).isSameAs(exception).hasSuppressedException(closeException);
+
+    verify(scanner).close();
+    verify(transaction).rollback();
+    verify(transaction, never()).commit();
+  }
+
+  @Test
+  public void
+      getScannerAndScannerClose_RuntimeExceptionThrownByScannerClose_ShouldRollbackTransactionAndThrowSameException()
+          throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    JdbcTransactionManager spied = spy(manager);
+    doReturn(transaction).when(spied).beginReadOnly();
+
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(NAMESPACE)
+            .table(TABLE)
+            .partitionKey(Key.ofText("p1", "val"))
+            .build();
+
+    TransactionCrudOperable.Scanner scanner = mock(TransactionCrudOperable.Scanner.class);
+    when(transaction.getScanner(scan)).thenReturn(scanner);
+
+    RuntimeException exception = new RuntimeException("error");
+    doThrow(exception).when(scanner).close();
+
+    // Act Assert
+    TransactionManagerCrudOperable.Scanner actual = spied.getScanner(scan);
+    assertThatThrownBy(actual::close).isSameAs(exception);
+
+    verify(scanner).close();
+    verify(transaction).rollback();
+    verify(transaction, never()).commit();
   }
 
   @Test
@@ -1227,6 +1421,48 @@ public class JdbcTransactionManagerTest {
     verify(spied).beginReadOnly();
     verify(transaction).get(get);
     verify(transaction).rollback();
+  }
+
+  @Test
+  public void
+      get_IllegalArgumentExceptionThrownByJdbcServiceGet_ShouldRollbackAndCloseConnectionAndThrowSameException()
+          throws Exception {
+    // Arrange
+    Get get =
+        Get.newBuilder().namespace("ns").table("tbl").partitionKey(Key.ofInt("pk", 0)).build();
+    IllegalArgumentException exception = new IllegalArgumentException("error");
+    when(jdbcService.get(any(), any())).thenThrow(exception);
+
+    // Act Assert
+    assertThatThrownBy(() -> manager.get(get)).isSameAs(exception);
+
+    verify(connection).rollback();
+    verify(connection).close();
+    verify(connection, never()).commit();
+  }
+
+  @Test
+  public void
+      mutate_IllegalArgumentExceptionThrownByJdbcServicePut_ShouldRollbackAndCloseConnectionAndThrowSameException()
+          throws Exception {
+    // Arrange
+    Insert insert =
+        Insert.newBuilder()
+            .namespace("ns")
+            .table("tbl")
+            .partitionKey(Key.ofInt("pk", 0))
+            .intValue("col", 0)
+            .build();
+    IllegalArgumentException exception = new IllegalArgumentException("error");
+    when(jdbcService.put(any(), any())).thenReturn(true).thenThrow(exception);
+
+    // Act Assert
+    assertThatThrownBy(() -> manager.mutate(Arrays.asList(insert, insert))).isSameAs(exception);
+
+    verify(jdbcService, times(2)).put(any(), any());
+    verify(connection).rollback();
+    verify(connection).close();
+    verify(connection, never()).commit();
   }
 
   @Test
