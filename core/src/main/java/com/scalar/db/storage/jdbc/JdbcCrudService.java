@@ -7,6 +7,7 @@ import com.scalar.db.api.Delete;
 import com.scalar.db.api.Get;
 import com.scalar.db.api.Mutation;
 import com.scalar.db.api.Put;
+import com.scalar.db.api.PutIfNotExists;
 import com.scalar.db.api.Result;
 import com.scalar.db.api.Scan;
 import com.scalar.db.api.ScanAll;
@@ -17,6 +18,7 @@ import com.scalar.db.common.TableMetadataManager;
 import com.scalar.db.common.checker.OperationChecker;
 import com.scalar.db.exception.storage.ExecutionException;
 import com.scalar.db.io.Key;
+import com.scalar.db.storage.jdbc.query.InsertQuery;
 import com.scalar.db.storage.jdbc.query.Query;
 import com.scalar.db.storage.jdbc.query.QueryBuilder;
 import com.scalar.db.storage.jdbc.query.SelectQuery;
@@ -26,6 +28,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
@@ -227,7 +230,10 @@ public class JdbcCrudService {
     String lastSql = null;
     for (Mutation mutation : sortedMutations) {
       TableMetadata tableMetadata = tableMetadataManager.getTableMetadata(mutation);
-      Query query = buildMutationQuery(mutation, tableMetadata);
+      Query query =
+          isPutIfNotExists(mutation)
+              ? buildInsertQuery((Put) mutation, tableMetadata)
+              : buildMutationQuery(mutation, tableMetadata);
       String sql = query.sql();
       if (!sql.equals(lastSql)) {
         groups.add(new ArrayList<>());
@@ -246,26 +252,16 @@ public class JdbcCrudService {
   }
 
   private boolean executeGroup(List<Query> queries, Connection connection) throws SQLException {
-    // The queries have the same SQL, so either all or none of them are batchable
-    if (isBatchable(queries.get(0))) {
-      return executeBatch(queries, connection);
+    // The queries have the same SQL, so either all or none of them are for PutIfNotExists
+    if (queries.get(0) instanceof InsertQuery) {
+      return executeInserts(queries, connection);
     }
 
-    for (Query query : queries) {
-      if (!executeSingleMutationQuery(query, connection)) {
-        return false;
-      }
-    }
-
-    return true;
+    return executeBatch(queries, connection);
   }
 
-  private boolean isBatchable(Query query) {
-    if (query instanceof ConditionalMutationQuery) {
-      return ((ConditionalMutationQuery) query).isBatchable();
-    }
-
-    return true;
+  private static boolean isPutIfNotExists(Mutation mutation) {
+    return mutation.getCondition().filter(c -> c instanceof PutIfNotExists).isPresent();
   }
 
   private boolean executeBatch(List<Query> queries, Connection connection) throws SQLException {
@@ -293,6 +289,38 @@ public class JdbcCrudService {
     return true;
   }
 
+  /**
+   * Executes the INSERTs for PutIfNotExists that have the same SQL, in a batch if there are more
+   * than one of them.
+   */
+  private boolean executeInserts(List<Query> queries, Connection connection) throws SQLException {
+    try (PreparedStatement preparedStatement = connection.prepareStatement(queries.get(0).sql())) {
+      int[] updateCounts;
+      if (queries.size() == 1) {
+        queries.get(0).bind(preparedStatement);
+        updateCounts = new int[] {preparedStatement.executeUpdate()};
+      } else {
+        for (Query query : queries) {
+          query.bind(preparedStatement);
+          preparedStatement.addBatch();
+        }
+        updateCounts = preparedStatement.executeBatch();
+      }
+
+      // An INSERT can skip its record without an error, for example, because of a trigger or the
+      // IGNORE_DUP_KEY option of SQL Server. A negative count is not a skipped record, because JDBC
+      // allows a driver to return SUCCESS_NO_INFO, which is negative, for a batch
+      return Arrays.stream(updateCounts).noneMatch(updateCount -> updateCount == 0);
+    } catch (SQLException e) {
+      // A duplicate key error means that the condition of PutIfNotExists is not met
+      if (rdbEngine.isDuplicateKeyError(e)) {
+        return false;
+      }
+
+      throw e;
+    }
+  }
+
   private boolean executeSingleMutationQuery(Query mutationQuery, Connection connection)
       throws SQLException {
     try (PreparedStatement preparedStatement = connection.prepareStatement(mutationQuery.sql())) {
@@ -313,6 +341,13 @@ public class JdbcCrudService {
 
       throw e;
     }
+  }
+
+  private InsertQuery buildInsertQuery(Put put, TableMetadata tableMetadata) {
+    return queryBuilder
+        .insertInto(put.forNamespace().get(), put.forTable().get(), tableMetadata)
+        .values(put.getPartitionKey(), put.getClusteringKey(), put.getColumns())
+        .build();
   }
 
   private Query buildMutationQuery(Mutation mutation, TableMetadata tableMetadata) {

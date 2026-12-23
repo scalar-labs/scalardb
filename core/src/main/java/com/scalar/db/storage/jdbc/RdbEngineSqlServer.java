@@ -535,6 +535,10 @@ class RdbEngineSqlServer extends AbstractRdbEngine {
         // The driver sends String parameters as NVARCHAR by default, and SQL Server then compares
         // a VARCHAR column against them in UTF-16 code unit order, which breaks range scans.
         "sendStringParametersAsUnicode",
+        "false",
+        // With the bulk copy API, the exception for a batch of INSERTs has no SQL state, no error
+        // code, and no cause, so duplicate key errors and conflicts can't be detected.
+        "useBulkCopyForBatchInsert",
         "false");
   }
 

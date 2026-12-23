@@ -126,11 +126,6 @@ public class ConditionalMutationQuery implements MutationConditionVisitor, Query
     query.bind(preparedStatement);
   }
 
-  public boolean isBatchable() {
-    // PutIfNotExists is not batchable because its duplicate key error should be handled
-    return !putIfNotExists;
-  }
-
   public boolean handleSQLException(SQLException e) throws SQLException {
     // Ignore the duplicate key error for PutIfNotExists
     if (putIfNotExists && rdbEngine.isDuplicateKeyError(e)) {
