@@ -123,6 +123,71 @@ public class ConfigUtilsTest {
   }
 
   @Test
+  public void getItemNames_PropertyGiven_ShouldReturnItemNamesInPropertyOnly() {
+    // Arrange
+    Properties properties = new Properties();
+    properties.setProperty("items", "b, a");
+    properties.setProperty("items.a.key", "value");
+    properties.setProperty("items.b.key", "value");
+    properties.setProperty("items.c.key", "value");
+
+    // Act
+    String[] actual = ConfigUtils.getItemNames(properties, "items");
+
+    // Assert
+    assertThat(actual).containsExactly("b", "a");
+  }
+
+  @Test
+  public void getItemNames_PropertyNotGiven_ShouldReturnSortedItemNamesInChildProperties() {
+    // Arrange
+    Properties properties = new Properties();
+    properties.setProperty("items.b.key1", "value");
+    properties.setProperty("items.b.key2", "value");
+    properties.setProperty("items.c.nested.key", "value");
+    properties.setProperty("items.a.key", "value");
+
+    // Act
+    String[] actual = ConfigUtils.getItemNames(properties, "items");
+
+    // Assert
+    assertThat(actual).containsExactly("a", "b", "c");
+  }
+
+  @Test
+  public void getItemNames_EmptyPropertyGiven_ShouldReturnItemNamesInChildProperties() {
+    // Arrange
+    Properties properties = new Properties();
+    properties.setProperty("items1", "");
+    properties.setProperty("items1.a.key", "value");
+    properties.setProperty("items2", "   ");
+    properties.setProperty("items2.b.key", "value");
+    properties.setProperty("items3", "${sys:nonexistent_system_property:-}");
+    properties.setProperty("items3.c.key", "value");
+
+    // Act Assert
+    assertThat(ConfigUtils.getItemNames(properties, "items1")).containsExactly("a");
+    assertThat(ConfigUtils.getItemNames(properties, "items2")).containsExactly("b");
+    assertThat(ConfigUtils.getItemNames(properties, "items3")).containsExactly("c");
+  }
+
+  @Test
+  public void getItemNames_NoItemGiven_ShouldReturnEmptyArray() {
+    // Arrange
+    Properties properties = new Properties();
+    properties.setProperty("items.a", "value"); // No property of the item
+    properties.setProperty("items.b.", "value"); // Empty property name of the item
+    properties.setProperty("items..key", "value"); // Empty item name
+    properties.setProperty("items2.c.key", "value"); // Another property with the same prefix
+
+    // Act
+    String[] actual = ConfigUtils.getItemNames(properties, "items");
+
+    // Assert
+    assertThat(actual).isEmpty();
+  }
+
+  @Test
   public void getStringFromFilePath_ShouldBehaveCorrectly() throws IOException {
     // Arrange
     File filePath = folder.resolve("some_file").toFile();
