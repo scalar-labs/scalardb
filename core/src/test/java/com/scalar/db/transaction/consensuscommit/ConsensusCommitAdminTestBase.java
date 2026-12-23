@@ -511,6 +511,30 @@ public abstract class ConsensusCommitAdminTestBase {
   }
 
   @Test
+  public void createIndex_PrimaryKeyColumnGiven_ShouldNotCreateIndexOnUserColumnWithBeforePrefix()
+      throws ExecutionException {
+    // Arrange
+    TableMetadata tableMetadata =
+        ConsensusCommitUtils.buildTransactionTableMetadata(
+            TableMetadata.newBuilder()
+                .addColumn("pk", DataType.INT)
+                .addColumn("ck", DataType.INT)
+                .addColumn("before_ck", DataType.INT)
+                .addPartitionKey("pk")
+                .addClusteringKey("ck")
+                .build());
+    when(distributedStorageAdmin.getTableMetadata("ns", "tbl")).thenReturn(tableMetadata);
+
+    // Act
+    admin.createIndex("ns", "tbl", "ck", Collections.emptyMap());
+
+    // Assert
+    verify(distributedStorageAdmin).createIndex("ns", "tbl", "ck", Collections.emptyMap());
+    verify(distributedStorageAdmin, never())
+        .createIndex("ns", "tbl", "before_ck", Collections.emptyMap());
+  }
+
+  @Test
   public void createIndex_WithIndexEventuallyConsistentReadEnabled_ShouldNotCreateBeforeIndex()
       throws ExecutionException {
     // Arrange
@@ -555,6 +579,29 @@ public abstract class ConsensusCommitAdminTestBase {
     // Assert
     verify(distributedStorageAdmin).dropIndex("ns", "tbl", "col");
     verify(distributedStorageAdmin).dropIndex("ns", "tbl", Attribute.BEFORE_PREFIX + "col", true);
+  }
+
+  @Test
+  public void dropIndex_PrimaryKeyColumnGiven_ShouldNotDropIndexOnUserColumnWithBeforePrefix()
+      throws ExecutionException {
+    // Arrange
+    TableMetadata tableMetadata =
+        ConsensusCommitUtils.buildTransactionTableMetadata(
+            TableMetadata.newBuilder()
+                .addColumn("pk", DataType.INT)
+                .addColumn("ck", DataType.INT)
+                .addColumn("before_ck", DataType.INT)
+                .addPartitionKey("pk")
+                .addClusteringKey("ck")
+                .build());
+    when(distributedStorageAdmin.getTableMetadata("ns", "tbl")).thenReturn(tableMetadata);
+
+    // Act
+    admin.dropIndex("ns", "tbl", "ck");
+
+    // Assert
+    verify(distributedStorageAdmin).dropIndex("ns", "tbl", "ck");
+    verify(distributedStorageAdmin, never()).dropIndex("ns", "tbl", "before_ck", true);
   }
 
   @Test
