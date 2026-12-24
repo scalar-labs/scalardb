@@ -337,7 +337,7 @@ class RdbEngineFactoryTest {
         "jdbc:yugabytedb://localhost:5433/test?stringtype=unspecified",
         "jdbc:aws-wrapper:postgresql://localhost:5432/test?stringtype=unspecified"
       })
-  void create_GivenUrlWithUnspecifiedStringType_ShouldReturnEngineNotSupportingInsertWithArrays(
+  void create_GivenUrlWithUnspecifiedStringType_ShouldReturnEngineNotSupportingMutationsWithArrays(
       String jdbcUrl) {
     // Arrange
     JdbcConfig config = configWithUrl(jdbcUrl);
@@ -346,7 +346,7 @@ class RdbEngineFactoryTest {
     RdbEngineStrategy engine = RdbEngineFactory.create(config);
 
     // Assert
-    assertThat(engine.supportsInsertWithArrays()).isFalse();
+    assertThat(engine.supportsMutationsWithArrays()).isFalse();
   }
 
   @Test

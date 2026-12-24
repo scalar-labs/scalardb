@@ -482,22 +482,27 @@ public interface RdbEngineStrategy {
   }
 
   /**
-   * Returns whether the database can insert records with an INSERT statement that takes an array of
-   * the values of each column, in the form of {@code INSERT INTO table (column1, column2, ...)
-   * SELECT * FROM unnest(?, ?, ...)}, with the same results as inserting each record with its own
-   * INSERT statement. If this method returns true, the records that a mutation inserts into the
-   * same columns of a table are inserted with such a statement.
+   * Returns whether the database can write records with a statement that takes an array of the
+   * values of each column or parameter, with the same results as writing each record with its own
+   * statement. Records are inserted in the form of {@code INSERT INTO table (column1, column2, ...)
+   * SELECT * FROM unnest(?, ?, ...)}, updated in the form of {@code UPDATE table t1 SET
+   * column1=t2.p1, ... FROM unnest(?, ?, ...) AS t2(p1, p2, ...) WHERE t1.key1=t2.p2 AND ...}, and
+   * deleted in the form of {@code DELETE FROM table t1 USING unnest(?, ?, ...) AS t2(p1, p2, ...)
+   * WHERE t1.key1=t2.p1 AND ...}. If this method returns true, the records that a mutation inserts
+   * into the same columns of a table are inserted with such a statement, and the records of a
+   * mutation's conditional updates or deletes that have the same SQL are updated or deleted with
+   * such a statement.
    *
-   * @return true if the database can insert records with such a statement
+   * @return true if the database can write records with such statements
    */
-  default boolean supportsInsertWithArrays() {
+  default boolean supportsMutationsWithArrays() {
     return false;
   }
 
   /**
-   * Binds the values of the given columns to a prepared statement as an array, for an INSERT
-   * statement that takes an array of the values of each column. This method is called only if
-   * {@link #supportsInsertWithArrays} returns true.
+   * Binds the values of the given columns to a prepared statement as an array, for a statement that
+   * writes records and takes an array of the values of each column or parameter. This method is
+   * called only if {@link #supportsMutationsWithArrays} returns true.
    *
    * @param preparedStatement the prepared statement
    * @param index the index of the parameter to bind the array to
@@ -505,7 +510,7 @@ public interface RdbEngineStrategy {
    *     null
    * @throws SQLException if binding the array fails
    */
-  default void bindArrayForInsertToPreparedStatement(
+  default void bindArrayForMutationsToPreparedStatement(
       PreparedStatement preparedStatement, int index, List<Column<?>> columns) throws SQLException {
     throw new UnsupportedOperationException();
   }
@@ -513,7 +518,7 @@ public interface RdbEngineStrategy {
   /**
    * Returns the maximum number of rows that an INSERT statement with multiple rows of values, in
    * the form of {@code INSERT INTO table (...) VALUES (?, ...), (?, ...), ...}, can have. If {@link
-   * #supportsInsertWithArrays} returns false, the records that a mutation inserts into the same
+   * #supportsMutationsWithArrays} returns false, the records that a mutation inserts into the same
    * columns of a table are inserted with such statements, each of which has at most this number of
    * rows.
    *

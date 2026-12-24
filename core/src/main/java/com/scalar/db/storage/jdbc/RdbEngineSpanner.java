@@ -77,7 +77,7 @@ class RdbEngineSpanner extends RdbEnginePostgresql {
   }
 
   @Override
-  public boolean supportsInsertWithArrays() {
+  public boolean supportsMutationsWithArrays() {
     // Spanner doesn't support unnest with multiple arrays
     return false;
   }

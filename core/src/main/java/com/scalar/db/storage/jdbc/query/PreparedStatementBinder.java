@@ -217,9 +217,9 @@ public class PreparedStatementBinder implements ColumnVisitor {
     }
   }
 
-  public void bindArrayForInsert(List<Column<?>> columns) {
+  public void bindArrayForMutations(List<Column<?>> columns) {
     try {
-      rdbEngine.bindArrayForInsertToPreparedStatement(preparedStatement, index++, columns);
+      rdbEngine.bindArrayForMutationsToPreparedStatement(preparedStatement, index++, columns);
     } catch (SQLException e) {
       sqlException = e;
     }
