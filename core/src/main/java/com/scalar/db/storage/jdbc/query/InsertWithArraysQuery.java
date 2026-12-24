@@ -38,7 +38,7 @@ public class InsertWithArraysQuery extends InsertQuery {
       for (List<Column<?>> row : rows) {
         valuesOfColumn.add(row.get(i));
       }
-      binder.bindArrayForInsert(valuesOfColumn);
+      binder.bindArrayForMutations(valuesOfColumn);
       binder.throwSQLExceptionIfOccurred();
     }
   }

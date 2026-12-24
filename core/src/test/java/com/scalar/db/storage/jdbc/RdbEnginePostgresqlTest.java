@@ -431,8 +431,30 @@ class RdbEnginePostgresqlTest {
   }
 
   @ParameterizedTest
+  @CsvSource({
+    "jdbc:postgresql://localhost:5432/test, true",
+    "jdbc:postgresql://localhost:5432/test?stringtype=unspecified, false",
+    "jdbc:postgresql://localhost:5432/test?preferQueryMode=simple, false"
+  })
+  void supportsUpdateAndDeleteWithArrays_GivenJdbcUrl_ShouldReturnFalseOnlyIfArraysCannotBeUsed(
+      String jdbcUrl, boolean expected) {
+    // Arrange
+    JdbcConfig config = mock(JdbcConfig.class);
+    when(config.getJdbcUrl()).thenReturn(jdbcUrl);
+
+    // Act Assert
+    assertThat(new RdbEnginePostgresql(config).supportsUpdateAndDeleteWithArrays())
+        .isEqualTo(expected);
+  }
+
+  @Test
+  void supportsUpdateAndDeleteWithArrays_Yugabyte_ShouldReturnFalse() {
+    assertThat(new RdbEngineYugabyte().supportsUpdateAndDeleteWithArrays()).isFalse();
+  }
+
+  @ParameterizedTest
   @MethodSource("provideColumnsWithNullAndArrayElements")
-  void bindArrayForInsertToPreparedStatement_GivenColumnsWithNull_ShouldBindArrayWithNullElement(
+  void bindArrayForMutationsToPreparedStatement_GivenColumnsWithNull_ShouldBindArrayWithNullElement(
       List<Column<?>> columns, String typeName, Object[] elements) throws SQLException {
     // Arrange
     PreparedStatement preparedStatement = mock(PreparedStatement.class);
@@ -443,7 +465,8 @@ class RdbEnginePostgresqlTest {
     ArgumentCaptor<Object[]> elementsCaptor = ArgumentCaptor.forClass(Object[].class);
 
     // Act
-    new RdbEnginePostgresql().bindArrayForInsertToPreparedStatement(preparedStatement, 3, columns);
+    new RdbEnginePostgresql()
+        .bindArrayForMutationsToPreparedStatement(preparedStatement, 3, columns);
 
     // Assert
     verify(connection).createArrayOf(eq(typeName), elementsCaptor.capture());
