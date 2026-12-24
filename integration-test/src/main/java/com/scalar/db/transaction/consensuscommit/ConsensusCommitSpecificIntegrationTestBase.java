@@ -25,6 +25,7 @@ import static org.mockito.Mockito.verify;
 
 import com.google.common.collect.Sets;
 import com.scalar.db.api.Consistency;
+import com.scalar.db.api.CrudOperable;
 import com.scalar.db.api.Delete;
 import com.scalar.db.api.DistributedStorage;
 import com.scalar.db.api.DistributedStorageAdmin;
@@ -9502,6 +9503,96 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
     assertThat(getBalance(result1.get())).isEqualTo(1);
 
     assertThat(result2.isPresent()).isFalse();
+  }
+
+  @ParameterizedTest
+  @EnumSource(Isolation.class)
+  void manager_batch_ScanOverlappingPrecedingInsertGiven_ShouldThrowIllegalArgumentException(
+      Isolation isolation) throws TransactionException {
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(isolation);
+    populateRecord(manager, namespace1, TABLE_1);
+    Insert insert = prepareInsert(0, 1, namespace1, TABLE_1, INITIAL_BALANCE);
+    Scan scan = prepareScan(0, namespace1, TABLE_1);
+
+    // Act
+    Throwable thrown = catchThrowable(() -> manager.batch(Arrays.asList(insert, scan)));
+
+    // Assert
+    assertThat(thrown)
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageStartingWith(
+            CoreError.CONSENSUS_COMMIT_SCANNING_ALREADY_WRITTEN_OR_DELETED_DATA_NOT_ALLOWED
+                .buildCode());
+    assertThat(manager.get(prepareGet(0, 1, namespace1, TABLE_1))).isEmpty();
+  }
+
+  @ParameterizedTest
+  @EnumSource(Isolation.class)
+  void manager_batch_ScanNotOverlappingPrecedingInsertGiven_ShouldReturnScannedRecords(
+      Isolation isolation) throws TransactionException {
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(isolation);
+    populateRecord(manager, namespace1, TABLE_1);
+    Insert insert = prepareInsert(1, 0, namespace1, TABLE_1, INITIAL_BALANCE);
+    Scan scan = prepareScan(0, namespace1, TABLE_1);
+
+    // Act
+    List<CrudOperable.BatchResult> results = manager.batch(Arrays.asList(insert, scan));
+
+    // Assert
+    assertThat(results).hasSize(2);
+    assertThat(results.get(1).getScanResult()).hasSize(1);
+    assertThat(results.get(1).getScanResult().get(0).getInt(ACCOUNT_ID)).isEqualTo(0);
+    assertThat(results.get(1).getScanResult().get(0).getInt(ACCOUNT_TYPE)).isEqualTo(0);
+    assertThat(manager.get(prepareGet(1, 0, namespace1, TABLE_1))).isPresent();
+  }
+
+  @ParameterizedTest
+  @EnumSource(Isolation.class)
+  void manager_batch_InsertGivenAfterOverlappingScan_ShouldReturnRecordsBeforeInsert(
+      Isolation isolation) throws TransactionException {
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(isolation);
+    populateRecord(manager, namespace1, TABLE_1);
+    Scan scan = prepareScan(0, namespace1, TABLE_1);
+    Insert insert = prepareInsert(0, 1, namespace1, TABLE_1, INITIAL_BALANCE);
+
+    // Act
+    List<CrudOperable.BatchResult> results = manager.batch(Arrays.asList(scan, insert));
+
+    // Assert
+    assertThat(results).hasSize(2);
+    assertThat(results.get(0).getScanResult()).hasSize(1);
+    assertThat(results.get(0).getScanResult().get(0).getInt(ACCOUNT_ID)).isEqualTo(0);
+    assertThat(results.get(0).getScanResult().get(0).getInt(ACCOUNT_TYPE)).isEqualTo(0);
+    assertThat(manager.get(prepareGet(0, 1, namespace1, TABLE_1))).isPresent();
+  }
+
+  @ParameterizedTest
+  @EnumSource(Isolation.class)
+  void manager_batch_GetForRecordWrittenByPrecedingUpsertGiven_ShouldReturnWrittenRecord(
+      Isolation isolation) throws TransactionException {
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(isolation);
+    populateRecord(manager, namespace1, TABLE_1);
+    Upsert upsert =
+        Upsert.newBuilder()
+            .namespace(namespace1)
+            .table(TABLE_1)
+            .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+            .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 0))
+            .intValue(BALANCE, NEW_BALANCE)
+            .build();
+    Get get = prepareGet(0, 0, namespace1, TABLE_1);
+
+    // Act
+    List<CrudOperable.BatchResult> results = manager.batch(Arrays.asList(upsert, get));
+
+    // Assert
+    assertThat(results).hasSize(2);
+    assertThat(results.get(1).getGetResult()).isPresent();
+    assertThat(getBalance(results.get(1).getGetResult().get())).isEqualTo(NEW_BALANCE);
   }
 
   @ParameterizedTest
