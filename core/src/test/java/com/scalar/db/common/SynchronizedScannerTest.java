@@ -29,8 +29,7 @@ class SynchronizedScannerTest {
     assertThat(iterator.hasNext()).isFalse();
 
     // Assert — iteration is routed through the synchronized one() (so it inherits the lock), and
-    // the
-    // delegate's own (unsynchronized) iterator is never used.
+    // the delegate's own (unsynchronized) iterator is never used.
     verify(delegate, never()).iterator();
   }
 }

@@ -58,6 +58,8 @@ public class JdbcAdminImportTestUtils {
           "JSON", // we remove this for MariaDB because it is an alias of a supported type, LONGTEXT
           "NUMERIC",
           "YEAR");
+  static final List<String> UNSUPPORTED_DATA_TYPES_MYSQL_V9_OR_LATER =
+      Collections.singletonList("VECTOR(3)");
   static final List<String> UNSUPPORTED_DATA_TYPES_PGSQL =
       Arrays.asList(
           "bigserial",
@@ -840,6 +842,9 @@ public class JdbcAdminImportTestUtils {
               .collect(Collectors.toList()));
     } else {
       nonImportableColumns.addAll(UNSUPPORTED_DATA_TYPES_MYSQL);
+      if (majorVersion >= 9) {
+        nonImportableColumns.addAll(UNSUPPORTED_DATA_TYPES_MYSQL_V9_OR_LATER);
+      }
     }
     nonImportableColumns.addAll(UNSUPPORTED_COLUMN_DEFINITIONS_MYSQL);
     // TiDB and MySQL 5.7 do not support invisible columns
