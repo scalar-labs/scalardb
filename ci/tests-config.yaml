@@ -162,6 +162,7 @@ jdbc:
       - "5.7"
       - "8.0"
       - "8.4"
+      - "9.7"
     # Connect over TCP, which the entrypoint's temporary server does not listen on; localhost would use the socket
     db_healthcheck: docker exec mysql mysql -h 127.0.0.1 -uroot -pmysql -e "SELECT 1;" > /dev/null 2>&1
     create_test_user: |
