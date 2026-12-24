@@ -192,8 +192,7 @@ class RdbEngineSqlite extends AbstractRdbEngine {
   @Override
   public String[] createSchemaSqls(String fullSchema) {
     // Do nothing, In SQLite storage, namespace will be added to table names as prefix along with
-    // underscore
-    // separator.
+    // underscore separator.
     return new String[0];
   }
 
