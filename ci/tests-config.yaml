@@ -230,6 +230,8 @@ jdbc:
       - "15"
       - "16"
       - "17"
+      - "18"
+      - "19"
     # Connect over TCP, which the entrypoint's temporary server does not listen on
     db_healthcheck: docker exec postgresql psql -h 127.0.0.1 -U postgres -c "SELECT 1;" > /dev/null 2>&1
     create_test_user: |
@@ -417,7 +419,7 @@ multi-storage:
     display_name: Multi-Storage
     flavor: normal
     setup: |
-      docker run -d --name postgresql -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:17-alpine
+      docker run -d --name postgresql -e POSTGRES_PASSWORD=postgres -p 5432:5432 postgres:19-alpine
       # Edit cassandra.yaml before the image's entrypoint runs: the entrypoint rewrites the file in
       # place at startup, and editing it concurrently can truncate it or lose the edits
       docker run -d --name cassandra -e MAX_HEAP_SIZE=2048m -e HEAP_NEWSIZE=512m -p 9042:9042 --entrypoint bash cassandra:3.0 -c '
