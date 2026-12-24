@@ -120,8 +120,7 @@ public class ActiveTransactionManagedDistributedTransactionManagerTest {
 
     // Assert — iterating drives the underlying scanner's one() per element, so iteration flows
     // through the idle-timer-refreshing (and synchronizing) wrapper rather than bypassing it via
-    // the
-    // raw scanner's own iterator.
+    // the raw scanner's own iterator.
     assertThat(results).containsExactly(result);
     verify(rawScanner, times(2)).one();
   }

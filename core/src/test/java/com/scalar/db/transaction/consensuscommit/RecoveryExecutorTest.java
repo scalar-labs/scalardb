@@ -769,9 +769,9 @@ public class RecoveryExecutorTest {
     // Arrange: the original writer's coordinator state is absent and it has expired; the re-read
     // shows a DIFFERENT, still-in-flight transaction re-prepared the record (its coordinator state
     // is absent AND it has NOT expired). The re-resolution must re-apply the expiry guard to the
-    // new
-    // writer rather than aborting it or returning the original writer's before-image: a live second
-    // writer must not be killed, so the loop throws UncommittedRecordException for it (retry).
+    // new writer rather than aborting it or returning the original writer's before-image: a live
+    // second writer must not be killed, so the loop throws UncommittedRecordException for it
+    // (retry).
     TransactionResult original = prepareResult(TransactionState.PREPARED);
     TransactionResult rePrepared = prepareResult(TransactionState.PREPARED, ANY_ID_1);
     when(coordinator.getState(ANY_ID_2)).thenReturn(Optional.empty());
