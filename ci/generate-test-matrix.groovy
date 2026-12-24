@@ -31,8 +31,8 @@ def expandedTestsConfig = expandTests(testsByCategory)
 
 // Filter tests based on environment variables
 expandedTestsConfig = filterTestsByEnvVar(expandedTestsConfig)
-// Temporary: run only the YugabyteDB jobs, with and without the fast backward scan
-expandedTestsConfig = expandedTestsConfig.findAll { it.label in ["yugabytedb", "yugabytedb_no_fast_backward_scan"] }
+// Temporary: run only the YugabyteDB jobs, on 2025.2.2.2 and on 2025.2.9.1
+expandedTestsConfig = expandedTestsConfig.findAll { it.label in ["yugabytedb", "yugabytedb_2025_2_9_1"] }
 
 // Output the full expanded test configuration as JSON to a file
 // This file will be shared with integration test jobs as a build artifact. This is necessary because
