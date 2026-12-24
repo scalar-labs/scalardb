@@ -1169,6 +1169,12 @@ public enum CoreError implements ScalarDbError {
       "Importing a table with a primary key column that has the ON UPDATE attribute is not supported. Table: %s; Column: %s",
       "",
       ""),
+  MULTI_STORAGE_STORAGE_PROPERTY_NOT_SPECIFIED(
+      Category.USER_ERROR,
+      "0311",
+      "The storage property is not specified for a storage in the multi-storage configuration. Storage: %s; Property: %s",
+      "",
+      ""),
 
   //
   // Errors for the concurrency error category
