@@ -648,6 +648,97 @@ public class ConsensusCommitManagerTest {
 
   @Test
   public void
+      get_RuntimeExceptionThrownByTransactionGet_ShouldRollbackTransactionAndThrowSameException()
+          throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    ConsensusCommitManager spied = spy(manager);
+    doReturn(transaction)
+        .when(spied)
+        .begin(anyString(), eq(Isolation.SNAPSHOT), eq(true), eq(true));
+
+    Get get =
+        Get.newBuilder().namespace("ns").table("tbl").partitionKey(Key.ofInt("pk", 0)).build();
+    IllegalArgumentException exception = new IllegalArgumentException("error");
+    when(transaction.get(get)).thenThrow(exception);
+
+    // Act Assert
+    assertThatThrownBy(() -> spied.get(get)).isSameAs(exception);
+
+    verify(transaction).rollback();
+    verify(transaction, never()).commit();
+  }
+
+  @Test
+  public void
+      get_RuntimeExceptionThrownByTransactionGetAndRollbackFailed_ShouldThrowExceptionFromGet()
+          throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    ConsensusCommitManager spied = spy(manager);
+    doReturn(transaction)
+        .when(spied)
+        .begin(anyString(), eq(Isolation.SNAPSHOT), eq(true), eq(true));
+
+    Get get =
+        Get.newBuilder().namespace("ns").table("tbl").partitionKey(Key.ofInt("pk", 0)).build();
+    IllegalArgumentException exception = new IllegalArgumentException("error");
+    when(transaction.get(get)).thenThrow(exception);
+    doThrow(new IllegalStateException("rollback error")).when(transaction).rollback();
+
+    // Act Assert
+    assertThatThrownBy(() -> spied.get(get)).isSameAs(exception);
+
+    verify(transaction).rollback();
+    verify(transaction, never()).commit();
+  }
+
+  @Test
+  public void
+      insert_IllegalArgumentExceptionThrownByOperationCheckWithGroupCommitter_ShouldReleaseGroupCommitSlot()
+          throws TransactionException {
+    // Arrange
+    CoordinatorGroupCommitKeyManipulator keyManipulator =
+        new CoordinatorGroupCommitKeyManipulator();
+    String fullKey = keyManipulator.fullKey(keyManipulator.generateParentKey(), ANY_TX_ID);
+    CoordinatorGroupCommitter groupCommitter = mock(CoordinatorGroupCommitter.class);
+    doReturn(fullKey).when(groupCommitter).reserve(anyString());
+    ConsensusCommitManager managerWithGroupCommit =
+        new ConsensusCommitManager(
+            storage,
+            admin,
+            consensusCommitConfig,
+            databaseConfig,
+            coordinator,
+            parallelExecutor,
+            asyncExecutor,
+            recoveryExecutor,
+            crud,
+            commit,
+            Isolation.SNAPSHOT,
+            groupCommitter);
+
+    // The mocked admin returns no metadata, so the operation check rejects the table as unknown
+    Insert insert =
+        Insert.newBuilder()
+            .namespace("ns")
+            .table("tbl")
+            .partitionKey(Key.ofInt("pk", 0))
+            .intValue("col", 0)
+            .build();
+
+    // Act Assert
+    assertThatThrownBy(() -> managerWithGroupCommit.insert(insert))
+        .isInstanceOf(IllegalArgumentException.class);
+
+    verify(groupCommitter).reserve(anyString());
+    verify(groupCommitter).remove(fullKey);
+  }
+
+  @Test
+  public void
       get_CommitConflictExceptionThrownByTransactionCommit_ShouldThrowCrudConflictException()
           throws TransactionException {
     // Arrange
@@ -1066,6 +1157,211 @@ public class ConsensusCommitManagerTest {
     verify(spied).begin(anyString(), eq(Isolation.SNAPSHOT), eq(true), eq(true));
     verify(scanner).close();
     verify(transaction).rollback();
+  }
+
+  @Test
+  public void
+      getScanner_RuntimeExceptionThrownByTransactionGetScanner_ShouldRollbackTransactionAndThrowSameException()
+          throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    ConsensusCommitManager spied = spy(manager);
+    doReturn(transaction)
+        .when(spied)
+        .begin(anyString(), eq(Isolation.SNAPSHOT), eq(true), eq(true));
+
+    Scan scan =
+        Scan.newBuilder()
+            .namespace("ns")
+            .table("tbl")
+            .partitionKey(Key.ofText("p1", "val"))
+            .build();
+
+    IllegalArgumentException exception = new IllegalArgumentException("error");
+    when(transaction.getScanner(scan)).thenThrow(exception);
+
+    // Act Assert
+    assertThatThrownBy(() -> spied.getScanner(scan)).isSameAs(exception);
+
+    verify(transaction).rollback();
+    verify(transaction, never()).commit();
+  }
+
+  @Test
+  public void
+      getScannerAndScannerOne_RuntimeExceptionThrownByScannerOne_ShouldRollbackTransactionAndThrowSameException()
+          throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    ConsensusCommitManager spied = spy(manager);
+    doReturn(transaction)
+        .when(spied)
+        .begin(anyString(), eq(Isolation.SNAPSHOT), eq(true), eq(true));
+
+    Scan scan =
+        Scan.newBuilder()
+            .namespace("ns")
+            .table("tbl")
+            .partitionKey(Key.ofText("p1", "val"))
+            .build();
+
+    TransactionCrudOperable.Scanner scanner = mock(TransactionCrudOperable.Scanner.class);
+    when(transaction.getScanner(scan)).thenReturn(scanner);
+
+    RuntimeException exception = new RuntimeException("error");
+    when(scanner.one()).thenThrow(exception);
+
+    // Act Assert
+    TransactionManagerCrudOperable.Scanner actual = spied.getScanner(scan);
+    assertThatThrownBy(actual::one).isSameAs(exception);
+    actual.close();
+
+    verify(scanner).close();
+    verify(transaction).rollback();
+    verify(transaction, never()).commit();
+  }
+
+  @Test
+  public void
+      getScannerAndScannerOne_RuntimeExceptionThrownByScannerOneAndScannerClose_ShouldRollbackTransactionAndThrowExceptionFromOne()
+          throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    ConsensusCommitManager spied = spy(manager);
+    doReturn(transaction)
+        .when(spied)
+        .begin(anyString(), eq(Isolation.SNAPSHOT), eq(true), eq(true));
+
+    Scan scan =
+        Scan.newBuilder()
+            .namespace("ns")
+            .table("tbl")
+            .partitionKey(Key.ofText("p1", "val"))
+            .build();
+
+    TransactionCrudOperable.Scanner scanner = mock(TransactionCrudOperable.Scanner.class);
+    when(transaction.getScanner(scan)).thenReturn(scanner);
+
+    RuntimeException exception = new RuntimeException("error");
+    RuntimeException closeException = new RuntimeException("close error");
+    when(scanner.one()).thenThrow(exception);
+    doThrow(closeException).when(scanner).close();
+
+    // Act Assert
+    TransactionManagerCrudOperable.Scanner actual = spied.getScanner(scan);
+    assertThatThrownBy(actual::one).isSameAs(exception).hasSuppressedException(closeException);
+
+    verify(scanner).close();
+    verify(transaction).rollback();
+    verify(transaction, never()).commit();
+  }
+
+  @Test
+  public void
+      getScannerAndScannerAll_RuntimeExceptionThrownByScannerAll_ShouldRollbackTransactionAndThrowSameException()
+          throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    ConsensusCommitManager spied = spy(manager);
+    doReturn(transaction)
+        .when(spied)
+        .begin(anyString(), eq(Isolation.SNAPSHOT), eq(true), eq(true));
+
+    Scan scan =
+        Scan.newBuilder()
+            .namespace("ns")
+            .table("tbl")
+            .partitionKey(Key.ofText("p1", "val"))
+            .build();
+
+    TransactionCrudOperable.Scanner scanner = mock(TransactionCrudOperable.Scanner.class);
+    when(transaction.getScanner(scan)).thenReturn(scanner);
+
+    RuntimeException exception = new RuntimeException("error");
+    when(scanner.all()).thenThrow(exception);
+
+    // Act Assert
+    TransactionManagerCrudOperable.Scanner actual = spied.getScanner(scan);
+    assertThatThrownBy(actual::all).isSameAs(exception);
+    actual.close();
+
+    verify(scanner).close();
+    verify(transaction).rollback();
+    verify(transaction, never()).commit();
+  }
+
+  @Test
+  public void
+      getScannerAndScannerAll_RuntimeExceptionThrownByScannerAllAndScannerClose_ShouldRollbackTransactionAndThrowExceptionFromAll()
+          throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    ConsensusCommitManager spied = spy(manager);
+    doReturn(transaction)
+        .when(spied)
+        .begin(anyString(), eq(Isolation.SNAPSHOT), eq(true), eq(true));
+
+    Scan scan =
+        Scan.newBuilder()
+            .namespace("ns")
+            .table("tbl")
+            .partitionKey(Key.ofText("p1", "val"))
+            .build();
+
+    TransactionCrudOperable.Scanner scanner = mock(TransactionCrudOperable.Scanner.class);
+    when(transaction.getScanner(scan)).thenReturn(scanner);
+
+    RuntimeException exception = new RuntimeException("error");
+    RuntimeException closeException = new RuntimeException("close error");
+    when(scanner.all()).thenThrow(exception);
+    doThrow(closeException).when(scanner).close();
+
+    // Act Assert
+    TransactionManagerCrudOperable.Scanner actual = spied.getScanner(scan);
+    assertThatThrownBy(actual::all).isSameAs(exception).hasSuppressedException(closeException);
+
+    verify(scanner).close();
+    verify(transaction).rollback();
+    verify(transaction, never()).commit();
+  }
+
+  @Test
+  public void
+      getScannerAndScannerClose_RuntimeExceptionThrownByScannerClose_ShouldRollbackTransactionAndThrowSameException()
+          throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    ConsensusCommitManager spied = spy(manager);
+    doReturn(transaction)
+        .when(spied)
+        .begin(anyString(), eq(Isolation.SNAPSHOT), eq(true), eq(true));
+
+    Scan scan =
+        Scan.newBuilder()
+            .namespace("ns")
+            .table("tbl")
+            .partitionKey(Key.ofText("p1", "val"))
+            .build();
+
+    TransactionCrudOperable.Scanner scanner = mock(TransactionCrudOperable.Scanner.class);
+    when(transaction.getScanner(scan)).thenReturn(scanner);
+
+    RuntimeException exception = new RuntimeException("error");
+    doThrow(exception).when(scanner).close();
+
+    // Act Assert
+    TransactionManagerCrudOperable.Scanner actual = spied.getScanner(scan);
+    assertThatThrownBy(actual::close).isSameAs(exception);
+
+    verify(scanner).close();
+    verify(transaction).rollback();
+    verify(transaction, never()).commit();
   }
 
   @Test
