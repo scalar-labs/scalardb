@@ -285,10 +285,10 @@ def static isTestClass(File javaFile) {
     return !(javaFile.text =~ /\babstract\s+(?:\w+\s+)*class\s+${className}\b/)
 }
 
-// The basic set is the cheapest meaningful coverage: PostgreSQL 17 and DynamoDB are the fastest
+// The basic set is the cheapest meaningful coverage: PostgreSQL 19 and DynamoDB are the fastest
 // RDBMS and NoSQL tests respectively, and multi-storage covers a feature neither exercises.
 // These are fixed labels, so a new entry in the 'dynamo' or 'multi-storage' category does not join the set.
-static List<String> basicLabels() { ['postgresql_17', 'dynamo', 'multi-storage'] }
+static List<String> basicLabels() { ['postgresql_19', 'dynamo', 'multi-storage'] }
 
 static def validateBasicLabels(expandedTests) {
     def missingBasic = basicLabels().findAll { label -> !expandedTests.any { it.label == label } }
