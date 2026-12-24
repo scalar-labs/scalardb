@@ -55,19 +55,19 @@ class RdbEnginePostgresql extends AbstractRdbEngine {
       ImmutableSet.of(
           "libc:C", "libc:POSIX", "builtin:C", "builtin:C.UTF-8", "builtin:PG_UNICODE_FAST");
   private final RdbEngineTimeTypePostgresql timeTypeEngine;
-  private final boolean insertWithArraysSupported;
+  private final boolean mutationsWithArraysSupported;
 
   RdbEnginePostgresql(JdbcConfig config) {
     timeTypeEngine = new RdbEngineTimeTypePostgresql();
     String jdbcUrl = config.getJdbcUrl();
-    insertWithArraysSupported =
+    mutationsWithArraysSupported =
         !"unspecified".equalsIgnoreCase(getJdbcUrlParameter(jdbcUrl, "stringtype"))
             && !"simple".equals(getJdbcUrlParameter(jdbcUrl, "preferQueryMode"));
   }
 
   public RdbEnginePostgresql() {
     timeTypeEngine = new RdbEngineTimeTypePostgresql();
-    insertWithArraysSupported = true;
+    mutationsWithArraysSupported = true;
   }
 
   /**
@@ -581,18 +581,18 @@ class RdbEnginePostgresql extends AbstractRdbEngine {
   }
 
   @Override
-  public boolean supportsInsertWithArrays() {
+  public boolean supportsMutationsWithArrays() {
     // PostgreSQL doesn't convert a string in an array, which has a type, to some types that a TEXT
     // column of an imported table can be, such as an enum. With stringtype=unspecified, the JDBC
-    // driver binds a string without a type, which such a column accepts, so an INSERT with arrays
-    // would fail where an INSERT with rows of values succeeds.
+    // driver binds a string without a type, which such a column accepts, so a statement with arrays
+    // would fail where a statement for each record succeeds.
     // With preferQueryMode=simple, the JDBC driver writes an array into the statement as a string
     // without a type, for which PostgreSQL can't resolve unnest
-    return insertWithArraysSupported;
+    return mutationsWithArraysSupported;
   }
 
   @Override
-  public void bindArrayForInsertToPreparedStatement(
+  public void bindArrayForMutationsToPreparedStatement(
       PreparedStatement preparedStatement, int index, List<Column<?>> columns) throws SQLException {
     setArray(preparedStatement, index, columns);
   }

@@ -909,8 +909,9 @@ public class JdbcCrudServiceTest {
   }
 
   @Test
-  public void mutate_withMultiplePutIfNotExists_whenInsertWithArraysSupported_shouldInsertAllInOne()
-      throws Exception {
+  public void
+      mutate_withMultiplePutIfNotExists_whenMutationsWithArraysSupported_shouldInsertAllInOne()
+          throws Exception {
     // Arrange
     RdbEngineStrategy engine = new RdbEnginePostgresql();
     when(connection.prepareStatement(any())).thenReturn(preparedStatement);
@@ -1530,6 +1531,173 @@ public class JdbcCrudServiceTest {
     inOrder.verify(preparedStatement).executeUpdate();
   }
 
+  @Test
+  public void
+      mutate_withMultipleConditionalPuts_whenMutationsWithArraysSupported_shouldUpdateAllInOne()
+          throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = new RdbEnginePostgresql();
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.getConnection()).thenReturn(connection);
+    when(preparedStatement.executeUpdate()).thenReturn(2);
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(preparePutIfExists("val1"), preparePutIfExists("val2")), connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    verify(connection)
+        .prepareStatement(
+            "UPDATE \"ns\".\"tbl\" t1 SET \"v1\"=t2.\"p1\" FROM unnest(?,?) AS t2(\"p1\",\"p2\")"
+                + " WHERE t1.\"p1\"=t2.\"p2\"");
+    verify(preparedStatement, times(2)).setArray(anyInt(), any());
+    verify(preparedStatement).executeUpdate();
+    verify(preparedStatement, never()).executeBatch();
+  }
+
+  @Test
+  public void
+      mutate_withMultipleConditionalDeletes_whenMutationsWithArraysSupported_shouldDeleteAllInOne()
+          throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = new RdbEnginePostgresql();
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.getConnection()).thenReturn(connection);
+    when(preparedStatement.executeUpdate()).thenReturn(2);
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(prepareDeleteIfExists("val1"), prepareDeleteIfExists("val2")),
+                connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    verify(connection)
+        .prepareStatement(
+            "DELETE FROM \"ns\".\"tbl\" t1 USING unnest(?) AS t2(\"p1\") WHERE t1.\"p1\"=t2.\"p1\"");
+    verify(preparedStatement).setArray(anyInt(), any());
+    verify(preparedStatement).executeUpdate();
+    verify(preparedStatement, never()).executeBatch();
+  }
+
+  @Test
+  public void mutate_withMutationsWithArrays_whenSomeRecordsAreNotUpdated_shouldReturnFalse()
+      throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = new RdbEnginePostgresql();
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.getConnection()).thenReturn(connection);
+    when(preparedStatement.executeUpdate()).thenReturn(1);
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(preparePutIfExists("val1"), preparePutIfExists("val2")), connection);
+
+    // Assert
+    assertThat(ret).isFalse();
+    verify(preparedStatement).executeUpdate();
+  }
+
+  @Test
+  public void
+      mutate_withConditionalPutsForSameRecord_whenMutationsWithArraysSupported_shouldExecuteBatch()
+          throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = new RdbEnginePostgresql();
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeBatch()).thenReturn(new int[] {1, 1});
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(preparePutIfExists("val1"), preparePutIfExists("val1")), connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    verify(connection).prepareStatement("UPDATE \"ns\".\"tbl\" SET \"v1\"=? WHERE \"p1\"=?");
+    verify(preparedStatement, times(2)).addBatch();
+    verify(preparedStatement).executeBatch();
+    verify(preparedStatement, never()).executeUpdate();
+  }
+
+  @Test
+  public void
+      mutate_withDeleteIfExistsAndUnconditionalDelete_whenMutationsWithArraysSupported_shouldExecuteBatch()
+          throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = new RdbEnginePostgresql();
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeBatch()).thenReturn(new int[] {1, 1});
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(prepareDeleteIfExists("val1"), prepareDelete("val2")), connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    verify(connection).prepareStatement("DELETE FROM \"ns\".\"tbl\" WHERE \"p1\"=?");
+    verify(preparedStatement, times(2)).addBatch();
+    verify(preparedStatement).executeBatch();
+    verify(preparedStatement, never()).executeUpdate();
+  }
+
+  @Test
+  public void
+      mutate_withOneConditionalMutationForEachSql_whenMutationsWithArraysSupported_shouldExecuteEachAlone()
+          throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = new RdbEnginePostgresql();
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeUpdate()).thenReturn(1);
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(preparePutIfExists("val1"), prepareDeleteIfExists("val2")),
+                connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    verify(connection).prepareStatement("UPDATE \"ns\".\"tbl\" SET \"v1\"=? WHERE \"p1\"=?");
+    verify(connection).prepareStatement("DELETE FROM \"ns\".\"tbl\" WHERE \"p1\"=?");
+    verify(preparedStatement, times(2)).executeUpdate();
+    verify(preparedStatement, never()).setArray(anyInt(), any());
+  }
+
+  @Test
+  public void
+      mutate_withMultipleConditionalPuts_whenMutationsWithArraysNotSupported_shouldExecuteBatch()
+          throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = new RdbEngineMysql();
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeBatch()).thenReturn(new int[] {1, 1});
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(preparePutIfExists("val1"), preparePutIfExists("val2")), connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    verify(connection).prepareStatement("UPDATE `ns`.`tbl` SET `v1`=? WHERE `p1`=?");
+    verify(preparedStatement, times(2)).addBatch();
+    verify(preparedStatement).executeBatch();
+    verify(preparedStatement, never()).executeUpdate();
+  }
+
   private JdbcCrudService createJdbcCrudService(RdbEngineStrategy engine) {
     return new JdbcCrudService(
         tableMetadataManager, operationChecker, engine, new QueryBuilder(engine), SCAN_FETCH_SIZE);
@@ -1551,6 +1719,25 @@ public class JdbcCrudServiceTest {
         .partitionKey(Key.ofText("p1", partitionKey))
         .textValue("v1", "val")
         .condition(ConditionBuilder.putIfNotExists())
+        .build();
+  }
+
+  private Put preparePutIfExists(String partitionKey) {
+    return Put.newBuilder()
+        .namespace(NAMESPACE)
+        .table(TABLE)
+        .partitionKey(Key.ofText("p1", partitionKey))
+        .textValue("v1", "val")
+        .condition(ConditionBuilder.putIfExists())
+        .build();
+  }
+
+  private Delete prepareDeleteIfExists(String partitionKey) {
+    return Delete.newBuilder()
+        .namespace(NAMESPACE)
+        .table(TABLE)
+        .partitionKey(Key.ofText("p1", partitionKey))
+        .condition(ConditionBuilder.deleteIfExists())
         .build();
   }
 

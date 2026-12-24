@@ -419,20 +419,20 @@ class RdbEnginePostgresqlTest {
     "jdbc:yugabytedb://localhost:5433/test?stringtype=unspecified, false",
     "jdbc:yugabytedb://localhost:5433/test?preferQueryMode=simple, false"
   })
-  void supportsInsertWithArrays_GivenJdbcUrl_ShouldReturnFalseOnlyIfArraysCannotBeUsed(
+  void supportsMutationsWithArrays_GivenJdbcUrl_ShouldReturnFalseOnlyIfArraysCannotBeUsed(
       String jdbcUrl, boolean expected) {
     // Arrange
     JdbcConfig config = mock(JdbcConfig.class);
     when(config.getJdbcUrl()).thenReturn(jdbcUrl);
 
     // Act Assert
-    assertThat(new RdbEnginePostgresql(config).supportsInsertWithArrays()).isEqualTo(expected);
-    assertThat(new RdbEngineYugabyte(config).supportsInsertWithArrays()).isEqualTo(expected);
+    assertThat(new RdbEnginePostgresql(config).supportsMutationsWithArrays()).isEqualTo(expected);
+    assertThat(new RdbEngineYugabyte(config).supportsMutationsWithArrays()).isEqualTo(expected);
   }
 
   @ParameterizedTest
   @MethodSource("provideColumnsWithNullAndArrayElements")
-  void bindArrayForInsertToPreparedStatement_GivenColumnsWithNull_ShouldBindArrayWithNullElement(
+  void bindArrayForMutationsToPreparedStatement_GivenColumnsWithNull_ShouldBindArrayWithNullElement(
       List<Column<?>> columns, String typeName, Object[] elements) throws SQLException {
     // Arrange
     PreparedStatement preparedStatement = mock(PreparedStatement.class);
@@ -443,7 +443,8 @@ class RdbEnginePostgresqlTest {
     ArgumentCaptor<Object[]> elementsCaptor = ArgumentCaptor.forClass(Object[].class);
 
     // Act
-    new RdbEnginePostgresql().bindArrayForInsertToPreparedStatement(preparedStatement, 3, columns);
+    new RdbEnginePostgresql()
+        .bindArrayForMutationsToPreparedStatement(preparedStatement, 3, columns);
 
     // Assert
     verify(connection).createArrayOf(eq(typeName), elementsCaptor.capture());

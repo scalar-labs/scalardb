@@ -115,7 +115,7 @@ public class InsertQuery implements Query {
     /**
      * Builds a query that inserts the records with an INSERT statement that takes an array of the
      * values of each column. This method is called only if {@link
-     * RdbEngineStrategy#supportsInsertWithArrays} returns true.
+     * RdbEngineStrategy#supportsMutationsWithArrays} returns true.
      *
      * @return the query
      */
