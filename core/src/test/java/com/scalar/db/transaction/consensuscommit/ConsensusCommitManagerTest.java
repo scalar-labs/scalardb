@@ -11,6 +11,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -1516,14 +1517,14 @@ public class ConsensusCommitManagerTest {
   }
 
   @Test
-  public void put_MultiplePutsGiven_ShouldPut() throws TransactionException {
+  public void put_MultiplePutsGiven_ShouldPutWithoutOneOperationMode() throws TransactionException {
     // Arrange
     DistributedTransaction transaction = mock(DistributedTransaction.class);
 
     ConsensusCommitManager spied = spy(manager);
     doReturn(transaction)
         .when(spied)
-        .begin(anyString(), eq(Isolation.SNAPSHOT), eq(false), eq(true));
+        .begin(anyString(), eq(Isolation.SNAPSHOT), eq(false), eq(false));
 
     List<Put> puts =
         Arrays.asList(
@@ -1544,6 +1545,34 @@ public class ConsensusCommitManagerTest {
                 .table("tbl")
                 .partitionKey(Key.ofInt("pk", 2))
                 .intValue("col", 2)
+                .build());
+
+    // Act
+    spied.put(puts);
+
+    // Assert
+    verify(spied).begin(anyString(), eq(Isolation.SNAPSHOT), eq(false), eq(false));
+    verify(transaction).put(puts);
+    verify(transaction).commit();
+  }
+
+  @Test
+  public void put_SinglePutInListGiven_ShouldPutInOneOperationMode() throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    ConsensusCommitManager spied = spy(manager);
+    doReturn(transaction)
+        .when(spied)
+        .begin(anyString(), eq(Isolation.SNAPSHOT), eq(false), eq(true));
+
+    List<Put> puts =
+        Collections.singletonList(
+            Put.newBuilder()
+                .namespace("ns")
+                .table("tbl")
+                .partitionKey(Key.ofInt("pk", 0))
+                .intValue("col", 0)
                 .build());
 
     // Act
@@ -1774,14 +1803,15 @@ public class ConsensusCommitManagerTest {
   }
 
   @Test
-  public void delete_MultipleDeletesGiven_ShouldDelete() throws TransactionException {
+  public void delete_MultipleDeletesGiven_ShouldDeleteWithoutOneOperationMode()
+      throws TransactionException {
     // Arrange
     DistributedTransaction transaction = mock(DistributedTransaction.class);
 
     ConsensusCommitManager spied = spy(manager);
     doReturn(transaction)
         .when(spied)
-        .begin(anyString(), eq(Isolation.SNAPSHOT), eq(false), eq(true));
+        .begin(anyString(), eq(Isolation.SNAPSHOT), eq(false), eq(false));
 
     List<Delete> deletes =
         Arrays.asList(
@@ -1805,13 +1835,14 @@ public class ConsensusCommitManagerTest {
     spied.delete(deletes);
 
     // Assert
-    verify(spied).begin(anyString(), eq(Isolation.SNAPSHOT), eq(false), eq(true));
+    verify(spied).begin(anyString(), eq(Isolation.SNAPSHOT), eq(false), eq(false));
     verify(transaction).delete(deletes);
     verify(transaction).commit();
   }
 
   @Test
-  public void mutate_ShouldMutate() throws TransactionException {
+  public void delete_SingleDeleteInListGiven_ShouldDeleteInOneOperationMode()
+      throws TransactionException {
     // Arrange
     DistributedTransaction transaction = mock(DistributedTransaction.class);
 
@@ -1819,6 +1850,34 @@ public class ConsensusCommitManagerTest {
     doReturn(transaction)
         .when(spied)
         .begin(anyString(), eq(Isolation.SNAPSHOT), eq(false), eq(true));
+
+    List<Delete> deletes =
+        Collections.singletonList(
+            Delete.newBuilder()
+                .namespace("ns")
+                .table("tbl")
+                .partitionKey(Key.ofInt("pk", 0))
+                .build());
+
+    // Act
+    spied.delete(deletes);
+
+    // Assert
+    verify(spied).begin(anyString(), eq(Isolation.SNAPSHOT), eq(false), eq(true));
+    verify(transaction).delete(deletes);
+    verify(transaction).commit();
+  }
+
+  @Test
+  public void mutate_MultipleMutationsGiven_ShouldMutateWithoutOneOperationMode()
+      throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    ConsensusCommitManager spied = spy(manager);
+    doReturn(transaction)
+        .when(spied)
+        .begin(anyString(), eq(Isolation.SNAPSHOT), eq(false), eq(false));
 
     List<Mutation> mutations =
         Arrays.asList(
@@ -1856,7 +1915,7 @@ public class ConsensusCommitManagerTest {
     spied.mutate(mutations);
 
     // Assert
-    verify(spied).begin(anyString(), eq(Isolation.SNAPSHOT), eq(false), eq(true));
+    verify(spied).begin(anyString(), eq(Isolation.SNAPSHOT), eq(false), eq(false));
     verify(transaction).mutate(mutations);
     verify(transaction).commit();
   }
@@ -1870,7 +1929,7 @@ public class ConsensusCommitManagerTest {
     ConsensusCommitManager spied = spy(manager);
     doReturn(transaction)
         .when(spied)
-        .begin(anyString(), eq(Isolation.SERIALIZABLE), eq(false), eq(true));
+        .begin(anyString(), eq(Isolation.SERIALIZABLE), eq(false), eq(false));
 
     List<Mutation> mutations =
         Arrays.asList(
@@ -1891,13 +1950,43 @@ public class ConsensusCommitManagerTest {
     spied.mutate(mutations);
 
     // Assert
-    verify(spied).begin(anyString(), eq(Isolation.SERIALIZABLE), eq(false), eq(true));
+    verify(spied).begin(anyString(), eq(Isolation.SERIALIZABLE), eq(false), eq(false));
     verify(transaction).mutate(mutations);
     verify(transaction).commit();
   }
 
   @Test
-  public void batch_ShouldBatch() throws TransactionException {
+  public void mutate_SingleMutationGiven_ShouldMutateInOneOperationMode()
+      throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    ConsensusCommitManager spied = spy(manager);
+    doReturn(transaction)
+        .when(spied)
+        .begin(anyString(), eq(Isolation.SNAPSHOT), eq(false), eq(true));
+
+    List<Mutation> mutations =
+        Collections.singletonList(
+            Put.newBuilder()
+                .namespace("ns")
+                .table("tbl")
+                .partitionKey(Key.ofInt("pk", 0))
+                .intValue("col", 0)
+                .build());
+
+    // Act
+    spied.mutate(mutations);
+
+    // Assert
+    verify(spied).begin(anyString(), eq(Isolation.SNAPSHOT), eq(false), eq(true));
+    verify(transaction).mutate(mutations);
+    verify(transaction).commit();
+  }
+
+  @Test
+  public void batch_SingleOperationGiven_ShouldBatchInOneOperationMode()
+      throws TransactionException {
     // Arrange
     DistributedTransaction transaction = mock(DistributedTransaction.class);
 
@@ -1958,6 +2047,151 @@ public class ConsensusCommitManagerTest {
     verify(transaction).batch(operations);
     verify(transaction).commit();
     assertThat(actual).isEqualTo(batchResults);
+  }
+
+  @Test
+  public void batch_MultipleOperationsGiven_ShouldBatchWithoutOneOperationMode()
+      throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    ConsensusCommitManager spied = spy(manager);
+    doReturn(transaction)
+        .when(spied)
+        .begin(anyString(), eq(Isolation.SNAPSHOT), eq(false), eq(false));
+
+    List<Operation> operations =
+        Arrays.asList(
+            Insert.newBuilder()
+                .namespace("ns")
+                .table("tbl")
+                .partitionKey(Key.ofInt("pk", 0))
+                .intValue("col", 0)
+                .build(),
+            Get.newBuilder().namespace("ns").table("tbl").partitionKey(Key.ofInt("pk", 1)).build());
+
+    @SuppressWarnings("unchecked")
+    List<CrudOperable.BatchResult> batchResults = mock(List.class);
+
+    when(transaction.batch(operations)).thenReturn(batchResults);
+
+    // Act
+    List<CrudOperable.BatchResult> actual = spied.batch(operations);
+
+    // Assert
+    verify(spied).begin(anyString(), eq(Isolation.SNAPSHOT), eq(false), eq(false));
+    verify(transaction).batch(operations);
+    verify(transaction).commit();
+    assertThat(actual).isEqualTo(batchResults);
+  }
+
+  @Test
+  public void batch_MultipleSelectionsGiven_ShouldBatchInReadOnlyModeWithoutOneOperationMode()
+      throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    ConsensusCommitManager spied = spy(manager);
+    doReturn(transaction)
+        .when(spied)
+        .begin(anyString(), eq(Isolation.SNAPSHOT), eq(true), eq(false));
+
+    List<Operation> operations =
+        Arrays.asList(
+            Get.newBuilder().namespace("ns").table("tbl").partitionKey(Key.ofInt("pk", 0)).build(),
+            Get.newBuilder().namespace("ns").table("tbl").partitionKey(Key.ofInt("pk", 1)).build());
+
+    @SuppressWarnings("unchecked")
+    List<CrudOperable.BatchResult> batchResults = mock(List.class);
+
+    when(transaction.batch(operations)).thenReturn(batchResults);
+
+    // Act
+    List<CrudOperable.BatchResult> actual = spied.batch(operations);
+
+    // Assert
+    verify(spied).begin(anyString(), eq(Isolation.SNAPSHOT), eq(true), eq(false));
+    verify(transaction).batch(operations);
+    verify(transaction).commit();
+    assertThat(actual).isEqualTo(batchResults);
+  }
+
+  @Test
+  public void
+      batch_MultipleOperationsWithIsolationAttributeGiven_ShouldBeginWithSpecifiedIsolation()
+          throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    ConsensusCommitManager spied = spy(manager);
+    doReturn(transaction)
+        .when(spied)
+        .begin(anyString(), eq(Isolation.SERIALIZABLE), eq(false), eq(false));
+
+    List<Operation> operations =
+        Arrays.asList(
+            Insert.newBuilder()
+                .namespace("ns")
+                .table("tbl")
+                .partitionKey(Key.ofInt("pk", 0))
+                .intValue("col", 0)
+                .attribute(ConsensusCommitOperationAttributes.TRANSACTION_ISOLATION, "SERIALIZABLE")
+                .build(),
+            Get.newBuilder().namespace("ns").table("tbl").partitionKey(Key.ofInt("pk", 1)).build());
+
+    @SuppressWarnings("unchecked")
+    List<CrudOperable.BatchResult> batchResults = mock(List.class);
+
+    when(transaction.batch(operations)).thenReturn(batchResults);
+
+    // Act
+    List<CrudOperable.BatchResult> actual = spied.batch(operations);
+
+    // Assert
+    verify(spied).begin(anyString(), eq(Isolation.SERIALIZABLE), eq(false), eq(false));
+    verify(transaction).batch(operations);
+    verify(transaction).commit();
+    assertThat(actual).isEqualTo(batchResults);
+  }
+
+  @Test
+  public void
+      putAndDeleteAndMutateAndBatch_EmptyListGiven_ShouldThrowIllegalArgumentExceptionAndRollback() {
+    // Arrange
+    CoordinatorGroupCommitKeyManipulator keyManipulator =
+        new CoordinatorGroupCommitKeyManipulator();
+    String fullKey = keyManipulator.fullKey(keyManipulator.generateParentKey(), ANY_TX_ID);
+    CoordinatorGroupCommitter groupCommitter = mock(CoordinatorGroupCommitter.class);
+    doReturn(fullKey).when(groupCommitter).reserve(anyString());
+    // Coordinator write omission is disabled in the mocked config, so the batch, which is regarded
+    // as read-only when it is empty, reserves a group commit slot too
+    ConsensusCommitManager managerWithGroupCommit =
+        new ConsensusCommitManager(
+            storage,
+            admin,
+            consensusCommitConfig,
+            databaseConfig,
+            coordinator,
+            parallelExecutor,
+            asyncExecutor,
+            recoveryExecutor,
+            crud,
+            commit,
+            Isolation.SNAPSHOT,
+            groupCommitter);
+
+    // Act Assert
+    assertThatThrownBy(() -> managerWithGroupCommit.put(Collections.<Put>emptyList()))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> managerWithGroupCommit.delete(Collections.<Delete>emptyList()))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> managerWithGroupCommit.mutate(Collections.emptyList()))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> managerWithGroupCommit.batch(Collections.emptyList()))
+        .isInstanceOf(IllegalArgumentException.class);
+
+    verify(groupCommitter, times(4)).reserve(anyString());
+    verify(groupCommitter, times(4)).remove(fullKey);
   }
 
   // ------------------------------------------------------------
