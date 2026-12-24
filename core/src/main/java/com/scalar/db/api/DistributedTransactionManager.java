@@ -591,10 +591,7 @@ public interface DistributedTransactionManager
       String namespace, String table, Key partitionKey, @Nullable Key clusteringKey)
       throws TransactionException;
 
-  /**
-   * Closes connections to the cluster. The connections are shared among multiple services such as
-   * StorageService and TransactionService, thus this should only be used when closing applications.
-   */
+  /** Closes the manager and releases any resources it holds. */
   @Override
   void close();
 }

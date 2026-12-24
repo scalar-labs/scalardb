@@ -37,9 +37,10 @@ import java.util.Optional;
  * run the last step the Coordinator drives for it. For a participant with writes that is the commit
  * (via {@link #commitRecords}) or the abort (via {@link #rollbackRecords}); for a write-less
  * participant the Coordinator may skip those steps, so the context is discarded earlier — at {@link
- * #validateRecords}, or at {@link #prepareRecords} when validation is not required either. It is
- * also discarded on a timeout if {@link TwoPhaseCommitCoordinator#commit} or {@link
- * TwoPhaseCommitCoordinator#rollback} is never reached.
+ * #validateRecords}, or at {@link #prepareRecords} when validation is not required either. A
+ * context whose transaction never reaches {@link TwoPhaseCommitCoordinator#commit} or {@link
+ * TwoPhaseCommitCoordinator#rollback} stays until it is discarded by {@link
+ * #releaseTransactionContext}, {@link #close}, or the participant's own reaping, if it has any.
  *
  * <p>The methods on this interface have three different intended callers:
  *
@@ -155,7 +156,7 @@ public interface TwoPhaseCommitParticipant extends AutoCloseable {
    * phase; {@link #prepareRecords} will fail if any scanner for the same transaction is still open.
    *
    * <p>The participant performs best-effort cleanup of leaked scanners at transaction end (via
-   * {@link #commitRecords}, {@link #rollbackRecords}, or a timeout).
+   * {@link #commitRecords}, {@link #rollbackRecords}, or {@link #releaseTransactionContext}).
    *
    * @param transactionId the canonical transaction ID
    * @param scan the scan operation
