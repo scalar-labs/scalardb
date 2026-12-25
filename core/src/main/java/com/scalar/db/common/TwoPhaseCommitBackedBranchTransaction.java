@@ -18,12 +18,8 @@ import com.scalar.db.exception.transaction.CrudConflictException;
 import com.scalar.db.exception.transaction.CrudException;
 import com.scalar.db.exception.transaction.TransactionNotFoundException;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
-import java.util.HashSet;
-import java.util.Iterator;
 import java.util.List;
-import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import javax.annotation.concurrent.NotThreadSafe;
 
 /**
@@ -32,12 +28,13 @@ import javax.annotation.concurrent.NotThreadSafe;
  * <p>This is a per-participant branch of a distributed transaction. CRUD is delegated to the
  * participant (keyed by the global transaction's ID); the record-level two-phase commit steps
  * (prepare/validate/commit/rollback) are not exposed here — they are driven by the coordinator
- * behind {@link com.scalar.db.api.GlobalTransaction#commit()}. {@link
- * #end(BranchTransaction.Status)} triggers no backing action for this backing, which buffers
- * nothing to flush — it only marks the branch ended (see {@link
- * BranchTransaction#end(BranchTransaction.Status)} for what an ended branch accepts); the
- * participant's local context is released by the coordinator-driven commit/rollback (or reclaimed
- * by idle expiry), not by {@code end}.
+ * behind {@link com.scalar.db.api.GlobalTransaction#commit()}. Ending the branch with {@link
+ * BranchTransaction.Status#FAILURE} marks the transaction as rollback-only on the participant, and
+ * ending it with {@link BranchTransaction.Status#SUCCESS} triggers no backing action, because
+ * nothing is buffered to flush. The participant's local context is released by the
+ * coordinator-driven commit/rollback (or reclaimed by idle expiry), not by {@link
+ * #end(BranchTransaction.Status)}. The state of the branch itself is managed by {@link
+ * StateManagedBranchTransaction}.
  *
  * <p>Operations must be fully qualified with their namespace and table; this handle carries no
  * default target. See {@link TwoPhaseCommitBackedGlobalTransactionManager} for how the participant
@@ -48,14 +45,6 @@ public class TwoPhaseCommitBackedBranchTransaction implements BranchTransaction 
 
   private final TwoPhaseCommitParticipant participant;
   private final String transactionId;
-
-  private boolean ended;
-
-  // Scanners handed out and not yet closed; end(SUCCESS) refuses to run while any remain, so a
-  // scanner can never legitimately outlive a successfully ended branch (mirroring the
-  // scanner-not-closed guard consensus commit applies at commit). end(FAILURE) leaves them alone;
-  // see its comment below.
-  private final Set<TransactionCrudOperable.Scanner> openScanners = new HashSet<>();
 
   @SuppressFBWarnings("EI_EXPOSE_REP2")
   public TwoPhaseCommitBackedBranchTransaction(
@@ -88,40 +77,7 @@ public class TwoPhaseCommitBackedBranchTransaction implements BranchTransaction 
 
   @Override
   public TransactionCrudOperable.Scanner getScanner(Scan scan) throws CrudException {
-    return trackScanner(crud(() -> participant.getScanner(transactionId, scan)));
-  }
-
-  private TransactionCrudOperable.Scanner trackScanner(TransactionCrudOperable.Scanner scanner) {
-    TransactionCrudOperable.Scanner tracked =
-        new TransactionCrudOperable.Scanner() {
-          @Override
-          public Optional<Result> one() throws CrudException {
-            return scanner.one();
-          }
-
-          @Override
-          public List<Result> all() throws CrudException {
-            return scanner.all();
-          }
-
-          @Override
-          public Iterator<Result> iterator() {
-            return scanner.iterator();
-          }
-
-          @Override
-          public void close() throws CrudException {
-            // Untrack even if the close fails: the guard is about forgotten closes, and an
-            // uncloseable scanner must not make the branch unendable forever.
-            try {
-              scanner.close();
-            } finally {
-              openScanners.remove(this);
-            }
-          }
-        };
-    openScanners.add(tracked);
-    return tracked;
+    return crud(() -> participant.getScanner(transactionId, scan));
   }
 
   /** @deprecated As of release 3.13.0. Will be removed in release 4.0.0 */
@@ -178,24 +134,21 @@ public class TwoPhaseCommitBackedBranchTransaction implements BranchTransaction 
 
   @Override
   public void end(Status status) throws CrudException {
-    Objects.requireNonNull(status);
-
-    if (status == Status.FAILURE) {
-      // Lenient by design: this runs on a failure path, so it must neither throw nor mask the
-      // original failure. An already-ended branch is a no-op, and an open scanner is left as-is:
-      // closing it here would write into the snapshot's scan/scanner sets, which are re-validated
-      // at commit, so one branch's cleanup could abort the whole transaction. A scanner left open
-      // is closed by the owning transaction's rollback (or reclaimed by idle expiry).
-      ended = true;
+    if (status != Status.FAILURE) {
+      // Nothing to do: every operation has already been executed on the participant
       return;
     }
 
-    checkNotEnded();
-    if (!openScanners.isEmpty()) {
-      throw new IllegalStateException(
-          CoreError.BRANCH_TRANSACTION_SCANNER_NOT_CLOSED.buildMessage(transactionId));
+    try {
+      participant.markRollbackOnly(transactionId);
+    } catch (Exception e) {
+      // The transaction may not have been marked, so the caller must not take the commit as
+      // rejected
+      throw new CrudException(
+          CoreError.MARKING_TRANSACTION_AS_ROLLBACK_ONLY_FAILED.buildMessage(e.getMessage()),
+          e,
+          transactionId);
     }
-    ended = true;
   }
 
   @FunctionalInterface
@@ -209,7 +162,6 @@ public class TwoPhaseCommitBackedBranchTransaction implements BranchTransaction 
   }
 
   private <T> T crud(CrudSupplier<T> supplier) throws CrudException {
-    checkNotEnded();
     try {
       return supplier.get();
     } catch (TransactionNotFoundException e) {
@@ -225,12 +177,5 @@ public class TwoPhaseCommitBackedBranchTransaction implements BranchTransaction 
           runnable.run();
           return null;
         });
-  }
-
-  private void checkNotEnded() {
-    if (ended) {
-      throw new IllegalStateException(
-          CoreError.BRANCH_TRANSACTION_ALREADY_ENDED.buildMessage(transactionId));
-    }
   }
 }

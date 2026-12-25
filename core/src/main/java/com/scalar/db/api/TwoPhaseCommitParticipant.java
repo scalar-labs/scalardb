@@ -41,13 +41,16 @@ import java.util.Optional;
  * also discarded on a timeout if {@link TwoPhaseCommitCoordinator#commit} or {@link
  * TwoPhaseCommitCoordinator#rollback} is never reached.
  *
- * <p>The methods on this interface have three different intended callers:
+ * <p>The methods on this interface have four different intended callers:
  *
  * <ul>
  *   <li>CRUD methods ({@link #get}, {@link #scan}, {@link #getScanner}, {@link #put(String, Put)},
  *       {@link #insert}, {@link #upsert}, {@link #update}, {@link #delete}, {@link #mutate}, {@link
  *       #batch}) are driven on behalf of application code (possibly across a transport boundary,
  *       depending on deployment).
+ *   <li>{@link #markRollbackOnly} is driven by the adapter that exposes this participant as a
+ *       {@link BranchTransaction}, when the branch is ended with {@link
+ *       BranchTransaction.Status#FAILURE}.
  *   <li>Lifecycle and record-level two-phase commit methods ({@link #join}, {@link
  *       #prepareRecords}, {@link #validateRecords}, {@link #commitRecords}, {@link
  *       #rollbackRecords}) are invoked by {@link TwoPhaseCommitCoordinator}.
@@ -73,7 +76,7 @@ import java.util.Optional;
  * from a scanner, and {@link #prepareRecords} for the transaction then throw {@link
  * IllegalStateException}, and closing a scanner of the transaction does nothing. {@link
  * #rollbackRecords} and {@link #releaseTransactionContext} work as they do for any other
- * transaction.
+ * transaction. {@link #markRollbackOnly} brings the transaction to the same state.
  *
  * <p><b>Concurrency.</b> The per-transaction serialization contract stated in the {@link
  * TwoPhaseCommitCoordinator} Concurrency section applies to this role as well: for one transaction
@@ -288,6 +291,30 @@ public interface TwoPhaseCommitParticipant extends AutoCloseable {
           UnsatisfiedConditionException;
 
   /**
+   * Marks the transaction as rollback-only on this participant. After that, the transaction can
+   * only be rolled back, in the same way as after a CRUD operation has thrown an exception: CRUD
+   * operations and {@link #prepareRecords} throw {@link IllegalStateException}, so {@link
+   * TwoPhaseCommitCoordinator#commit} is rejected. The local context is kept until the transaction
+   * is rolled back.
+   *
+   * <p>This does nothing if the transaction can already only be rolled back, whether because a CRUD
+   * operation has thrown an exception or because the transaction has already been marked.
+   *
+   * <p>When this method throws an exception, the transaction may not have been marked. Unlike
+   * {@link #rollbackRecords}, an unknown transaction is an error: the transaction may have been
+   * committed, so the caller must not take it as marked.
+   *
+   * @param transactionId the canonical transaction ID
+   * @throws IllegalStateException if the transaction has already been prepared
+   * @throws TransactionNotFoundException if the transaction is not found on this participant (e.g.,
+   *     it expired, or it has already been committed or rolled back)
+   * @throws TransactionException if marking the transaction fails due to transient or nontransient
+   *     faults
+   */
+  void markRollbackOnly(String transactionId)
+      throws TransactionNotFoundException, TransactionException;
+
+  /**
    * Writes PREPARED records for the transaction and returns the result of the prepare phase.
    *
    * <p>Invoked by {@link TwoPhaseCommitCoordinator#commit}, which aggregates the returned write
@@ -312,10 +339,10 @@ public interface TwoPhaseCommitParticipant extends AutoCloseable {
    * @throws TransactionNotFoundException if the transaction is not found on this participant (e.g.,
    *     it expired). You can retry the transaction from the beginning
    * @throws IllegalStateException if a scanner opened via {@link #getScanner} is still open (a
-   *     programming error), or if a CRUD operation of the transaction has thrown an exception that
-   *     leaves the transaction only able to be rolled back; being unchecked, it propagates out of
-   *     {@link TwoPhaseCommitCoordinator#commit} rather than being reported as a commit-level
-   *     exception
+   *     programming error), or if the transaction can only be rolled back because a CRUD operation
+   *     has thrown an exception or because of {@link #markRollbackOnly}; being unchecked, it
+   *     propagates out of {@link TwoPhaseCommitCoordinator#commit} rather than being reported as a
+   *     commit-level exception
    */
   PreparationResult prepareRecords(
       String transactionId, long preparedAt, WriteSetDetailLevel detailLevel)

@@ -31,13 +31,14 @@ import javax.annotation.concurrent.ThreadSafe;
  * A {@link TwoPhaseCommitParticipant} decorator that reaps the contexts of inactive transactions.
  *
  * <p>Each transaction is tracked from {@link #join} until its terminal step ({@link #commitRecords}
- * / {@link #rollbackRecords} / {@link #releaseTransactionContext}). Every CRUD operation and
- * record-level step refreshes the transaction's idle timer, so inactivity here is measured as true
- * idle time. When a transaction stays inactive longer than the configured expiration time, this
- * decorator calls {@link TwoPhaseCommitParticipant#releaseTransactionContext} on the wrapped
- * participant to free its role-local resources (e.g. open scanners, the snapshot) without
- * performing any storage rollback, even when the records are prepared. The records left behind are
- * recovered lazily by the usual recovery path.
+ * / {@link #rollbackRecords} / {@link #releaseTransactionContext}). Every CRUD operation, {@link
+ * #markRollbackOnly}, and every record-level step refresh the transaction's idle timer, so
+ * inactivity here is measured as true idle time. When a transaction stays inactive longer than the
+ * configured expiration time, this decorator calls {@link
+ * TwoPhaseCommitParticipant#releaseTransactionContext} on the wrapped participant to free its
+ * role-local resources (e.g. open scanners, the snapshot) without performing any storage rollback,
+ * even when the records are prepared. The records left behind are recovered lazily by the usual
+ * recovery path.
  *
  * <p>This decorator is intended to wrap every participant decorator that holds per-transaction
  * resources, so that the reap traverses them via {@code releaseTransactionContext}. A decorator
@@ -263,6 +264,12 @@ public class ActiveTransactionManagedTwoPhaseCommitParticipant
       throws CrudException, TransactionNotFoundException {
     registry.touch(transactionId);
     return super.batch(transactionId, operations);
+  }
+
+  @Override
+  public void markRollbackOnly(String transactionId) throws TransactionException {
+    registry.touch(transactionId);
+    super.markRollbackOnly(transactionId);
   }
 
   @Override

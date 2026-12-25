@@ -150,10 +150,10 @@ public class GlobalTransactionBackedDistributedTransaction extends AbstractDistr
   @Override
   public void rollback() throws RollbackException {
     // The branch is ended on this path too: the owner's rollback does not discharge the branch's
-    // own obligation. end(FAILURE) is contractually quiet, but its checked signature is unrelated
-    // to RollbackException, so log and swallow — and roll back in a finally, so a failure while
-    // ending can never strand an in-flight transaction. This mirrors ConsensusCommit.rollback()'s
-    // own scanner cleanup.
+    // own obligation. end(FAILURE) fails if the failure may not have been recorded, but the
+    // transaction is rolled back here whether or not it has been, so log and swallow — and roll
+    // back in a finally, so a failure while ending can never strand an in-flight transaction. This
+    // mirrors ConsensusCommit.rollback()'s own scanner cleanup.
     try {
       branchTransaction.end(BranchTransaction.Status.FAILURE);
     } catch (CrudException e) {

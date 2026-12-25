@@ -15,12 +15,14 @@ import com.scalar.db.exception.transaction.AbortException;
 import com.scalar.db.exception.transaction.CommitException;
 import com.scalar.db.exception.transaction.CrudException;
 import com.scalar.db.exception.transaction.RollbackException;
+import com.scalar.db.exception.transaction.TransactionException;
 import com.scalar.db.exception.transaction.UnknownTransactionStatusException;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.List;
 import java.util.Optional;
 
-public abstract class DecoratedDistributedTransaction implements DistributedTransaction {
+public abstract class DecoratedDistributedTransaction
+    implements RollbackOnlyMarkableDistributedTransaction {
 
   private final DistributedTransaction transaction;
 
@@ -148,6 +150,16 @@ public abstract class DecoratedDistributedTransaction implements DistributedTran
   @Override
   public void abort() throws AbortException {
     transaction.abort();
+  }
+
+  @Override
+  public void markRollbackOnly() throws TransactionException {
+    if (!(transaction instanceof RollbackOnlyMarkableDistributedTransaction)) {
+      // Returning normally would tell the caller that a commit is rejected from now on
+      throw new UnsupportedOperationException(
+          "The wrapped transaction cannot be marked as rollback-only: " + transaction.getClass());
+    }
+    ((RollbackOnlyMarkableDistributedTransaction) transaction).markRollbackOnly();
   }
 
   @SuppressFBWarnings("EI_EXPOSE_REP")

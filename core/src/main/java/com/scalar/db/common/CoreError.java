@@ -1175,6 +1175,12 @@ public enum CoreError implements ScalarDbError {
       "The storage property is not specified for a storage in the multi-storage configuration. Storage: %s; Property: %s",
       "",
       ""),
+  TRANSACTION_MARKED_AS_ROLLBACK_ONLY(
+      Category.USER_ERROR,
+      "0312",
+      "The transaction can only be rolled back because one of its branches has been ended with FAILURE",
+      "",
+      ""),
 
   //
   // Errors for the concurrency error category
@@ -1549,6 +1555,12 @@ public enum CoreError implements ScalarDbError {
       Category.INTERNAL_ERROR,
       "0070",
       "The mutation may have been applied because the AWS SDK retried the request, so its outcome is unknown. Details: %s",
+      "",
+      ""),
+  MARKING_TRANSACTION_AS_ROLLBACK_ONLY_FAILED(
+      Category.INTERNAL_ERROR,
+      "0071",
+      "Marking the transaction as rollback-only failed. Details: %s",
       "",
       ""),
 
