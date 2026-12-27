@@ -1,6 +1,6 @@
 package com.scalar.db.storage.jdbc.query;
 
-import static com.scalar.db.storage.jdbc.query.QueryUtils.getConditionString;
+import static com.scalar.db.storage.jdbc.query.QueryUtils.getPrimaryKeyAndConditionsString;
 
 import com.scalar.db.api.ConditionalExpression;
 import com.scalar.db.api.ConditionalExpression.Operator;
@@ -11,7 +11,6 @@ import com.scalar.db.storage.jdbc.RdbEngineStrategy;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -43,19 +42,7 @@ public class DeleteQuery implements Query {
     return "DELETE FROM "
         + rdbEngine.encloseFullTableName(schema, table)
         + " WHERE "
-        + conditionSqlString();
-  }
-
-  private String conditionSqlString() {
-    List<String> conditions = new ArrayList<>();
-    partitionKey.getColumns().forEach(v -> conditions.add(rdbEngine.enclose(v.getName()) + "=?"));
-    clusteringKey.ifPresent(
-        k -> k.getColumns().forEach(v -> conditions.add(rdbEngine.enclose(v.getName()) + "=?")));
-    otherConditions.forEach(
-        c ->
-            conditions.add(
-                getConditionString(c.getColumn().getName(), c.getOperator(), rdbEngine)));
-    return String.join(" AND ", conditions);
+        + getPrimaryKeyAndConditionsString(partitionKey, clusteringKey, otherConditions, rdbEngine);
   }
 
   @Override

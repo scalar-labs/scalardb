@@ -2,7 +2,11 @@ package com.scalar.db.storage.jdbc.query;
 
 import com.scalar.db.api.ConditionalExpression;
 import com.scalar.db.api.TableMetadata;
+import com.scalar.db.io.Key;
 import com.scalar.db.storage.jdbc.RdbEngineStrategy;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
 
 final class QueryUtils {
 
@@ -40,6 +44,26 @@ final class QueryUtils {
       default:
         throw new AssertionError();
     }
+  }
+
+  /**
+   * Returns the conditions on the primary key followed by the other conditions, connected with AND,
+   * such as {@code "pk"=? AND "ck"=? AND "v1">?}.
+   */
+  static String getPrimaryKeyAndConditionsString(
+      Key partitionKey,
+      Optional<Key> clusteringKey,
+      List<ConditionalExpression> otherConditions,
+      RdbEngineStrategy rdbEngine) {
+    List<String> conditions = new ArrayList<>();
+    partitionKey.getColumns().forEach(v -> conditions.add(rdbEngine.enclose(v.getName()) + "=?"));
+    clusteringKey.ifPresent(
+        k -> k.getColumns().forEach(v -> conditions.add(rdbEngine.enclose(v.getName()) + "=?")));
+    otherConditions.forEach(
+        c ->
+            conditions.add(
+                getConditionString(c.getColumn().getName(), c.getOperator(), rdbEngine)));
+    return String.join(" AND ", conditions);
   }
 
   static String getSelfAssignmentColumnName(TableMetadata tableMetadata) {

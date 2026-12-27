@@ -1,6 +1,6 @@
 package com.scalar.db.storage.jdbc.query;
 
-import static com.scalar.db.storage.jdbc.query.QueryUtils.getConditionString;
+import static com.scalar.db.storage.jdbc.query.QueryUtils.getPrimaryKeyAndConditionsString;
 import static com.scalar.db.storage.jdbc.query.QueryUtils.getSelfAssignmentColumnName;
 
 import com.scalar.db.api.ConditionalExpression;
@@ -12,7 +12,6 @@ import com.scalar.db.storage.jdbc.RdbEngineStrategy;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -50,7 +49,7 @@ public class UpdateQuery implements Query {
         + " SET "
         + makeSetSqlString()
         + " WHERE "
-        + makeConditionSqlString();
+        + getPrimaryKeyAndConditionsString(partitionKey, clusteringKey, otherConditions, rdbEngine);
   }
 
   private String makeSetSqlString() {
@@ -64,18 +63,6 @@ public class UpdateQuery implements Query {
     return columns.keySet().stream()
         .map(n -> rdbEngine.enclose(n) + "=?")
         .collect(Collectors.joining(","));
-  }
-
-  private String makeConditionSqlString() {
-    List<String> conditions = new ArrayList<>();
-    partitionKey.getColumns().forEach(v -> conditions.add(rdbEngine.enclose(v.getName()) + "=?"));
-    clusteringKey.ifPresent(
-        k -> k.getColumns().forEach(v -> conditions.add(rdbEngine.enclose(v.getName()) + "=?")));
-    otherConditions.forEach(
-        c ->
-            conditions.add(
-                getConditionString(c.getColumn().getName(), c.getOperator(), rdbEngine)));
-    return String.join(" AND ", conditions);
   }
 
   @Override
