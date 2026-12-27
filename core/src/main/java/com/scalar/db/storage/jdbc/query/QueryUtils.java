@@ -20,6 +20,15 @@ final class QueryUtils {
   }
 
   /**
+   * Returns true if a condition with the operator has a value to bind. The conditions with IS NULL
+   * and IS NOT NULL have no placeholder in the SQL.
+   */
+  static boolean takesValue(ConditionalExpression.Operator operator) {
+    return operator != ConditionalExpression.Operator.IS_NULL
+        && operator != ConditionalExpression.Operator.IS_NOT_NULL;
+  }
+
+  /**
    * Returns a condition that compares the column with the value. The column is enclosed and can be
    * qualified with an alias, and the value is a placeholder or a column, such as {@code ?} or
    * {@code t2.p1}.

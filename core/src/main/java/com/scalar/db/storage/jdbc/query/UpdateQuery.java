@@ -2,9 +2,9 @@ package com.scalar.db.storage.jdbc.query;
 
 import static com.scalar.db.storage.jdbc.query.QueryUtils.getPrimaryKeyAndConditionsString;
 import static com.scalar.db.storage.jdbc.query.QueryUtils.getSelfAssignmentColumnName;
+import static com.scalar.db.storage.jdbc.query.QueryUtils.takesValue;
 
 import com.scalar.db.api.ConditionalExpression;
-import com.scalar.db.api.ConditionalExpression.Operator;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.io.Column;
 import com.scalar.db.io.Key;
@@ -79,9 +79,7 @@ public class UpdateQuery implements Query {
     }
 
     for (ConditionalExpression condition : otherConditions) {
-      // no need to bind for 'is null' and 'is not null' conditions
-      if (condition.getOperator() != Operator.IS_NULL
-          && condition.getOperator() != Operator.IS_NOT_NULL) {
+      if (takesValue(condition.getOperator())) {
         binder.bind(condition.getColumn());
       }
     }
