@@ -32,6 +32,9 @@ import javax.annotation.concurrent.ThreadSafe;
  * attributes supplied to {@code begin} are forwarded to the participant when the coordinator
  * establishes its local context.
  *
+ * <p>An operation of a branch that doesn't specify its namespace uses the default namespace given
+ * to this manager, if any.
+ *
  * <p>A single in-process participant is wired in, so each manager contributes at most one
  * meaningful branch to a global transaction (enlisting is idempotent per participant ID). Managers
  * that share a coordinator, each with its own participant, give a global transaction one branch
@@ -49,12 +52,16 @@ public class TwoPhaseCommitBackedGlobalTransactionManager implements GlobalTrans
 
   private final TwoPhaseCommitCoordinator coordinator;
   @Nullable private final TwoPhaseCommitParticipant participant;
+  @Nullable private final String defaultNamespaceName;
 
   @SuppressFBWarnings("EI_EXPOSE_REP2")
   public TwoPhaseCommitBackedGlobalTransactionManager(
-      TwoPhaseCommitCoordinator coordinator, @Nullable TwoPhaseCommitParticipant participant) {
+      TwoPhaseCommitCoordinator coordinator,
+      @Nullable TwoPhaseCommitParticipant participant,
+      @Nullable String defaultNamespaceName) {
     this.coordinator = coordinator;
     this.participant = participant;
+    this.defaultNamespaceName = defaultNamespaceName;
   }
 
   @Override
@@ -90,7 +97,7 @@ public class TwoPhaseCommitBackedGlobalTransactionManager implements GlobalTrans
     // fail.
     coordinator.enlist(transactionId, participant);
     BranchTransaction branch =
-        new TwoPhaseCommitBackedBranchTransaction(participant, transactionId);
+        new TwoPhaseCommitBackedBranchTransaction(participant, transactionId, defaultNamespaceName);
     if (!attributes.isEmpty()) {
       branch = new AttributePropagatingBranchTransaction(branch, attributes);
     }

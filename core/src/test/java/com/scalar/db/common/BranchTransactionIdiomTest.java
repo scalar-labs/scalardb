@@ -52,7 +52,7 @@ class BranchTransactionIdiomTest {
     MockitoAnnotations.openMocks(this).close();
     branch =
         new StateManagedBranchTransaction(
-            new TwoPhaseCommitBackedBranchTransaction(participant, TX_ID));
+            new TwoPhaseCommitBackedBranchTransaction(participant, TX_ID, null));
     when(manager.beginBranch(TX_ID)).thenReturn(branch);
     when(manager.begin()).thenReturn(global);
     when(global.getId()).thenReturn(TX_ID);
@@ -224,7 +224,7 @@ class BranchTransactionIdiomTest {
   /** A branch whose failure-path cleanup throws, to prove the idiom's guard actually suppresses. */
   private BranchTransaction branchWhoseFailureCleanupThrows() {
     return new StateManagedBranchTransaction(
-        new TwoPhaseCommitBackedBranchTransaction(participant, TX_ID) {
+        new TwoPhaseCommitBackedBranchTransaction(participant, TX_ID, null) {
           @Override
           public void end(Status status) throws CrudException {
             if (status == Status.FAILURE) {

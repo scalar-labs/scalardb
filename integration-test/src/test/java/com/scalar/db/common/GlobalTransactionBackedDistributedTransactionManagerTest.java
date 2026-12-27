@@ -50,7 +50,8 @@ class GlobalTransactionBackedDistributedTransactionManagerTest {
     when(coordinator.begin(any(), anyBoolean(), anyMap())).thenReturn(CANONICAL_ID);
     manager =
         new GlobalTransactionBackedDistributedTransactionManager(
-            config, new TwoPhaseCommitBackedGlobalTransactionManager(coordinator, participant));
+            config,
+            new TwoPhaseCommitBackedGlobalTransactionManager(coordinator, participant, null));
   }
 
   @Test
