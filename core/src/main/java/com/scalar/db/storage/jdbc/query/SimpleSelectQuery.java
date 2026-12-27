@@ -1,5 +1,7 @@
 package com.scalar.db.storage.jdbc.query;
 
+import static com.scalar.db.storage.jdbc.query.QueryUtils.getConditionString;
+
 import com.scalar.db.api.ConditionalExpression;
 import com.scalar.db.api.ConditionalExpression.Operator;
 import com.scalar.db.api.LikeExpression;
@@ -133,7 +135,7 @@ public class SimpleSelectQuery implements SelectQuery {
     ConditionalExpression condition = alternatives.iterator().next();
     String column = rdbEngine.enclose(condition.getColumn().getName());
     if (alternatives.size() == 1) {
-      return column + convert(condition);
+      return convert(column, condition);
     }
     if (isComparedWithArray(condition)) {
       return column + "=ANY(?)";
@@ -145,30 +147,11 @@ public class SimpleSelectQuery implements SelectQuery {
     return rdbEngine.supportsComparisonWithArray(condition.getColumn().getDataType());
   }
 
-  private String convert(ConditionalExpression condition) {
-    switch (condition.getOperator()) {
-      case EQ:
-        return "=?";
-      case NE:
-        return "!=?";
-      case GT:
-        return ">?";
-      case GTE:
-        return ">=?";
-      case LT:
-        return "<?";
-      case LTE:
-        return "<=?";
-      case IS_NULL:
-        return " IS NULL";
-      case IS_NOT_NULL:
-        return " IS NOT NULL";
-      case LIKE:
-      case NOT_LIKE:
-        return convert((LikeExpression) condition);
-      default:
-        throw new AssertionError("Unknown operator: " + condition.getOperator());
+  private String convert(String column, ConditionalExpression condition) {
+    if (condition.getOperator() == Operator.LIKE || condition.getOperator() == Operator.NOT_LIKE) {
+      return column + convert((LikeExpression) condition);
     }
+    return getConditionString(column, condition.getOperator(), "?");
   }
 
   private String convert(LikeExpression condition) {

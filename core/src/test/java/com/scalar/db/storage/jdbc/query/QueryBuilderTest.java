@@ -533,7 +533,7 @@ public class QueryBuilderTest {
     assertThat(query.sql())
         .isEqualTo(
             encloseSql(
-                "SELECT * FROM n1.t1 WHERE v1>? AND v1<? AND v2>=? AND v2<=? AND v2!=?",
+                "SELECT * FROM n1.t1 WHERE v1>? AND v1<? AND v2>=? AND v2<=? AND v2<>?",
                 rdbEngine));
     query.bind(preparedStatement);
     verify(preparedStatement).setInt(1, 1);
