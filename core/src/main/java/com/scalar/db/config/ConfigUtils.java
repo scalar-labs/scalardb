@@ -11,6 +11,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.Properties;
+import java.util.Set;
+import java.util.TreeSet;
 import javax.annotation.Nullable;
 import org.apache.commons.text.StringSubstitutor;
 import org.apache.commons.text.lookup.StringLookupFactory;
@@ -146,6 +148,41 @@ public final class ConfigUtils {
     return Arrays.stream(value.split("\\s*(?<!\\\\),\\s*"))
         .map(s -> s.replace("\\", ""))
         .toArray(String[]::new);
+  }
+
+  /**
+   * Returns the names of the items configured with child properties in the form of {@code
+   * <name>.<item name>.<property name of the item>}.
+   *
+   * <p>If the property with the specified name is set, its comma-separated value determines the
+   * items, and the child properties of other items are ignored. If it is not set or is empty, all
+   * the items that have child properties are returned in alphabetical order. In that case, an item
+   * name ends at the first period, so an item name that contains a period can be used only by
+   * setting the property.
+   *
+   * @param properties properties
+   * @param name the name of the property that lists the item names
+   * @return the item names, or an empty array if no item is configured
+   */
+  public static String[] getItemNames(Properties properties, String name) {
+    String[] itemNames = getStringArray(properties, name, null);
+    if (itemNames != null) {
+      return itemNames;
+    }
+
+    Set<String> itemNamesInChildProperties = new TreeSet<>();
+    String prefix = name + ".";
+    for (String propertyName : properties.stringPropertyNames()) {
+      if (!propertyName.startsWith(prefix)) {
+        continue;
+      }
+      String child = propertyName.substring(prefix.length());
+      int index = child.indexOf('.');
+      if (index > 0 && index < child.length() - 1) {
+        itemNamesInChildProperties.add(child.substring(0, index));
+      }
+    }
+    return itemNamesInChildProperties.toArray(new String[0]);
   }
 
   @Nullable

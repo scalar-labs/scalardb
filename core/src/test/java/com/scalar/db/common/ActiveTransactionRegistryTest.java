@@ -42,8 +42,7 @@ class ActiveTransactionRegistryTest {
     assertThat(registry.add("a", "a")).isTrue();
 
     // Act: inserting past the cap evicts an entry to make room. Its disposal handler throws, but
-    // the
-    // registry must swallow it so the admitting caller is unaffected.
+    // the registry must swallow it so the admitting caller is unaffected.
     assertThatCode(() -> assertThat(registry.add("b", "b")).isTrue()).doesNotThrowAnyException();
 
     // Assert: the throwing handler ran for the evicted entry and the registry is back within the
