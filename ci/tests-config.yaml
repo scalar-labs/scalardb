@@ -108,17 +108,21 @@ dynamo:
 jdbc:
   - storage: alloydb
     display_name: AlloyDB %VERSION%
-    setup: docker run -d --name alloydb -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -e POSTGRES_INITDB_ARGS=--icu-locale=en-US-u-va-posix -p 5432:5432 google/alloydbomni:%VERSION%
+    setup: docker run -d --name alloydb -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=postgres -p 5432:5432 gcr.io/alloydb-omni/alloydbomni:%VERSION%
     versions:
       - "15"
       - "16"
+      - "17"
+      - "18"
     # Connect over TCP, which the entrypoint's temporary server does not listen on
     db_healthcheck: docker exec alloydb psql -h 127.0.0.1 -U postgres -c "SELECT 1;" > /dev/null 2>&1
     create_test_user: |
+      # TEXT columns take the default collation of the database, which has to follow the byte order
+      docker exec alloydb psql -U postgres -c "CREATE DATABASE test_db TEMPLATE template0 LOCALE_PROVIDER libc LC_COLLATE 'C' LC_CTYPE 'C' ENCODING UTF8;"
       docker exec alloydb psql -U postgres -c "
         CREATE USER test WITH PASSWORD 'test';
-        GRANT CREATE ON DATABASE postgres TO test;"
-    run: ./gradlew integrationTestJdbc -Dscalardb.jdbc.url=jdbc:postgresql://localhost:5432/postgres -Dscalardb.jdbc.username=test -Dscalardb.jdbc.password=test
+        GRANT CREATE ON DATABASE test_db TO test;"
+    run: ./gradlew integrationTestJdbc -Dscalardb.jdbc.url=jdbc:postgresql://localhost:5432/test_db -Dscalardb.jdbc.username=test -Dscalardb.jdbc.password=test
 
   - storage: db2
     display_name: Db2 %VERSION%
