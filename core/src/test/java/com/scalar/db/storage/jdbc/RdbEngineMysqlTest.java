@@ -16,8 +16,12 @@ import com.scalar.db.api.TableMetadata;
 import com.scalar.db.common.CoreError;
 import com.scalar.db.io.Column;
 import com.scalar.db.io.DataType;
+import com.scalar.db.io.DoubleColumn;
+import com.scalar.db.io.FloatColumn;
 import com.scalar.db.io.Key;
 import com.scalar.db.io.TextColumn;
+import com.scalar.db.io.TimeColumn;
+import com.scalar.db.io.TimestampColumn;
 import com.scalar.db.storage.jdbc.query.QueryBuilder;
 import com.scalar.db.storage.jdbc.query.UpsertQuery;
 import java.sql.BatchUpdateException;
@@ -26,6 +30,8 @@ import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -294,6 +300,42 @@ class RdbEngineMysqlTest {
 
     // Act Assert
     assertThat(RdbEngineMysql.supportsRenameColumn(metaData)).isEqualTo(expected);
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "5.7.44, false",
+    "8.0.23, false",
+    "8.0.24, true",
+    "8.0.45-0ubuntu0.22.04.1, true",
+    "8.4.3, true",
+    "9.1.0, true",
+    "8.0.custom_build, false",
+    "11.4.2-MariaDB, false",
+    "8.0.11-TiDB-v8.5.0, false",
+    "'', false"
+  })
+  void supportsMultiRowUpdateAndDelete_ShouldBeTrueFromMysql8024AndFalseForMariaDbAndTidb(
+      String productVersion, boolean expected) throws SQLException {
+    // Arrange
+    DatabaseMetaData metaData = mock(DatabaseMetaData.class);
+    when(metaData.getDatabaseProductVersion()).thenReturn(productVersion);
+
+    // Act Assert
+    assertThat(RdbEngineMysql.supportsMultiRowUpdateAndDelete(metaData)).isEqualTo(expected);
+  }
+
+  @ParameterizedTest
+  @CsvSource({"true, 1, 1000", "true, 10, 1000", "true, 20, 500", "false, 1, 1", "false, 20, 1"})
+  void getMaxRowsOfMultiRowUpdateAndDelete_ShouldReturnLimitOrOneIfNotSupported(
+      boolean multiRowUpdateAndDeleteSupported, int parametersPerRow, int expected) {
+    // Arrange
+    RdbEngineMysql engine =
+        new RdbEngineMysql(
+            mock(JdbcConfig.class), true, true, "utf8mb4_bin", multiRowUpdateAndDeleteSupported);
+
+    // Act Assert
+    assertThat(engine.getMaxRowsOfMultiRowUpdateAndDelete(parametersPerRow)).isEqualTo(expected);
   }
 
   @Test
@@ -645,7 +687,7 @@ class RdbEngineMysqlTest {
   void classify_Utf8mb4BinOnPadOnlyServer_ShouldReturnCodePointOrder() {
     // Arrange
     RdbEngineMysql padOnlyEngine =
-        new RdbEngineMysql(mock(JdbcConfig.class), false, false, "utf8mb4_bin");
+        new RdbEngineMysql(mock(JdbcConfig.class), false, false, "utf8mb4_bin", false);
     TextColumnCollation collation = new TextColumnCollation("utf8mb4_bin", "utf8mb4");
 
     // Act
@@ -767,5 +809,27 @@ class RdbEngineMysqlTest {
     // Arrange Act Assert
     assertThat(rdbEngineMysql.getConnectionProperties(mock(JdbcConfig.class)))
         .containsEntry("useBulkStmtsForInserts", "false");
+  }
+
+  @Test
+  void supportsComparisonWithValueInSubquery_ShouldBeFalseOnlyForFloatDoubleAndTime() {
+    // Arrange
+    RdbEngineMysql rdbEngine = new RdbEngineMysql();
+
+    // Act Assert
+    assertThat(rdbEngine.supportsComparisonWithValueInSubquery(FloatColumn.of("c", 1.1f)))
+        .isFalse();
+    assertThat(rdbEngine.supportsComparisonWithValueInSubquery(DoubleColumn.of("c", 1.1)))
+        .isFalse();
+    assertThat(
+            rdbEngine.supportsComparisonWithValueInSubquery(
+                TimeColumn.of("c", LocalTime.of(1, 2, 3))))
+        .isFalse();
+    assertThat(
+            rdbEngine.supportsComparisonWithValueInSubquery(
+                TimestampColumn.of("c", LocalDateTime.of(2020, 1, 1, 0, 0))))
+        .isTrue();
+    assertThat(rdbEngine.supportsComparisonWithValueInSubquery(TextColumn.of("c", "Zo\u00e9")))
+        .isTrue();
   }
 }

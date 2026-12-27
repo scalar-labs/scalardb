@@ -24,7 +24,7 @@ import com.scalar.db.io.Column;
 import com.scalar.db.io.DataType;
 import com.scalar.db.io.Key;
 import com.scalar.db.storage.jdbc.query.InsertQuery;
-import com.scalar.db.storage.jdbc.query.MutationWithArraysQuery;
+import com.scalar.db.storage.jdbc.query.MultiRowMutationQuery;
 import com.scalar.db.storage.jdbc.query.Query;
 import com.scalar.db.storage.jdbc.query.QueryBuilder;
 import com.scalar.db.storage.jdbc.query.SelectQuery;
@@ -40,6 +40,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.ToLongFunction;
 import javax.annotation.concurrent.ThreadSafe;
 
 /**
@@ -269,10 +270,10 @@ public class JdbcCrudService {
     }
 
     if (group.mutations.size() > 1
-        && rdbEngine.supportsUpdateAndDeleteWithArrays()
         && group.isConditional()
         && group.hasDistinctKeys()
-        && !group.hasNullChecks()) {
+        && !group.hasNullChecks()
+        && supportsMultiRowUpdateAndDelete(group.mutations)) {
       return updateOrDeleteRecords(group.mutations, connection);
     }
 
@@ -280,20 +281,59 @@ public class JdbcCrudService {
   }
 
   /**
+   * Returns true if the database can update or delete the records of the given conditional
+   * mutations, which have the same SQL, with statements for multiple records.
+   */
+  private boolean supportsMultiRowUpdateAndDelete(List<Mutation> mutations) {
+    if (rdbEngine.supportsUpdateAndDeleteWithArrays()) {
+      return true;
+    }
+    if (getMaxRowsOfMultiRowUpdateAndDelete(mutations.get(0)) <= 1) {
+      return false;
+    }
+    for (Mutation mutation : mutations) {
+      for (Column<?> value : MultiRowMutationQuery.getComparedValues(mutation)) {
+        if (!rdbEngine.supportsComparisonWithValueInSubquery(value)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  private int getMaxRowsOfMultiRowUpdateAndDelete(Mutation mutation) {
+    return rdbEngine.getMaxRowsOfMultiRowUpdateAndDelete(
+        MultiRowMutationQuery.toRow(mutation).size());
+  }
+
+  /**
    * Updates or deletes the records of conditional mutations that have the same SQL and different
-   * keys, with a statement that takes arrays.
+   * keys, with a statement that takes arrays, or with statements that take the values of multiple
+   * records as rows of a subquery.
    */
   private boolean updateOrDeleteRecords(List<Mutation> mutations, Connection connection)
       throws SQLException, ExecutionException {
     TableMetadata tableMetadata = tableMetadataManager.getTableMetadata(mutations.get(0));
-    MutationWithArraysQuery query =
-        new MutationWithArraysQuery(rdbEngine, tableMetadata, mutations);
-    try (PreparedStatement preparedStatement = connection.prepareStatement(query.sql())) {
-      query.bind(preparedStatement);
-      // The statement updates or deletes each record at most once, so the mutations are applied
-      // only if it updates or deletes as many records as there are mutations
-      return query.execute(preparedStatement) == mutations.size();
+    List<List<Mutation>> chunks =
+        rdbEngine.supportsUpdateAndDeleteWithArrays()
+            ? Collections.singletonList(mutations)
+            : splitIntoChunks(
+                mutations,
+                getMaxRowsOfMultiRowUpdateAndDelete(mutations.get(0)),
+                rdbEngine.getMaxTextAndBlobLengthOfMultiRowUpdateAndDelete(),
+                m -> getTextAndBlobLength(MultiRowMutationQuery.toRow(m)));
+    for (List<Mutation> chunk : chunks) {
+      MultiRowMutationQuery query = new MultiRowMutationQuery(rdbEngine, tableMetadata, chunk);
+      try (PreparedStatement preparedStatement = connection.prepareStatement(query.sql())) {
+        query.bind(preparedStatement);
+        // The statement updates or deletes each record at most once, so the mutations are applied
+        // only if it updates or deletes as many records as there are mutations
+        if (query.execute(preparedStatement) != chunk.size()) {
+          return false;
+        }
+      }
     }
+    return true;
   }
 
   private static boolean isPutIfNotExists(Mutation mutation) {
@@ -343,7 +383,12 @@ public class JdbcCrudService {
     // in a batch to save round trips, so that the records are inserted in the given order
     List<InsertQuery> queries = new ArrayList<>();
     int rowCount = 0;
-    for (List<Put> chunk : splitIntoChunks(puts, maxRows)) {
+    for (List<Put> chunk :
+        splitIntoChunks(
+            puts,
+            maxRows,
+            rdbEngine.getMaxTextAndBlobLengthOfMultiRowInsert(),
+            JdbcCrudService::getTextAndBlobLength)) {
       if (!queries.isEmpty() && chunk.size() != rowCount) {
         if (!executeInserts(queries, rowCount, connection)) {
           return false;
@@ -356,20 +401,24 @@ public class JdbcCrudService {
     return executeInserts(queries, rowCount, connection);
   }
 
-  private List<List<Put>> splitIntoChunks(List<Put> puts, int maxRows) {
-    int maxLength = rdbEngine.getMaxTextAndBlobLengthOfMultiRowInsert();
-    List<List<Put>> chunks = new ArrayList<>();
-    List<Put> chunk = new ArrayList<>();
+  /**
+   * Splits the mutations into chunks, each of which has at most the given number of mutations and
+   * at most the given total length of the TEXT and BLOB values, unless it has only one mutation.
+   */
+  private static <T extends Mutation> List<List<T>> splitIntoChunks(
+      List<T> mutations, int maxRows, int maxLength, ToLongFunction<T> textAndBlobLength) {
+    List<List<T>> chunks = new ArrayList<>();
+    List<T> chunk = new ArrayList<>();
     long length = 0;
-    for (Put put : puts) {
-      long putLength = getTextAndBlobLength(put);
-      if (!chunk.isEmpty() && (chunk.size() >= maxRows || length + putLength > maxLength)) {
+    for (T mutation : mutations) {
+      long mutationLength = textAndBlobLength.applyAsLong(mutation);
+      if (!chunk.isEmpty() && (chunk.size() >= maxRows || length + mutationLength > maxLength)) {
         chunks.add(chunk);
         chunk = new ArrayList<>();
         length = 0;
       }
-      chunk.add(put);
-      length += putLength;
+      chunk.add(mutation);
+      length += mutationLength;
     }
     chunks.add(chunk);
     return chunks;
@@ -383,12 +432,16 @@ public class JdbcCrudService {
   }
 
   private static long getTextAndBlobLength(Put put) {
-    long length = 0;
-    for (Column<?> value :
+    return getTextAndBlobLength(
         Iterables.concat(
             put.getPartitionKey().getColumns(),
             put.getClusteringKey().map(Key::getColumns).orElse(Collections.emptyList()),
-            put.getColumns().values())) {
+            put.getColumns().values()));
+  }
+
+  private static long getTextAndBlobLength(Iterable<Column<?>> values) {
+    long length = 0;
+    for (Column<?> value : values) {
       if (value.hasNullValue()) {
         continue;
       }

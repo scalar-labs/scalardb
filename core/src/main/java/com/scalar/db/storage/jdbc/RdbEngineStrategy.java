@@ -554,6 +554,51 @@ public interface RdbEngineStrategy {
     return Integer.MAX_VALUE;
   }
 
+  /**
+   * Returns the maximum number of records that a statement that takes the values of each record as
+   * a row of a subquery can update or delete, in the form of {@code UPDATE (SELECT ? AS p1, ? AS
+   * p2, ... UNION ALL SELECT ?, ?, ...) t2 STRAIGHT_JOIN table t1 FORCE INDEX (PRIMARY) ON
+   * t1.key1=t2.p2 AND ... SET t1.column1=t2.p1, ... WHERE ...} or {@code DELETE table FROM (SELECT
+   * ? AS p1, ... UNION ALL SELECT ?, ...) t2 STRAIGHT_JOIN table FORCE INDEX (PRIMARY) ON
+   * table.key1=t2.p1 AND ... WHERE ...}. Such a statement must have the same results as updating or
+   * deleting each record with its own statement, and lock the records in the order of the rows. If
+   * {@link #supportsUpdateAndDeleteWithArrays} returns false and this method returns more than 1,
+   * the records of a mutation's conditional updates or deletes that have the same SQL are updated
+   * or deleted with such statements, each of which has at most this number of records.
+   *
+   * @param parametersPerRow the number of parameters in a row
+   * @return the maximum number of records, or 1 if the database doesn't support such a statement.
+   *     It can be 0 if a single row exceeds the limit on parameters
+   */
+  default int getMaxRowsOfMultiRowUpdateAndDelete(int parametersPerRow) {
+    return 1;
+  }
+
+  /**
+   * Returns the maximum total length of the TEXT and BLOB values, in characters and bytes, that a
+   * statement that updates or deletes records with a subquery of their values can take. A record
+   * whose values are longer than this is updated or deleted with a statement that has only its
+   * values.
+   *
+   * @return the maximum total length of the TEXT and BLOB values
+   */
+  default int getMaxTextAndBlobLengthOfMultiRowUpdateAndDelete() {
+    return Integer.MAX_VALUE;
+  }
+
+  /**
+   * Returns whether a statement that updates or deletes records with a subquery of their values can
+   * compare a column of the table with the given value in the subquery, with the same result as a
+   * comparison with a constant. If this method returns false for a value of a primary key or a
+   * condition, the records are updated or deleted with a statement for each record.
+   *
+   * @param value the value to compare a column of the table with
+   * @return true if such a statement can compare a column with the value, false if it can't
+   */
+  default boolean supportsComparisonWithValueInSubquery(Column<?> value) {
+    return true;
+  }
+
   default DateColumn parseDateColumn(ResultSet resultSet, String columnName) throws SQLException {
     return DateColumn.of(columnName, resultSet.getObject(columnName, LocalDate.class));
   }

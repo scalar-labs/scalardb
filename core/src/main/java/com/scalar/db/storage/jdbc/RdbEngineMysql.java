@@ -7,6 +7,7 @@ import com.google.common.collect.ImmutableSet;
 import com.scalar.db.api.LikeExpression;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.common.CoreError;
+import com.scalar.db.io.Column;
 import com.scalar.db.io.DataType;
 import com.scalar.db.io.TimestampTZColumn;
 import com.scalar.db.storage.jdbc.query.InsertOnDuplicateKeyUpdateQuery;
@@ -65,25 +66,28 @@ class RdbEngineMysql extends AbstractRdbEngine {
   private final boolean rowAliasSupported;
   private final boolean renameColumnSupported;
   private final String binaryCollation;
+  private final boolean multiRowUpdateAndDeleteSupported;
 
   RdbEngineMysql(JdbcConfig config) {
     this(config, false, false);
   }
 
   RdbEngineMysql(JdbcConfig config, boolean rowAliasSupported, boolean renameColumnSupported) {
-    this(config, rowAliasSupported, renameColumnSupported, "utf8mb4_bin");
+    this(config, rowAliasSupported, renameColumnSupported, "utf8mb4_bin", false);
   }
 
   RdbEngineMysql(
       JdbcConfig config,
       boolean rowAliasSupported,
       boolean renameColumnSupported,
-      String binaryCollation) {
+      String binaryCollation,
+      boolean multiRowUpdateAndDeleteSupported) {
     keyColumnSize = String.valueOf(config.getMysqlVariableKeyColumnSize());
     timeTypeEngine = new RdbEngineTimeTypeMysql();
     this.rowAliasSupported = rowAliasSupported;
     this.renameColumnSupported = renameColumnSupported;
     this.binaryCollation = binaryCollation;
+    this.multiRowUpdateAndDeleteSupported = multiRowUpdateAndDeleteSupported;
   }
 
   @VisibleForTesting
@@ -97,6 +101,7 @@ class RdbEngineMysql extends AbstractRdbEngine {
     rowAliasSupported = false;
     this.renameColumnSupported = renameColumnSupported;
     this.binaryCollation = binaryCollation;
+    multiRowUpdateAndDeleteSupported = true;
   }
 
   /**
@@ -130,6 +135,20 @@ class RdbEngineMysql extends AbstractRdbEngine {
     return !version.contains("MariaDB")
         && !version.contains("TiDB")
         && isAtLeastMysql80(version, 3, true);
+  }
+
+  /**
+   * Returns whether the server can update or delete multiple records by joining their table with a
+   * subquery of the values. Before MySQL 8.0.24, a comparison of a TEXT column whose character set
+   * is not a Unicode one, such as latin1, which an imported table can have, with a column of the
+   * subquery fails with the "Illegal mix of collations" error, unlike one with a constant. MariaDB
+   * and TiDB have their own engine classes, of which only that of MariaDB supports it.
+   */
+  static boolean supportsMultiRowUpdateAndDelete(DatabaseMetaData metaData) throws SQLException {
+    String version = metaData.getDatabaseProductVersion();
+    return !version.contains("MariaDB")
+        && !version.contains("TiDB")
+        && isAtLeastMysql80(version, 24, false);
   }
 
   /**
@@ -563,6 +582,45 @@ class RdbEngineMysql extends AbstractRdbEngine {
     // A character of a TEXT value takes up to 3 bytes in a statement, and a byte of a BLOB value up
     // to 2 bytes, so with the other values, a statement stays below 4 MiB
     return 1024 * 1024;
+  }
+
+  @Override
+  public int getMaxRowsOfMultiRowUpdateAndDelete(int parametersPerRow) {
+    if (!multiRowUpdateAndDeleteSupported) {
+      return 1;
+    }
+
+    // Like an INSERT statement with multiple rows, the statement has the values of the records in
+    // it, with only a few more characters for each record. It also has a SELECT for each record.
+    // MySQL uses its thread stack in proportion to the number of SELECTs, and 2,000 of them can
+    // exceed a thread_stack of 256 KiB, which fails with the "Thread stack overrun" error
+    return Math.min(getMaxRowsOfMultiRowInsert(parametersPerRow), 1000);
+  }
+
+  @Override
+  public int getMaxTextAndBlobLengthOfMultiRowUpdateAndDelete() {
+    return getMaxTextAndBlobLengthOfMultiRowInsert();
+  }
+
+  @Override
+  public boolean supportsComparisonWithValueInSubquery(Column<?> value) {
+    switch (value.getDataType()) {
+      case FLOAT:
+      case DOUBLE:
+        // MariaDB Connector/J writes a value like 1.1 into the statement as a decimal number, but
+        // one like 0.0005 as 5.0E-4, which is a DOUBLE number and makes the values of all the rows
+        // DOUBLE. For a column declared with a precision, which an imported table can have, MySQL
+        // and MariaDB can match a decimal number, but not the DOUBLE one, such as 1.1 for a
+        // FLOAT(7,4) column and 1.0131 for a DOUBLE(10,4) column
+        return false;
+      case TIME:
+        // MySQL compares a TIME column with a string that isn't a constant as a number. Casting the
+        // string to TIME(6) doesn't have the same result as a constant either, because MySQL rounds
+        // a constant to the precision of the column, which can be lower in an imported table
+        return false;
+      default:
+        return true;
+    }
   }
 
   @Override

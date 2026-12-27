@@ -2,6 +2,8 @@ package com.scalar.db.storage.jdbc.query;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -21,9 +23,11 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.Arrays;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.InOrder;
 
-class MutationWithArraysQueryTest {
+class MultiRowMutationQueryTest {
 
   private static final String NAMESPACE = "ns";
   private static final String TABLE = "tbl";
@@ -51,8 +55,8 @@ class MutationWithArraysQueryTest {
   @Test
   void sql_PutIfGiven_ShouldReturnUpdateStatementTakingArraysOfValuesKeysAndConditions() {
     // Arrange Act
-    MutationWithArraysQuery query =
-        new MutationWithArraysQuery(
+    MultiRowMutationQuery query =
+        new MultiRowMutationQuery(
             RDB_ENGINE,
             TABLE_METADATA,
             Arrays.asList(
@@ -70,8 +74,8 @@ class MutationWithArraysQueryTest {
   @Test
   void sql_PutIfExistsWithoutValuesGiven_ShouldReturnUpdateStatementAssigningColumnToItself() {
     // Arrange Act
-    MutationWithArraysQuery query =
-        new MutationWithArraysQuery(
+    MultiRowMutationQuery query =
+        new MultiRowMutationQuery(
             RDB_ENGINE,
             TABLE_METADATA,
             Arrays.asList(
@@ -89,8 +93,8 @@ class MutationWithArraysQueryTest {
   @Test
   void sql_DeleteIfGiven_ShouldReturnDeleteStatementTakingArraysOfKeysAndConditions() {
     // Arrange Act
-    MutationWithArraysQuery query =
-        new MutationWithArraysQuery(
+    MultiRowMutationQuery query =
+        new MultiRowMutationQuery(
             RDB_ENGINE,
             TABLE_METADATA_WITHOUT_CLUSTERING_KEY,
             Arrays.asList(prepareDeleteIf("a"), prepareDeleteIf("b")));
@@ -108,8 +112,8 @@ class MutationWithArraysQueryTest {
   @Test
   void sql_DeleteIfExistsGiven_ShouldReturnDeleteStatementTakingArraysOfKeys() {
     // Arrange Act
-    MutationWithArraysQuery query =
-        new MutationWithArraysQuery(
+    MultiRowMutationQuery query =
+        new MultiRowMutationQuery(
             RDB_ENGINE,
             TABLE_METADATA,
             Arrays.asList(prepareDeleteIfExists("a", 1), prepareDeleteIfExists("b", 2)));
@@ -126,8 +130,8 @@ class MutationWithArraysQueryTest {
   void bind_PutIfGiven_ShouldBindArrayOfValuesOfEachParameterInOrderOfParameters()
       throws SQLException {
     // Arrange
-    MutationWithArraysQuery query =
-        new MutationWithArraysQuery(
+    MultiRowMutationQuery query =
+        new MultiRowMutationQuery(
             RDB_ENGINE,
             TABLE_METADATA,
             Arrays.asList(
@@ -159,8 +163,8 @@ class MutationWithArraysQueryTest {
   @Test
   void execute_ShouldReturnUpdateCountOfStatementAfterPlannerSettings() throws SQLException {
     // Arrange
-    MutationWithArraysQuery query =
-        new MutationWithArraysQuery(
+    MultiRowMutationQuery query =
+        new MultiRowMutationQuery(
             RDB_ENGINE,
             TABLE_METADATA,
             Arrays.asList(prepareDeleteIfExists("a", 1), prepareDeleteIfExists("b", 2)));
@@ -176,6 +180,195 @@ class MutationWithArraysQueryTest {
     inOrder.verify(preparedStatement).execute();
     inOrder.verify(preparedStatement, times(3)).getMoreResults();
     inOrder.verify(preparedStatement).getUpdateCount();
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = RdbEngine.class,
+      names = {"MYSQL", "MARIADB"})
+  void sql_PutIfGivenWithoutArrays_ShouldReturnUpdateStatementJoiningRowsOfValuesKeysAndConditions(
+      RdbEngine rdbEngineType) {
+    // Arrange
+    RdbEngineStrategy rdbEngine = RdbEngine.createRdbEngineStrategy(rdbEngineType);
+
+    // Act
+    MultiRowMutationQuery query =
+        new MultiRowMutationQuery(
+            rdbEngine,
+            TABLE_METADATA,
+            Arrays.asList(
+                preparePutIf("a", 1, "x", 10L, 5L), preparePutIf("b", 2, null, 20L, 15L)));
+
+    // Assert
+    assertThat(query.sql())
+        .isEqualTo(
+            "/*client prepare*/UPDATE (SELECT ? AS `p1`,? AS `p2`,? AS `p3`,? AS `p4`,? AS `p5`"
+                + " UNION ALL SELECT ?,?,?,?,?) t2"
+                + " STRAIGHT_JOIN `ns`.`tbl` t1 FORCE INDEX (PRIMARY)"
+                + " ON t1.`pk`=t2.`p3` AND t1.`ck`=t2.`p4`"
+                + " SET t1.`v1`=t2.`p1`,t1.`v2`=t2.`p2`"
+                + " WHERE t1.`v2`>t2.`p5`");
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = RdbEngine.class,
+      names = {"MYSQL", "MARIADB"})
+  void
+      sql_PutIfExistsWithoutValuesGivenWithoutArrays_ShouldReturnUpdateStatementAssigningColumnToItself(
+          RdbEngine rdbEngineType) {
+    // Arrange
+    RdbEngineStrategy rdbEngine = RdbEngine.createRdbEngineStrategy(rdbEngineType);
+
+    // Act
+    MultiRowMutationQuery query =
+        new MultiRowMutationQuery(
+            rdbEngine,
+            TABLE_METADATA,
+            Arrays.asList(
+                preparePutIfExistsWithoutValues("a", 1), preparePutIfExistsWithoutValues("b", 2)));
+
+    // Assert
+    assertThat(query.sql())
+        .isEqualTo(
+            "/*client prepare*/UPDATE (SELECT ? AS `p1`,? AS `p2` UNION ALL SELECT ?,?) t2"
+                + " STRAIGHT_JOIN `ns`.`tbl` t1 FORCE INDEX (PRIMARY)"
+                + " ON t1.`pk`=t2.`p1` AND t1.`ck`=t2.`p2` SET t1.`v1`=t1.`v1`");
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = RdbEngine.class,
+      names = {"MYSQL", "MARIADB"})
+  void
+      sql_DeleteIfGivenWithoutArrays_ShouldReturnDeleteStatementJoiningRowsOfKeysAndConditionsByTableName(
+          RdbEngine rdbEngineType) {
+    // Arrange
+    RdbEngineStrategy rdbEngine = RdbEngine.createRdbEngineStrategy(rdbEngineType);
+
+    // Act
+    MultiRowMutationQuery query =
+        new MultiRowMutationQuery(
+            rdbEngine,
+            TABLE_METADATA_WITHOUT_CLUSTERING_KEY,
+            Arrays.asList(prepareDeleteIf("a"), prepareDeleteIf("b")));
+
+    // Assert
+    assertThat(query.sql())
+        .isEqualTo(
+            "/*client prepare*/DELETE `ns`.`tbl` FROM"
+                + " (SELECT ? AS `p1`,? AS `p2`,? AS `p3`,? AS `p4`,? AS `p5`,? AS `p6`"
+                + " UNION ALL SELECT ?,?,?,?,?,?) t2"
+                + " STRAIGHT_JOIN `ns`.`tbl` FORCE INDEX (PRIMARY)"
+                + " ON `ns`.`tbl`.`pk`=t2.`p1`"
+                + " WHERE `ns`.`tbl`.`v1`=t2.`p2` AND `ns`.`tbl`.`v2`<>t2.`p3`"
+                + " AND `ns`.`tbl`.`v2`>=t2.`p4` AND `ns`.`tbl`.`v2`<t2.`p5`"
+                + " AND `ns`.`tbl`.`v2`<=t2.`p6`");
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = RdbEngine.class,
+      names = {"MYSQL", "MARIADB"})
+  void sql_DeleteIfExistsGivenWithoutArrays_ShouldReturnDeleteStatementWithoutWhereClause(
+      RdbEngine rdbEngineType) {
+    // Arrange
+    RdbEngineStrategy rdbEngine = RdbEngine.createRdbEngineStrategy(rdbEngineType);
+
+    // Act
+    MultiRowMutationQuery query =
+        new MultiRowMutationQuery(
+            rdbEngine,
+            TABLE_METADATA,
+            Arrays.asList(prepareDeleteIfExists("a", 1), prepareDeleteIfExists("b", 2)));
+
+    // Assert
+    assertThat(query.sql())
+        .isEqualTo(
+            "/*client prepare*/DELETE `ns`.`tbl` FROM"
+                + " (SELECT ? AS `p1`,? AS `p2` UNION ALL SELECT ?,?) t2"
+                + " STRAIGHT_JOIN `ns`.`tbl` FORCE INDEX (PRIMARY)"
+                + " ON `ns`.`tbl`.`pk`=t2.`p1` AND `ns`.`tbl`.`ck`=t2.`p2`");
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = RdbEngine.class,
+      names = {"MYSQL", "POSTGRESQL"})
+  void sql_MutationsForTableNamedT2Given_ShouldGiveSourceAnotherAlias(RdbEngine rdbEngineType) {
+    // Arrange
+    RdbEngineStrategy rdbEngine = RdbEngine.createRdbEngineStrategy(rdbEngineType);
+
+    // Act
+    MultiRowMutationQuery query =
+        new MultiRowMutationQuery(
+            rdbEngine,
+            TABLE_METADATA,
+            Arrays.asList(
+                prepareDeleteIfExists("T2", "a", 1), prepareDeleteIfExists("T2", "b", 2)));
+
+    // Assert
+    assertThat(query.sql()).contains("t3." + rdbEngine.enclose("p1")).doesNotContain("t2.");
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = RdbEngine.class,
+      names = {"MYSQL", "MARIADB"})
+  void bind_PutIfGivenWithoutArrays_ShouldBindValuesOfEachRecordInOrderOfRows(
+      RdbEngine rdbEngineType) throws SQLException {
+    // Arrange
+    RdbEngineStrategy rdbEngine = RdbEngine.createRdbEngineStrategy(rdbEngineType);
+    MultiRowMutationQuery query =
+        new MultiRowMutationQuery(
+            rdbEngine,
+            TABLE_METADATA,
+            Arrays.asList(
+                preparePutIf("a", 1, "x", 10L, 5L), preparePutIf("b", 2, null, 20L, 15L)));
+    PreparedStatement preparedStatement = mock(PreparedStatement.class);
+
+    // Act
+    query.bind(preparedStatement);
+
+    // Assert
+    InOrder inOrder = inOrder(preparedStatement);
+    inOrder.verify(preparedStatement).setString(1, "x");
+    inOrder.verify(preparedStatement).setLong(2, 10L);
+    inOrder.verify(preparedStatement).setString(3, "a");
+    inOrder.verify(preparedStatement).setInt(4, 1);
+    inOrder.verify(preparedStatement).setLong(5, 5L);
+    inOrder.verify(preparedStatement).setNull(eq(6), anyInt());
+    inOrder.verify(preparedStatement).setLong(7, 20L);
+    inOrder.verify(preparedStatement).setString(8, "b");
+    inOrder.verify(preparedStatement).setInt(9, 2);
+    inOrder.verify(preparedStatement).setLong(10, 15L);
+    inOrder.verifyNoMoreInteractions();
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = RdbEngine.class,
+      names = {"MYSQL", "MARIADB"})
+  void execute_WithoutArrays_ShouldReturnUpdateCountOfStatement(RdbEngine rdbEngineType)
+      throws SQLException {
+    // Arrange
+    RdbEngineStrategy rdbEngine = RdbEngine.createRdbEngineStrategy(rdbEngineType);
+    MultiRowMutationQuery query =
+        new MultiRowMutationQuery(
+            rdbEngine,
+            TABLE_METADATA,
+            Arrays.asList(prepareDeleteIfExists("a", 1), prepareDeleteIfExists("b", 2)));
+    PreparedStatement preparedStatement = mock(PreparedStatement.class);
+    when(preparedStatement.executeUpdate()).thenReturn(2);
+
+    // Act
+    int actual = query.execute(preparedStatement);
+
+    // Assert
+    assertThat(actual).isEqualTo(2);
+    InOrder inOrder = inOrder(preparedStatement);
+    inOrder.verify(preparedStatement).executeUpdate();
+    inOrder.verifyNoMoreInteractions();
   }
 
   /** Returns a put that sets v1 and v2 if v2 is greater than the given value. */
@@ -221,9 +414,14 @@ class MutationWithArraysQueryTest {
   }
 
   private static Delete prepareDeleteIfExists(String partitionKey, int clusteringKey) {
+    return prepareDeleteIfExists(TABLE, partitionKey, clusteringKey);
+  }
+
+  private static Delete prepareDeleteIfExists(
+      String table, String partitionKey, int clusteringKey) {
     return Delete.newBuilder()
         .namespace(NAMESPACE)
-        .table(TABLE)
+        .table(table)
         .partitionKey(Key.ofText("pk", partitionKey))
         .clusteringKey(Key.ofInt("ck", clusteringKey))
         .condition(ConditionBuilder.deleteIfExists())

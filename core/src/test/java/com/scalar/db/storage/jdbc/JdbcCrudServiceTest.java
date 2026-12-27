@@ -1632,6 +1632,236 @@ public class JdbcCrudServiceTest {
 
   @Test
   public void
+      mutate_withMultipleConditionalPuts_whenMultiRowUpdateAndDeleteSupported_shouldUpdateAllInOne()
+          throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = new RdbEngineMysql();
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeUpdate()).thenReturn(2);
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(preparePutIfExists("val1"), preparePutIfExists("val2")), connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    verify(connection)
+        .prepareStatement(
+            "/*client prepare*/UPDATE (SELECT ? AS `p1`,? AS `p2` UNION ALL SELECT ?,?) t2"
+                + " STRAIGHT_JOIN `ns`.`tbl` t1 FORCE INDEX (PRIMARY)"
+                + " ON t1.`p1`=t2.`p2` SET t1.`v1`=t2.`p1`");
+    InOrder inOrder = inOrder(preparedStatement);
+    inOrder.verify(preparedStatement).setString(1, "val");
+    inOrder.verify(preparedStatement).setString(2, "val1");
+    inOrder.verify(preparedStatement).setString(3, "val");
+    inOrder.verify(preparedStatement).setString(4, "val2");
+    inOrder.verify(preparedStatement).executeUpdate();
+    verify(preparedStatement, never()).executeBatch();
+  }
+
+  @Test
+  public void
+      mutate_withMultipleConditionalDeletes_whenMultiRowUpdateAndDeleteSupported_shouldDeleteAllInOne()
+          throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = new RdbEngineMysql();
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeUpdate()).thenReturn(2);
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(prepareDeleteIfExists("val1"), prepareDeleteIfExists("val2")),
+                connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    verify(connection)
+        .prepareStatement(
+            "/*client prepare*/DELETE `ns`.`tbl` FROM (SELECT ? AS `p1` UNION ALL SELECT ?) t2"
+                + " STRAIGHT_JOIN `ns`.`tbl` FORCE INDEX (PRIMARY)"
+                + " ON `ns`.`tbl`.`p1`=t2.`p1`");
+    verify(preparedStatement).executeUpdate();
+    verify(preparedStatement, never()).executeBatch();
+  }
+
+  @Test
+  public void mutate_withMultiRowUpdateAndDelete_whenRecordsExceedMaxRows_shouldSplitStatements()
+      throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = spy(new RdbEngineMysql());
+    doReturn(2).when(engine).getMaxRowsOfMultiRowUpdateAndDelete(2);
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeUpdate()).thenReturn(2, 1);
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(
+                    preparePutIfExists("val1"),
+                    preparePutIfExists("val2"),
+                    preparePutIfExists("val3")),
+                connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    InOrder inOrder = inOrder(connection);
+    inOrder
+        .verify(connection)
+        .prepareStatement(
+            "/*client prepare*/UPDATE (SELECT ? AS `p1`,? AS `p2` UNION ALL SELECT ?,?) t2"
+                + " STRAIGHT_JOIN `ns`.`tbl` t1 FORCE INDEX (PRIMARY)"
+                + " ON t1.`p1`=t2.`p2` SET t1.`v1`=t2.`p1`");
+    inOrder
+        .verify(connection)
+        .prepareStatement(
+            "/*client prepare*/UPDATE (SELECT ? AS `p1`,? AS `p2`) t2"
+                + " STRAIGHT_JOIN `ns`.`tbl` t1 FORCE INDEX (PRIMARY)"
+                + " ON t1.`p1`=t2.`p2` SET t1.`v1`=t2.`p1`");
+    verify(preparedStatement, times(2)).executeUpdate();
+  }
+
+  @Test
+  public void mutate_withMultiRowUpdateAndDelete_whenTextsExceedMaxLength_shouldSplitStatements()
+      throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = spy(new RdbEngineMysql());
+    // Each record has "val" and "valN", which are 7 characters in total
+    doReturn(15).when(engine).getMaxTextAndBlobLengthOfMultiRowUpdateAndDelete();
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeUpdate()).thenReturn(2, 1);
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(
+                    preparePutIfExists("val1"),
+                    preparePutIfExists("val2"),
+                    preparePutIfExists("val3")),
+                connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    InOrder inOrder = inOrder(connection);
+    inOrder
+        .verify(connection)
+        .prepareStatement(
+            "/*client prepare*/UPDATE (SELECT ? AS `p1`,? AS `p2` UNION ALL SELECT ?,?) t2"
+                + " STRAIGHT_JOIN `ns`.`tbl` t1 FORCE INDEX (PRIMARY)"
+                + " ON t1.`p1`=t2.`p2` SET t1.`v1`=t2.`p1`");
+    inOrder
+        .verify(connection)
+        .prepareStatement(
+            "/*client prepare*/UPDATE (SELECT ? AS `p1`,? AS `p2`) t2"
+                + " STRAIGHT_JOIN `ns`.`tbl` t1 FORCE INDEX (PRIMARY)"
+                + " ON t1.`p1`=t2.`p2` SET t1.`v1`=t2.`p1`");
+    verify(preparedStatement, times(2)).executeUpdate();
+  }
+
+  @Test
+  public void
+      mutate_withSplitMultiRowUpdateAndDelete_whenFirstStatementUpdatesFewerRecords_shouldReturnFalse()
+          throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = spy(new RdbEngineMysql());
+    doReturn(2).when(engine).getMaxRowsOfMultiRowUpdateAndDelete(2);
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeUpdate()).thenReturn(1);
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(
+                    preparePutIfExists("val1"),
+                    preparePutIfExists("val2"),
+                    preparePutIfExists("val3")),
+                connection);
+
+    // Assert
+    assertThat(ret).isFalse();
+    verify(preparedStatement).executeUpdate();
+  }
+
+  @Test
+  public void
+      mutate_withMultipleConditionalPuts_whenMaxRowsOfMultiRowUpdateAndDeleteIsOne_shouldExecuteBatch()
+          throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = spy(new RdbEngineMysql());
+    doReturn(1).when(engine).getMaxRowsOfMultiRowUpdateAndDelete(2);
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeBatch()).thenReturn(new int[] {1, 1});
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(preparePutIfExists("val1"), preparePutIfExists("val2")), connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    verify(connection).prepareStatement("UPDATE `ns`.`tbl` SET `v1`=? WHERE `p1`=?");
+    verify(preparedStatement, times(2)).addBatch();
+    verify(preparedStatement).executeBatch();
+    verify(preparedStatement, never()).executeUpdate();
+  }
+
+  @Test
+  public void
+      mutate_withMultipleConditionalPuts_whenComparisonWithKeyInSubqueryNotSupported_shouldExecuteBatch()
+          throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = new RdbEngineMariaDB();
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeBatch()).thenReturn(new int[] {1, 1});
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(preparePutIfExists("val1"), preparePutIfExists("val\u00e9")),
+                connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    verify(connection).prepareStatement("UPDATE `ns`.`tbl` SET `v1`=? WHERE `p1`=?");
+    verify(preparedStatement, times(2)).addBatch();
+    verify(preparedStatement).executeBatch();
+    verify(preparedStatement, never()).executeUpdate();
+  }
+
+  @Test
+  public void
+      mutate_withMultipleConditionalPuts_whenComparisonWithConditionValueInSubqueryNotSupported_shouldExecuteBatch()
+          throws Exception {
+    // Arrange
+    RdbEngineStrategy engine = new RdbEngineMariaDB();
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeBatch()).thenReturn(new int[] {1, 1});
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(engine)
+            .mutate(
+                Arrays.asList(preparePutIf("val1", "a"), preparePutIf("val2", "\u00e9")),
+                connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    verify(connection).prepareStatement("UPDATE `ns`.`tbl` SET `v1`=? WHERE `p1`=? AND `v1`=?");
+    verify(preparedStatement, times(2)).addBatch();
+    verify(preparedStatement).executeBatch();
+    verify(preparedStatement, never()).executeUpdate();
+  }
+
+  @Test
+  public void
       mutate_withConditionalPutsForSameRecord_whenUpdateAndDeleteWithArraysSupported_shouldExecuteBatch()
           throws Exception {
     // Arrange
@@ -1816,10 +2046,10 @@ public class JdbcCrudServiceTest {
 
   @Test
   public void
-      mutate_withMultipleConditionalPuts_whenMutationsWithArraysNotSupported_shouldExecuteBatch()
+      mutate_withMultipleConditionalPuts_whenMultiRowUpdateAndDeleteNotSupported_shouldExecuteBatch()
           throws Exception {
     // Arrange
-    RdbEngineStrategy engine = new RdbEngineMysql();
+    RdbEngineStrategy engine = new RdbEngineOracle();
     when(connection.prepareStatement(any())).thenReturn(preparedStatement);
     when(preparedStatement.executeBatch()).thenReturn(new int[] {1, 1});
 
@@ -1831,7 +2061,7 @@ public class JdbcCrudServiceTest {
 
     // Assert
     assertThat(ret).isTrue();
-    verify(connection).prepareStatement("UPDATE `ns`.`tbl` SET `v1`=? WHERE `p1`=?");
+    verify(connection).prepareStatement("UPDATE \"ns\".\"tbl\" SET \"v1\"=? WHERE \"p1\"=?");
     verify(preparedStatement, times(2)).addBatch();
     verify(preparedStatement).executeBatch();
     verify(preparedStatement, never()).executeUpdate();
@@ -1868,6 +2098,18 @@ public class JdbcCrudServiceTest {
         .partitionKey(Key.ofText("p1", partitionKey))
         .textValue("v1", "val")
         .condition(ConditionBuilder.putIfExists())
+        .build();
+  }
+
+  private Put preparePutIf(String partitionKey, String expectedValue) {
+    return Put.newBuilder()
+        .namespace(NAMESPACE)
+        .table(TABLE)
+        .partitionKey(Key.ofText("p1", partitionKey))
+        .textValue("v1", "val")
+        .condition(
+            ConditionBuilder.putIf(ConditionBuilder.column("v1").isEqualToText(expectedValue))
+                .build())
         .build();
   }
 

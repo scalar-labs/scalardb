@@ -280,4 +280,10 @@ class RdbEngineTidbTest {
     // Assert
     assertThat(actual).isTrue();
   }
+
+  @Test
+  void getMaxRowsOfMultiRowUpdateAndDelete_ShouldReturnOne() {
+    // Act Assert
+    assertThat(rdbEngineTidb.getMaxRowsOfMultiRowUpdateAndDelete(4)).isEqualTo(1);
+  }
 }

@@ -6,6 +6,9 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.scalar.db.io.FloatColumn;
+import com.scalar.db.io.IntColumn;
+import com.scalar.db.io.TextColumn;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -110,5 +113,23 @@ class RdbEngineMariaDBTest {
 
     // Assert
     assertThat(actual).isEqualTo(TextColumnCollationKind.OTHER_ORDER);
+  }
+
+  @Test
+  void getMaxRowsOfMultiRowUpdateAndDelete_ShouldReturnMoreThanOne() {
+    // Act Assert
+    assertThat(rdbEngine.getMaxRowsOfMultiRowUpdateAndDelete(4)).isEqualTo(1000);
+  }
+
+  @Test
+  void supportsComparisonWithValueInSubquery_ShouldBeFalseForFloatAndTextWithNonAsciiCharacters() {
+    // Act Assert
+    assertThat(rdbEngine.supportsComparisonWithValueInSubquery(TextColumn.of("c", "Zo\u00e9")))
+        .isFalse();
+    assertThat(rdbEngine.supportsComparisonWithValueInSubquery(TextColumn.of("c", "Zoe"))).isTrue();
+    assertThat(rdbEngine.supportsComparisonWithValueInSubquery(TextColumn.ofNull("c"))).isTrue();
+    assertThat(rdbEngine.supportsComparisonWithValueInSubquery(IntColumn.of("c", 1))).isTrue();
+    assertThat(rdbEngine.supportsComparisonWithValueInSubquery(FloatColumn.of("c", 1.1f)))
+        .isFalse();
   }
 }
