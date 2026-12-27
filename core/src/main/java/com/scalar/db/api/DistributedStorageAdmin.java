@@ -257,7 +257,7 @@ public interface DistributedStorageAdmin extends Admin, AutoCloseable {
   Optional<VirtualTableInfo> getVirtualTableInfo(String namespace, String table)
       throws ExecutionException;
 
-  /** Closes connections to the storage. */
+  /** Closes the admin and releases any resources it holds. */
   @Override
   void close();
 }
