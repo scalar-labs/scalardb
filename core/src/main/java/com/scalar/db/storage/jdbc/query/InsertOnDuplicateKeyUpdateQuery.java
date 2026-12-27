@@ -1,5 +1,7 @@
 package com.scalar.db.storage.jdbc.query;
 
+import static com.scalar.db.storage.jdbc.query.QueryUtils.getColumnsAndValuesString;
+
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.io.Column;
 import com.scalar.db.io.Key;
@@ -7,8 +9,6 @@ import com.scalar.db.storage.jdbc.RdbEngineStrategy;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
@@ -54,7 +54,8 @@ public class InsertOnDuplicateKeyUpdateQuery implements UpsertQuery {
     }
     sql.append(rdbEngine.encloseFullTableName(schema, table))
         .append(" ")
-        .append(makeValuesSqlString());
+        .append(
+            getColumnsAndValuesString(partitionKey, clusteringKey, columns.keySet(), rdbEngine));
     if (!columns.isEmpty()) {
       if (useRowAlias) {
         sql.append(" AS ").append(rdbEngine.enclose(rowAlias()));
@@ -62,18 +63,6 @@ public class InsertOnDuplicateKeyUpdateQuery implements UpsertQuery {
       sql.append(" ").append(makeOnDuplicateKeyUpdateSqlString());
     }
     return sql.toString();
-  }
-
-  private String makeValuesSqlString() {
-    List<String> names = new ArrayList<>();
-    partitionKey.getColumns().forEach(v -> names.add(v.getName()));
-    clusteringKey.ifPresent(k -> k.getColumns().forEach(v -> names.add(v.getName())));
-    names.addAll(columns.keySet());
-    return "("
-        + names.stream().map(rdbEngine::enclose).collect(Collectors.joining(","))
-        + ") VALUES ("
-        + names.stream().map(n -> "?").collect(Collectors.joining(","))
-        + ")";
   }
 
   // MySQL rejects a row alias equal to the table name.

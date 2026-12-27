@@ -5,8 +5,10 @@ import com.scalar.db.api.TableMetadata;
 import com.scalar.db.io.Key;
 import com.scalar.db.storage.jdbc.RdbEngineStrategy;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 final class QueryUtils {
 
@@ -64,6 +66,26 @@ final class QueryUtils {
             conditions.add(
                 getConditionString(c.getColumn().getName(), c.getOperator(), rdbEngine)));
     return String.join(" AND ", conditions);
+  }
+
+  /**
+   * Returns the names of the primary key columns and the other columns, followed by a placeholder
+   * for each of them, such as {@code ("pk","ck","v1") VALUES (?,?,?)}.
+   */
+  static String getColumnsAndValuesString(
+      Key partitionKey,
+      Optional<Key> clusteringKey,
+      Collection<String> otherColumnNames,
+      RdbEngineStrategy rdbEngine) {
+    List<String> names = new ArrayList<>();
+    partitionKey.getColumns().forEach(v -> names.add(v.getName()));
+    clusteringKey.ifPresent(k -> k.getColumns().forEach(v -> names.add(v.getName())));
+    names.addAll(otherColumnNames);
+    return "("
+        + names.stream().map(rdbEngine::enclose).collect(Collectors.joining(","))
+        + ") VALUES ("
+        + names.stream().map(n -> "?").collect(Collectors.joining(","))
+        + ")";
   }
 
   static String getSelfAssignmentColumnName(TableMetadata tableMetadata) {
