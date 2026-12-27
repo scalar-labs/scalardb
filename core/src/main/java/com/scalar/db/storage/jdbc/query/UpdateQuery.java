@@ -70,29 +70,19 @@ public class UpdateQuery implements Query {
     PreparedStatementBinder binder =
         new PreparedStatementBinder(preparedStatement, tableMetadata, rdbEngine);
 
-    for (Column<?> column : columns.values()) {
-      column.accept(binder);
-      binder.throwSQLExceptionIfOccurred();
-    }
+    binder.bind(columns.values());
 
-    for (Column<?> column : partitionKey.getColumns()) {
-      column.accept(binder);
-      binder.throwSQLExceptionIfOccurred();
-    }
+    binder.bind(partitionKey.getColumns());
 
     if (clusteringKey.isPresent()) {
-      for (Column<?> column : clusteringKey.get().getColumns()) {
-        column.accept(binder);
-        binder.throwSQLExceptionIfOccurred();
-      }
+      binder.bind(clusteringKey.get().getColumns());
     }
 
     for (ConditionalExpression condition : otherConditions) {
       // no need to bind for 'is null' and 'is not null' conditions
       if (condition.getOperator() != Operator.IS_NULL
           && condition.getOperator() != Operator.IS_NOT_NULL) {
-        condition.getColumn().accept(binder);
-        binder.throwSQLExceptionIfOccurred();
+        binder.bind(condition.getColumn());
       }
     }
   }

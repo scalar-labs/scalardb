@@ -68,10 +68,7 @@ public class InsertQuery implements Query {
   public void bind(PreparedStatement preparedStatement) throws SQLException {
     PreparedStatementBinder binder = createBinder(preparedStatement);
     for (List<Column<?>> row : rows) {
-      for (Column<?> column : row) {
-        column.accept(binder);
-        binder.throwSQLExceptionIfOccurred();
-      }
+      binder.bind(row);
     }
   }
 

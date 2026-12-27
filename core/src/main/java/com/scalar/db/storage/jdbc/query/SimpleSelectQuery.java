@@ -229,34 +229,23 @@ public class SimpleSelectQuery implements SelectQuery {
     PreparedStatementBinder binder =
         new PreparedStatementBinder(preparedStatement, tableMetadata, rdbEngine);
     if (partitionKey.isPresent()) {
-      for (Column<?> column : partitionKey.get().getColumns()) {
-        column.accept(binder);
-        binder.throwSQLExceptionIfOccurred();
-      }
+      binder.bind(partitionKey.get().getColumns());
     }
 
     if (clusteringKey.isPresent()) {
-      for (Column<?> column : clusteringKey.get().getColumns()) {
-        column.accept(binder);
-        binder.throwSQLExceptionIfOccurred();
-      }
+      binder.bind(clusteringKey.get().getColumns());
     }
 
     if (commonClusteringKey.isPresent()) {
-      for (Column<?> column : commonClusteringKey.get().getColumns()) {
-        column.accept(binder);
-        binder.throwSQLExceptionIfOccurred();
-      }
+      binder.bind(commonClusteringKey.get().getColumns());
     }
 
     if (startColumn.isPresent()) {
-      startColumn.get().accept(binder);
-      binder.throwSQLExceptionIfOccurred();
+      binder.bind(startColumn.get());
     }
 
     if (endColumn.isPresent()) {
-      endColumn.get().accept(binder);
-      binder.throwSQLExceptionIfOccurred();
+      binder.bind(endColumn.get());
     }
 
     bind(conjunctions.getCommonConditions(), binder);
@@ -276,16 +265,14 @@ public class SimpleSelectQuery implements SelectQuery {
                 .collect(Collectors.toList()));
       } else if (alternatives.size() > 1) {
         for (ConditionalExpression alternative : alternatives) {
-          alternative.getColumn().accept(binder);
-          binder.throwSQLExceptionIfOccurred();
+          binder.bind(alternative.getColumn());
         }
       } else if (condition.getOperator().equals(Operator.LIKE)
           || condition.getOperator().equals(Operator.NOT_LIKE)) {
         binder.bindLikeClause((LikeExpression) condition);
       } else if (!condition.getColumn().hasNullValue()) {
-        condition.getColumn().accept(binder);
+        binder.bind(condition.getColumn());
       }
-      binder.throwSQLExceptionIfOccurred();
     }
   }
 }

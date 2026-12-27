@@ -5,7 +5,6 @@ import static com.scalar.db.storage.jdbc.query.QueryUtils.getPrimaryKeyAndCondit
 import com.scalar.db.api.ConditionalExpression;
 import com.scalar.db.api.ConditionalExpression.Operator;
 import com.scalar.db.api.TableMetadata;
-import com.scalar.db.io.Column;
 import com.scalar.db.io.Key;
 import com.scalar.db.storage.jdbc.RdbEngineStrategy;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
@@ -50,24 +49,17 @@ public class DeleteQuery implements Query {
     PreparedStatementBinder binder =
         new PreparedStatementBinder(preparedStatement, tableMetadata, rdbEngine);
 
-    for (Column<?> column : partitionKey.getColumns()) {
-      column.accept(binder);
-      binder.throwSQLExceptionIfOccurred();
-    }
+    binder.bind(partitionKey.getColumns());
 
     if (clusteringKey.isPresent()) {
-      for (Column<?> column : clusteringKey.get().getColumns()) {
-        column.accept(binder);
-        binder.throwSQLExceptionIfOccurred();
-      }
+      binder.bind(clusteringKey.get().getColumns());
     }
 
     for (ConditionalExpression condition : otherConditions) {
       // no need to bind for 'is null' and 'is not null' conditions
       if (condition.getOperator() != Operator.IS_NULL
           && condition.getOperator() != Operator.IS_NOT_NULL) {
-        condition.getColumn().accept(binder);
-        binder.throwSQLExceptionIfOccurred();
+        binder.bind(condition.getColumn());
       }
     }
   }

@@ -97,7 +97,6 @@ public class MutationWithArraysQuery implements Query {
         valuesOfParameter.add(row.get(i));
       }
       binder.bindArrayForMutations(valuesOfParameter);
-      binder.throwSQLExceptionIfOccurred();
     }
   }
 
