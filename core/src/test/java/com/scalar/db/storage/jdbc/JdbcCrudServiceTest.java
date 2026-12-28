@@ -6,6 +6,8 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anySet;
+import static org.mockito.ArgumentMatchers.startsWith;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -38,6 +40,7 @@ import java.util.Arrays;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
@@ -868,5 +871,230 @@ public class JdbcCrudServiceTest {
     assertThat(ret).isTrue();
     verify(preparedStatement, times(4)).addBatch();
     verify(preparedStatement, times(2)).executeBatch(); // Two separate batches
+  }
+
+  @Test
+  public void mutate_withMutationsHavingSameSql_shouldExecuteThemInOrderOfKeys() throws Exception {
+    // Arrange
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeBatch()).thenReturn(new int[] {1, 1, 1});
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(new RdbEngineMysql())
+            .mutate(
+                Arrays.asList(preparePut("val3"), preparePut("val1"), preparePut("val2")),
+                connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    InOrder inOrder = inOrder(preparedStatement);
+    inOrder.verify(preparedStatement).setString(1, "val1");
+    inOrder.verify(preparedStatement).addBatch();
+    inOrder.verify(preparedStatement).setString(1, "val2");
+    inOrder.verify(preparedStatement).addBatch();
+    inOrder.verify(preparedStatement).setString(1, "val3");
+    inOrder.verify(preparedStatement).addBatch();
+    inOrder.verify(preparedStatement).executeBatch();
+  }
+
+  @Test
+  public void
+      mutate_withMutationsHavingSameSqlAndClusteringKeys_shouldExecuteThemInOrderOfPartitionKeysAndThenClusteringKeys()
+          throws Exception {
+    // Arrange
+    when(tableMetadataManager.getTableMetadata(any(Operation.class)))
+        .thenReturn(
+            TableMetadata.newBuilder()
+                .addColumn("p1", DataType.TEXT)
+                .addColumn("c1", DataType.TEXT)
+                .addColumn("v1", DataType.TEXT)
+                .addPartitionKey("p1")
+                .addClusteringKey("c1")
+                .build());
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeBatch()).thenReturn(new int[] {1, 1, 1});
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(new RdbEngineMysql())
+            .mutate(
+                Arrays.asList(
+                    prepareDelete("p-b", "c-a"),
+                    prepareDelete("p-a", "c-b"),
+                    prepareDelete("p-a", "c-a")),
+                connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    verify(connection).prepareStatement("DELETE FROM `ns`.`tbl` WHERE `p1`=? AND `c1`=?");
+    InOrder inOrder = inOrder(preparedStatement);
+    inOrder.verify(preparedStatement).setString(1, "p-a");
+    inOrder.verify(preparedStatement).setString(2, "c-a");
+    inOrder.verify(preparedStatement).addBatch();
+    inOrder.verify(preparedStatement).setString(1, "p-a");
+    inOrder.verify(preparedStatement).setString(2, "c-b");
+    inOrder.verify(preparedStatement).addBatch();
+    inOrder.verify(preparedStatement).setString(1, "p-b");
+    inOrder.verify(preparedStatement).setString(2, "c-a");
+    inOrder.verify(preparedStatement).addBatch();
+    inOrder.verify(preparedStatement).executeBatch();
+  }
+
+  @Test
+  public void mutate_withMutationsHavingDifferentSqls_shouldExecuteThemInOrderOfKeys()
+      throws Exception {
+    // Arrange
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeUpdate()).thenReturn(1);
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(new RdbEngineMysql())
+            .mutate(
+                Arrays.asList(preparePut("val3"), prepareDelete("val2"), preparePut("val1")),
+                connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    InOrder inOrder = inOrder(connection, preparedStatement);
+    inOrder.verify(connection).prepareStatement(startsWith("INSERT INTO `ns`.`tbl`"));
+    inOrder.verify(preparedStatement).setString(1, "val1");
+    inOrder.verify(preparedStatement).executeUpdate();
+    inOrder.verify(connection).prepareStatement("DELETE FROM `ns`.`tbl` WHERE `p1`=?");
+    inOrder.verify(preparedStatement).setString(1, "val2");
+    inOrder.verify(preparedStatement).executeUpdate();
+    inOrder.verify(connection).prepareStatement(startsWith("INSERT INTO `ns`.`tbl`"));
+    inOrder.verify(preparedStatement).setString(1, "val3");
+    inOrder.verify(preparedStatement).executeUpdate();
+    verify(preparedStatement, never()).executeBatch();
+  }
+
+  @Test
+  public void mutate_withMutationsForDifferentTables_shouldExecuteThemInOrderOfTables()
+      throws Exception {
+    // Arrange
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeUpdate()).thenReturn(1);
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(new RdbEngineMysql())
+            .mutate(
+                Arrays.asList(
+                    prepareDeleteFor("ns2", "tbl1", "val1"),
+                    prepareDeleteFor("ns1", "tbl2", "val1"),
+                    prepareDeleteFor("ns1", "tbl1", "val2")),
+                connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    InOrder inOrder = inOrder(connection);
+    inOrder.verify(connection).prepareStatement("DELETE FROM `ns1`.`tbl1` WHERE `p1`=?");
+    inOrder.verify(connection).prepareStatement("DELETE FROM `ns1`.`tbl2` WHERE `p1`=?");
+    inOrder.verify(connection).prepareStatement("DELETE FROM `ns2`.`tbl1` WHERE `p1`=?");
+  }
+
+  @Test
+  public void mutate_withPutIfNotExistsAndPutIfExists_shouldExecuteThemInOrderOfKeys()
+      throws Exception {
+    // Arrange
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeUpdate()).thenReturn(1);
+    Put putIfExists =
+        Put.newBuilder()
+            .namespace(NAMESPACE)
+            .table(TABLE)
+            .partitionKey(Key.ofText("p1", "val2"))
+            .textValue("v1", "val")
+            .condition(ConditionBuilder.putIfExists())
+            .build();
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(new RdbEngineMysql())
+            .mutate(Arrays.asList(putIfExists, preparePutIfNotExists("val1")), connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    InOrder inOrder = inOrder(connection);
+    inOrder.verify(connection).prepareStatement("INSERT INTO `ns`.`tbl` (`p1`,`v1`) VALUES (?,?)");
+    inOrder.verify(connection).prepareStatement(startsWith("UPDATE `ns`.`tbl`"));
+  }
+
+  @Test
+  public void mutate_withMultiplePutIfNotExists_shouldInsertThemInOrderOfKeys() throws Exception {
+    // Arrange
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeUpdate()).thenReturn(1);
+
+    // Act
+    boolean ret =
+        createJdbcCrudService(new RdbEngineMysql())
+            .mutate(
+                Arrays.asList(
+                    preparePutIfNotExists("val3"),
+                    preparePutIfNotExists("val1"),
+                    preparePutIfNotExists("val2")),
+                connection);
+
+    // Assert
+    assertThat(ret).isTrue();
+    InOrder inOrder = inOrder(preparedStatement);
+    inOrder.verify(preparedStatement).setString(1, "val1");
+    inOrder.verify(preparedStatement).executeUpdate();
+    inOrder.verify(preparedStatement).setString(1, "val2");
+    inOrder.verify(preparedStatement).executeUpdate();
+    inOrder.verify(preparedStatement).setString(1, "val3");
+    inOrder.verify(preparedStatement).executeUpdate();
+  }
+
+  private JdbcCrudService createJdbcCrudService(RdbEngineStrategy engine) {
+    return new JdbcCrudService(
+        tableMetadataManager, operationChecker, engine, new QueryBuilder(engine), SCAN_FETCH_SIZE);
+  }
+
+  private Put preparePut(String partitionKey) {
+    return Put.newBuilder()
+        .namespace(NAMESPACE)
+        .table(TABLE)
+        .partitionKey(Key.ofText("p1", partitionKey))
+        .textValue("v1", "val")
+        .build();
+  }
+
+  private Put preparePutIfNotExists(String partitionKey) {
+    return Put.newBuilder()
+        .namespace(NAMESPACE)
+        .table(TABLE)
+        .partitionKey(Key.ofText("p1", partitionKey))
+        .textValue("v1", "val")
+        .condition(ConditionBuilder.putIfNotExists())
+        .build();
+  }
+
+  private Delete prepareDeleteFor(String namespace, String table, String partitionKey) {
+    return Delete.newBuilder()
+        .namespace(namespace)
+        .table(table)
+        .partitionKey(Key.ofText("p1", partitionKey))
+        .build();
+  }
+
+  private Delete prepareDelete(String partitionKey) {
+    return Delete.newBuilder()
+        .namespace(NAMESPACE)
+        .table(TABLE)
+        .partitionKey(Key.ofText("p1", partitionKey))
+        .build();
+  }
+
+  private Delete prepareDelete(String partitionKey, String clusteringKey) {
+    return Delete.newBuilder()
+        .namespace(NAMESPACE)
+        .table(TABLE)
+        .partitionKey(Key.ofText("p1", partitionKey))
+        .clusteringKey(Key.ofText("c1", clusteringKey))
+        .build();
   }
 }

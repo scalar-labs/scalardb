@@ -16,6 +16,7 @@ import com.scalar.db.common.CoreError;
 import com.scalar.db.common.TableMetadataManager;
 import com.scalar.db.common.checker.OperationChecker;
 import com.scalar.db.exception.storage.ExecutionException;
+import com.scalar.db.io.Key;
 import com.scalar.db.storage.jdbc.query.Query;
 import com.scalar.db.storage.jdbc.query.QueryBuilder;
 import com.scalar.db.storage.jdbc.query.SelectQuery;
@@ -25,9 +26,8 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.Comparator;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import javax.annotation.concurrent.ThreadSafe;
@@ -40,6 +40,14 @@ import javax.annotation.concurrent.ThreadSafe;
 @SuppressFBWarnings("OBL_UNSATISFIED_OBLIGATION")
 @ThreadSafe
 public class JdbcCrudService {
+
+  private static final Comparator<Mutation> RECORD_ORDER =
+      Comparator.<Mutation, String>comparing(m -> m.forNamespace().get())
+          .thenComparing(m -> m.forTable().get())
+          .thenComparing(Mutation::getPartitionKey)
+          .thenComparing(
+              m -> m.getClusteringKey().orElse(null),
+              Comparator.nullsFirst(Comparator.<Key>naturalOrder()));
 
   private final TableMetadataManager tableMetadataManager;
   private final OperationChecker operationChecker;
@@ -210,28 +218,40 @@ public class JdbcCrudService {
       return executeSingleMutation(mutations.get(0), connection);
     }
 
-    // Group queries by SQL for batching
-    Map<String, List<Query>> batchableGroups = new LinkedHashMap<>();
-    List<Query> nonBatchable = new ArrayList<>();
-    for (Mutation mutation : mutations) {
+    // Execute the mutations in the order of their records, so that callers that write the same
+    // records lock them in the same order. Only consecutive mutations with the same SQL are grouped
+    // for batching, because grouping the others would make the order depend on the SQL
+    List<Mutation> sortedMutations = new ArrayList<>(mutations);
+    sortedMutations.sort(RECORD_ORDER);
+    List<List<Query>> groups = new ArrayList<>();
+    String lastSql = null;
+    for (Mutation mutation : sortedMutations) {
       TableMetadata tableMetadata = tableMetadataManager.getTableMetadata(mutation);
       Query query = buildMutationQuery(mutation, tableMetadata);
-      if (isBatchable(query)) {
-        batchableGroups.computeIfAbsent(query.sql(), k -> new ArrayList<>()).add(query);
-      } else {
-        nonBatchable.add(query);
+      String sql = query.sql();
+      if (!sql.equals(lastSql)) {
+        groups.add(new ArrayList<>());
+        lastSql = sql;
       }
+      groups.get(groups.size() - 1).add(query);
     }
 
-    // Execute batchable groups
-    for (Map.Entry<String, List<Query>> entry : batchableGroups.entrySet()) {
-      if (!executeBatch(entry.getKey(), entry.getValue(), connection)) {
+    for (List<Query> group : groups) {
+      if (!executeGroup(group, connection)) {
         return false;
       }
     }
 
-    // Execute non-batchable queries individually
-    for (Query query : nonBatchable) {
+    return true;
+  }
+
+  private boolean executeGroup(List<Query> queries, Connection connection) throws SQLException {
+    // The queries have the same SQL, so either all or none of them are batchable
+    if (isBatchable(queries.get(0))) {
+      return executeBatch(queries, connection);
+    }
+
+    for (Query query : queries) {
       if (!executeSingleMutationQuery(query, connection)) {
         return false;
       }
@@ -248,13 +268,12 @@ public class JdbcCrudService {
     return true;
   }
 
-  private boolean executeBatch(String sql, List<Query> queries, Connection connection)
-      throws SQLException {
+  private boolean executeBatch(List<Query> queries, Connection connection) throws SQLException {
     if (queries.size() == 1) {
       return executeSingleMutationQuery(queries.get(0), connection);
     }
 
-    try (PreparedStatement preparedStatement = connection.prepareStatement(sql)) {
+    try (PreparedStatement preparedStatement = connection.prepareStatement(queries.get(0).sql())) {
       for (Query query : queries) {
         query.bind(preparedStatement);
         preparedStatement.addBatch();
