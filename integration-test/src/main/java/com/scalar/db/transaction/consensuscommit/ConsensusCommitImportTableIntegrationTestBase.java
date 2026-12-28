@@ -146,6 +146,7 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
             tableMetadataManager,
             consensusCommitConfig.isIncludeMetadataEnabled(),
             consensusCommitConfig.isIndexEventuallyConsistentReadEnabled(),
+            databaseConfig.getScanFetchSize(),
             parallelExecutor);
     CommitHandler commit =
         spy(createCommitHandler(tableMetadataManager, groupCommitter, onePhaseCommitEnabled));
