@@ -17,9 +17,11 @@ import com.scalar.db.api.Upsert;
 import com.scalar.db.exception.transaction.CrudConflictException;
 import com.scalar.db.exception.transaction.CrudException;
 import com.scalar.db.exception.transaction.TransactionNotFoundException;
+import com.scalar.db.util.ScalarDbUtils;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.List;
 import java.util.Optional;
+import javax.annotation.Nullable;
 import javax.annotation.concurrent.NotThreadSafe;
 
 /**
@@ -36,21 +38,27 @@ import javax.annotation.concurrent.NotThreadSafe;
  * #end(BranchTransaction.Status)}. The state of the branch itself is managed by {@link
  * StateManagedBranchTransaction}.
  *
- * <p>Operations must be fully qualified with their namespace and table; this handle carries no
- * default target. See {@link TwoPhaseCommitBackedGlobalTransactionManager} for how the participant
- * is wired and the branch is begun.
+ * <p>An operation that doesn't specify its namespace uses the default namespace given to this
+ * branch. An operation without a table, or without a namespace when there is no default one, is
+ * rejected with {@link IllegalArgumentException} and doesn't reach the participant. See {@link
+ * TwoPhaseCommitBackedGlobalTransactionManager} for how the participant is wired and the branch is
+ * begun.
  */
 @NotThreadSafe
 public class TwoPhaseCommitBackedBranchTransaction implements BranchTransaction {
 
   private final TwoPhaseCommitParticipant participant;
   private final String transactionId;
+  @Nullable private final String defaultNamespaceName;
 
   @SuppressFBWarnings("EI_EXPOSE_REP2")
   public TwoPhaseCommitBackedBranchTransaction(
-      TwoPhaseCommitParticipant participant, String transactionId) {
+      TwoPhaseCommitParticipant participant,
+      String transactionId,
+      @Nullable String defaultNamespaceName) {
     this.participant = participant;
     this.transactionId = transactionId;
+    this.defaultNamespaceName = defaultNamespaceName;
   }
 
   @Override
@@ -67,69 +75,69 @@ public class TwoPhaseCommitBackedBranchTransaction implements BranchTransaction 
 
   @Override
   public Optional<Result> get(Get get) throws CrudException {
-    return crud(() -> participant.get(transactionId, get));
+    return crud(() -> participant.get(transactionId, copyAndSetTargetToIfNot(get)));
   }
 
   @Override
   public List<Result> scan(Scan scan) throws CrudException {
-    return crud(() -> participant.scan(transactionId, scan));
+    return crud(() -> participant.scan(transactionId, copyAndSetTargetToIfNot(scan)));
   }
 
   @Override
   public TransactionCrudOperable.Scanner getScanner(Scan scan) throws CrudException {
-    return crud(() -> participant.getScanner(transactionId, scan));
+    return crud(() -> participant.getScanner(transactionId, copyAndSetTargetToIfNot(scan)));
   }
 
   /** @deprecated As of release 3.13.0. Will be removed in release 4.0.0 */
   @Deprecated
   @Override
   public void put(Put put) throws CrudException {
-    crud(() -> participant.put(transactionId, put));
+    crud(() -> participant.put(transactionId, copyAndSetTargetToIfNot(put)));
   }
 
   /** @deprecated As of release 3.13.0. Will be removed in release 4.0.0 */
   @Deprecated
   @Override
   public void put(List<Put> puts) throws CrudException {
-    crud(() -> participant.mutate(transactionId, puts));
+    crud(() -> participant.mutate(transactionId, copyAndSetTargetToIfNot(puts)));
   }
 
   @Override
   public void insert(Insert insert) throws CrudException {
-    crud(() -> participant.insert(transactionId, insert));
+    crud(() -> participant.insert(transactionId, copyAndSetTargetToIfNot(insert)));
   }
 
   @Override
   public void upsert(Upsert upsert) throws CrudException {
-    crud(() -> participant.upsert(transactionId, upsert));
+    crud(() -> participant.upsert(transactionId, copyAndSetTargetToIfNot(upsert)));
   }
 
   @Override
   public void update(Update update) throws CrudException {
-    crud(() -> participant.update(transactionId, update));
+    crud(() -> participant.update(transactionId, copyAndSetTargetToIfNot(update)));
   }
 
   @Override
   public void delete(Delete delete) throws CrudException {
-    crud(() -> participant.delete(transactionId, delete));
+    crud(() -> participant.delete(transactionId, copyAndSetTargetToIfNot(delete)));
   }
 
   /** @deprecated As of release 3.13.0. Will be removed in release 4.0.0 */
   @Deprecated
   @Override
   public void delete(List<Delete> deletes) throws CrudException {
-    crud(() -> participant.mutate(transactionId, deletes));
+    crud(() -> participant.mutate(transactionId, copyAndSetTargetToIfNot(deletes)));
   }
 
   @Override
   public void mutate(List<? extends Mutation> mutations) throws CrudException {
-    crud(() -> participant.mutate(transactionId, mutations));
+    crud(() -> participant.mutate(transactionId, copyAndSetTargetToIfNot(mutations)));
   }
 
   @Override
   public List<CrudOperable.BatchResult> batch(List<? extends Operation> operations)
       throws CrudException {
-    return crud(() -> participant.batch(transactionId, operations));
+    return crud(() -> participant.batch(transactionId, copyAndSetTargetToIfNot(operations)));
   }
 
   @Override
@@ -149,6 +157,18 @@ public class TwoPhaseCommitBackedBranchTransaction implements BranchTransaction 
           e,
           transactionId);
     }
+  }
+
+  @SuppressWarnings("unchecked")
+  private <T extends Operation> T copyAndSetTargetToIfNot(T operation) {
+    return (T)
+        ScalarDbUtils.copyAndSetTargetToIfNot(
+            operation, Optional.ofNullable(defaultNamespaceName), Optional.empty());
+  }
+
+  private <T extends Operation> List<T> copyAndSetTargetToIfNot(List<T> operations) {
+    return ScalarDbUtils.copyAndSetTargetToIfNot(
+        operations, Optional.ofNullable(defaultNamespaceName), Optional.empty());
   }
 
   @FunctionalInterface

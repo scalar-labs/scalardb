@@ -59,8 +59,8 @@ public abstract class TwoPhaseCommitBackedConsensusCommitGlobalTransactionTestBa
     coordinator = factory1.getTwoPhaseCommitCoordinator();
     participant1 = factory1.getTwoPhaseCommitParticipant();
     participant2 = factory2.getTwoPhaseCommitParticipant();
-    manager1 = new TwoPhaseCommitBackedGlobalTransactionManager(coordinator, participant1);
-    manager2 = new TwoPhaseCommitBackedGlobalTransactionManager(coordinator, participant2);
+    manager1 = new TwoPhaseCommitBackedGlobalTransactionManager(coordinator, participant1, null);
+    manager2 = new TwoPhaseCommitBackedGlobalTransactionManager(coordinator, participant2, null);
   }
 
   @Override
@@ -146,7 +146,7 @@ public abstract class TwoPhaseCommitBackedConsensusCommitGlobalTransactionTestBa
     TwoPhaseCommitFactory factory = TwoPhaseCommitFactory.create(properties);
     try (TwoPhaseCommitBackedGlobalTransactionManager shortExpirationManager =
         new TwoPhaseCommitBackedGlobalTransactionManager(
-            factory.getTwoPhaseCommitCoordinator(), factory.getTwoPhaseCommitParticipant())) {
+            factory.getTwoPhaseCommitCoordinator(), factory.getTwoPhaseCommitParticipant(), null)) {
       // Act: keep issuing CRUD for ~3x the expiration, then commit. Continuous CRUD keeps the
       // participant-side idle timer fresh while the coordinator sees nothing.
       GlobalTransaction global = shortExpirationManager.begin();

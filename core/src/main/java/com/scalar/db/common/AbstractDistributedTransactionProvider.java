@@ -79,6 +79,8 @@ public abstract class AbstractDistributedTransactionProvider
   @Override
   public GlobalTransactionManager createGlobalTransactionManager(DatabaseConfig config) {
     return new TwoPhaseCommitBackedGlobalTransactionManager(
-        createTwoPhaseCommitCoordinator(config), createTwoPhaseCommitParticipant(config));
+        createTwoPhaseCommitCoordinator(config),
+        createTwoPhaseCommitParticipant(config),
+        config.getDefaultNamespaceName().orElse(null));
   }
 }

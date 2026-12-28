@@ -21,6 +21,7 @@ import com.scalar.db.api.TwoPhaseCommitParticipant;
 import com.scalar.db.config.DatabaseConfig;
 import com.scalar.db.io.Key;
 import java.util.Collections;
+import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -206,6 +207,21 @@ class AbstractDistributedTransactionProviderTest {
     verify(rawCoordinator).enlist(eq("tx-1"), captor.capture());
     assertThat(captor.getValue())
         .isInstanceOf(ActiveTransactionManagedTwoPhaseCommitParticipant.class);
+  }
+
+  @Test
+  void createGlobalTransactionManager_WithDefaultNamespace_ShouldApplyItToOperationsOfBranch()
+      throws Exception {
+    when(config.getDefaultNamespaceName()).thenReturn(Optional.of("ns"));
+    GlobalTransactionManager manager = provider.createGlobalTransactionManager(config);
+    BranchTransaction branch = manager.beginBranch("tx-1");
+    Insert withoutNamespace =
+        Insert.newBuilder().table("tbl").partitionKey(Key.ofInt("pk", 1)).build();
+
+    branch.insert(withoutNamespace);
+
+    verify(rawParticipant)
+        .insert("tx-1", Insert.newBuilder(withoutNamespace).namespace("ns").build());
   }
 
   @Test

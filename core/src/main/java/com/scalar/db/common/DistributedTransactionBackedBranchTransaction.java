@@ -30,9 +30,10 @@ import javax.annotation.concurrent.NotThreadSafe;
  * with {@link BranchTransaction.Status#SUCCESS} triggers no backing action. The state of the branch
  * itself is managed by {@link StateManagedBranchTransaction}.
  *
- * <p>Operations must be fully qualified with their namespace and table; this handle carries no
- * default target. See {@link DistributedTransactionBackedGlobalTransactionManager} for how the
- * transaction is wired and the branch is begun.
+ * <p>This handle sets no default target of its own: an operation that doesn't specify its namespace
+ * uses the default namespace of the underlying transaction, if any. See {@link
+ * DistributedTransactionBackedGlobalTransactionManager} for how the transaction is wired and the
+ * branch is begun.
  */
 @NotThreadSafe
 public class DistributedTransactionBackedBranchTransaction implements BranchTransaction {

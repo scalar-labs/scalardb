@@ -36,7 +36,7 @@ class TwoPhaseCommitBackedGlobalTransactionManagerTest {
   }
 
   private TwoPhaseCommitBackedGlobalTransactionManager manager() {
-    return new TwoPhaseCommitBackedGlobalTransactionManager(coordinator, participant);
+    return new TwoPhaseCommitBackedGlobalTransactionManager(coordinator, participant, null);
   }
 
   private static Map<String, String> attrs(String k, String v) {
@@ -100,6 +100,18 @@ class TwoPhaseCommitBackedGlobalTransactionManagerTest {
   }
 
   @Test
+  void beginBranch_WithDefaultNamespace_ShouldApplyItToOperationsOfBranch() throws Exception {
+    TwoPhaseCommitBackedGlobalTransactionManager managerWithDefaultNamespace =
+        new TwoPhaseCommitBackedGlobalTransactionManager(coordinator, participant, "ns");
+    BranchTransaction branch =
+        managerWithDefaultNamespace.beginBranch(TX_ID, Collections.emptyMap());
+
+    branch.get(Get.newBuilder().table("tbl").partitionKey(Key.ofInt("pk", 1)).build());
+
+    verify(participant).get(TX_ID, get());
+  }
+
+  @Test
   void beginBranch_WhenEnlistFails_ShouldPropagateTransactionException() throws Exception {
     // A registration failure other than not-found reaches the caller as-is, not masked as
     // not-found: beginBranch is the surface where non-not-found registration failures propagate.
@@ -113,7 +125,7 @@ class TwoPhaseCommitBackedGlobalTransactionManagerTest {
   @Test
   void beginBranch_WhenParticipantIsNull_ShouldThrowUnsupportedOperationException() {
     TwoPhaseCommitBackedGlobalTransactionManager coordinatorOnlyManager =
-        new TwoPhaseCommitBackedGlobalTransactionManager(coordinator, null);
+        new TwoPhaseCommitBackedGlobalTransactionManager(coordinator, null, null);
 
     assertThatThrownBy(() -> coordinatorOnlyManager.beginBranch(TX_ID, Collections.emptyMap()))
         .isInstanceOf(UnsupportedOperationException.class);
@@ -130,7 +142,7 @@ class TwoPhaseCommitBackedGlobalTransactionManagerTest {
   @Test
   void close_WhenParticipantIsNull_ShouldCloseOnlyCoordinator() {
     TwoPhaseCommitBackedGlobalTransactionManager coordinatorOnlyManager =
-        new TwoPhaseCommitBackedGlobalTransactionManager(coordinator, null);
+        new TwoPhaseCommitBackedGlobalTransactionManager(coordinator, null, null);
 
     coordinatorOnlyManager.close();
 
