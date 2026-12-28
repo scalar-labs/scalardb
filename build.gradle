@@ -49,7 +49,7 @@ subprojects {
         picocliVersion = '4.7.7'
         commonsTextVersion = '1.15.0'
         caffeineVersion = '2.9.3'
-        protobufVersion = '4.37.0'
+        protobufVersion = '4.37.1'
         junitVersion = '5.14.5'
         commonsLangVersion = '3.22.0'
         // jacksonVersion, nettyVersion, bouncycastleJdk18onVersion, and micrometerVersion control
