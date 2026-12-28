@@ -12,6 +12,7 @@ import com.scalar.db.api.Scan;
 import com.scalar.db.api.ScanAll;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.io.DataType;
+import java.sql.BatchUpdateException;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -286,5 +287,33 @@ public class RdbEngineDb2Test {
             new DatabaseTextIssue("ISO8859-1", DatabaseTextIssue.Kind.PARTIAL_CHARACTER_SET),
             new DatabaseTextIssue("UCA400_NO", DatabaseTextIssue.Kind.NON_BINARY_COLLATION));
     verify(connection, times(1)).createStatement();
+  }
+
+  @Test
+  public void isDuplicateKeyError_WithDuplicateKeyErrorInBatch_ShouldReturnTrue() {
+    // Arrange
+    SQLException e = prepareBatchException(new SQLException("duplicate key", "23505", -803));
+
+    // Act Assert
+    assertThat(rdbEngineDb2.isDuplicateKeyError(e)).isTrue();
+    assertThat(rdbEngineDb2.isConflict(e)).isFalse();
+  }
+
+  @Test
+  public void isConflict_WithDeadlockErrorInBatch_ShouldReturnTrue() {
+    // Arrange
+    SQLException e = prepareBatchException(new SQLException("deadlock", "40001", -911));
+
+    // Act Assert
+    assertThat(rdbEngineDb2.isConflict(e)).isTrue();
+    assertThat(rdbEngineDb2.isDuplicateKeyError(e)).isFalse();
+  }
+
+  private SQLException prepareBatchException(SQLException cause) {
+    // The driver reports the failure of a batch with its own error code and chains the errors of
+    // the statements to it
+    BatchUpdateException e = new BatchUpdateException("batch failure", null, -4229, new int[0]);
+    e.setNextException(cause);
+    return e;
   }
 }

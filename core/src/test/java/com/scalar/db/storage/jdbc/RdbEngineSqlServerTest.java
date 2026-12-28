@@ -123,6 +123,15 @@ class RdbEngineSqlServerTest {
   }
 
   @Test
+  void getConnectionProperties_ShouldDisableBulkCopyForBatchInserts() {
+    // Act
+    Map<String, String> properties = rdbEngine.getConnectionProperties(mock(JdbcConfig.class));
+
+    // Assert
+    assertThat(properties).containsEntry("useBulkCopyForBatchInsert", "false");
+  }
+
+  @Test
   void getBinaryTextCollationClause_ShouldReturnBin2Utf8Collation() {
     // Arrange
     RdbEngineStrategy strategy = rdbEngine;
