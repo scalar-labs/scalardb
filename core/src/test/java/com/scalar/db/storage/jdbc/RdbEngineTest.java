@@ -138,16 +138,11 @@ public class RdbEngineTest {
     List<DataType> expected;
     switch (rdbEngineType) {
       case YUGABYTE:
-        expected =
-            Arrays.stream(DataType.values())
-                .filter(dataType -> dataType != DataType.FLOAT && dataType != DataType.DOUBLE)
-                .collect(Collectors.toList());
-        break;
       case MYSQL:
       case MARIADB:
         expected =
             Arrays.stream(DataType.values())
-                .filter(dataType -> dataType != DataType.FLOAT)
+                .filter(dataType -> dataType != DataType.FLOAT && dataType != DataType.DOUBLE)
                 .collect(Collectors.toList());
         break;
       default:
