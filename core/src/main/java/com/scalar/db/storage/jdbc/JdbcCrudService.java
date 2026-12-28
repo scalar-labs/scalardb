@@ -153,6 +153,22 @@ public class JdbcCrudService {
 
   public List<Result> scan(Scan scan, Connection connection)
       throws SQLException, ExecutionException {
+    return scan(scan, connection, 0);
+  }
+
+  /**
+   * Reads at most the specified number of the records of a scan. The query has the limit of the
+   * scan, and the driver stops reading the records when it has read the specified number of them.
+   *
+   * @param scan a scan
+   * @param connection a connection
+   * @param maxRows the maximum number of records to read, or 0 to read all of them
+   * @return the records
+   * @throws SQLException if a database access error occurs
+   * @throws ExecutionException if reading the table metadata fails
+   */
+  public List<Result> scan(Scan scan, Connection connection, int maxRows)
+      throws SQLException, ExecutionException {
     operationChecker.check(scan);
 
     TableMetadata tableMetadata = tableMetadataManager.getTableMetadata(scan);
@@ -160,6 +176,7 @@ public class JdbcCrudService {
     SelectQuery selectQuery = buildSelectQuery(scan, tableMetadata);
     try (PreparedStatement preparedStatement = connection.prepareStatement(selectQuery.sql())) {
       selectQuery.bind(preparedStatement);
+      preparedStatement.setMaxRows(maxRows);
       try (ResultSet resultSet = preparedStatement.executeQuery()) {
         List<Result> ret = new ArrayList<>();
         ResultInterpreter resultInterpreter =

@@ -139,6 +139,17 @@ public final class JdbcUtils {
       hikariConfig.addDataSourceProperty(entry.getKey(), entry.getValue());
     }
 
+    // In a connection pool without autocommit, HikariCP would leave the statement in an open
+    // transaction, which the first transaction on the connection commits or rolls back. A
+    // statement that is set in the HikariCP configuration file runs after that of the engine
+    String connectionInitSql = rdbEngine.getConnectionInitSql();
+    if (connectionInitSql != null && !transactional) {
+      hikariConfig.setConnectionInitSql(
+          hikariConfig.getConnectionInitSql() == null
+              ? connectionInitSql
+              : connectionInitSql + "; " + hikariConfig.getConnectionInitSql());
+    }
+
     return createDataSource(hikariConfig);
   }
 

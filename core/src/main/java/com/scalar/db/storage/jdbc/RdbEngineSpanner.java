@@ -65,6 +65,13 @@ class RdbEngineSpanner extends RdbEnginePostgresql {
   }
 
   @Override
+  @Nullable
+  public String getConnectionInitSql() {
+    // Spanner has no synchronize_seqscans setting
+    return null;
+  }
+
+  @Override
   public boolean supportsComparisonWithArray(DataType dataType) {
     // Spanner doesn't support comparing a FLOAT or DOUBLE column with an array
     return dataType != DataType.FLOAT && dataType != DataType.DOUBLE;

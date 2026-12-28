@@ -4,7 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -18,6 +22,7 @@ import com.scalar.db.api.Mutation;
 import com.scalar.db.api.MutationCondition;
 import com.scalar.db.api.Put;
 import com.scalar.db.api.PutBuilder;
+import com.scalar.db.api.Result;
 import com.scalar.db.api.Scan;
 import com.scalar.db.api.Scanner;
 import com.scalar.db.api.TableMetadata;
@@ -37,6 +42,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -48,6 +54,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
@@ -139,6 +146,8 @@ public class JdbcDatabaseTest {
   public void whenScanOperationExecutedAndScannerClosed_shouldCallJdbcCrudService()
       throws Exception {
     // Arrange
+    when(jdbcCrudService.scan(any(), any(), anyInt()))
+        .thenReturn(createResults(SCAN_FETCH_SIZE + 1));
     when(jdbcCrudService.getScanner(any(), any()))
         .thenReturn(
             new ScannerImpl(resultInterpreter, connection, preparedStatement, resultSet, true));
@@ -156,6 +165,7 @@ public class JdbcDatabaseTest {
     // Assert
     verify(connection).setAutoCommit(false);
     verify(connection).setReadOnly(true);
+    verify(jdbcCrudService).scan(any(), any(), eq(SCAN_FETCH_SIZE + 1));
     verify(jdbcCrudService).getScanner(any(), any());
     verify(connection).commit();
     verify(connection).close();
@@ -166,6 +176,8 @@ public class JdbcDatabaseTest {
       whenScanOperationExecutedAndJdbcCrudServiceThrowsSQLException_shouldThrowExecutionException()
           throws Exception {
     // Arrange
+    when(jdbcCrudService.scan(any(), any(), anyInt()))
+        .thenReturn(createResults(SCAN_FETCH_SIZE + 1));
     when(jdbcCrudService.getScanner(any(), any())).thenThrow(sqlException);
 
     // Act Assert
@@ -192,6 +204,8 @@ public class JdbcDatabaseTest {
       whenScanOperationExecutedAndJdbcCrudServiceThrowsIllegalArgumentException_shouldCloseConnectionAndThrowIllegalArgumentException()
           throws Exception {
     // Arrange
+    when(jdbcCrudService.scan(any(), any(), anyInt()))
+        .thenReturn(createResults(SCAN_FETCH_SIZE + 1));
     Exception cause = new IllegalArgumentException("Table not found");
     // Simulate the table not found scenario.
     when(jdbcCrudService.getScanner(any(), any())).thenThrow(cause);
@@ -216,6 +230,8 @@ public class JdbcDatabaseTest {
       whenScanOperationExecutedAndScannerClosed_SQLExceptionThrownByConnectionCommit_shouldThrowIOException()
           throws Exception {
     // Arrange
+    when(jdbcCrudService.scan(any(), any(), anyInt()))
+        .thenReturn(createResults(SCAN_FETCH_SIZE + 1));
     when(jdbcCrudService.getScanner(any(), any()))
         .thenReturn(
             new ScannerImpl(resultInterpreter, connection, preparedStatement, resultSet, true));
@@ -264,6 +280,7 @@ public class JdbcDatabaseTest {
     // Assert
     verify(connection, never()).setAutoCommit(anyBoolean());
     verify(connection).setReadOnly(true);
+    verify(jdbcCrudService, never()).scan(any(), any(), anyInt());
     verify(jdbcCrudService).getScanner(any(), any());
     verify(connection, never()).commit();
     verify(connection).close();
@@ -274,6 +291,8 @@ public class JdbcDatabaseTest {
       whenScanOperationWithLimitGreaterThanScanFetchSizeExecutedAndScannerClosed_shouldReadInTransaction()
           throws Exception {
     // Arrange
+    when(jdbcCrudService.scan(any(), any(), anyInt()))
+        .thenReturn(createResults(SCAN_FETCH_SIZE + 1));
     when(jdbcCrudService.getScanner(any(), any()))
         .thenReturn(
             new ScannerImpl(resultInterpreter, connection, preparedStatement, resultSet, true));
@@ -292,6 +311,7 @@ public class JdbcDatabaseTest {
     // Assert
     verify(connection).setAutoCommit(false);
     verify(connection).setReadOnly(true);
+    verify(jdbcCrudService).scan(any(), any(), eq(SCAN_FETCH_SIZE + 1));
     verify(jdbcCrudService).getScanner(any(), any());
     verify(connection).commit();
     verify(connection).close();
@@ -321,6 +341,7 @@ public class JdbcDatabaseTest {
     // Assert
     verify(connection).setAutoCommit(false);
     verify(connection).setReadOnly(true);
+    verify(jdbcCrudService, never()).scan(any(), any(), anyInt());
     verify(jdbcCrudService).getScanner(any(), any());
     verify(connection).commit();
     verify(connection).close();
@@ -349,8 +370,175 @@ public class JdbcDatabaseTest {
 
     // Assert
     verify(connection, never()).setAutoCommit(anyBoolean());
+    verify(jdbcCrudService, never()).scan(any(), any(), anyInt());
     verify(jdbcCrudService).getScanner(any(), any());
     verify(connection, never()).commit();
+    verify(connection).close();
+  }
+
+  @Test
+  public void
+      whenScanOperationExecutedAndFirstReadReturnsAtMostScanFetchSizeRecords_shouldReturnRecordsWithoutTransaction()
+          throws Exception {
+    // Arrange
+    List<Result> results = createResults(SCAN_FETCH_SIZE);
+    when(jdbcCrudService.scan(any(), any(), anyInt())).thenReturn(results);
+
+    // Act
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(NAMESPACE)
+            .table(TABLE)
+            .partitionKey(Key.ofText("p1", "val"))
+            .build();
+    Scanner scanner = jdbcDatabase.scan(scan);
+
+    // Assert
+    verify(connection, never()).setAutoCommit(anyBoolean());
+    verify(connection).setReadOnly(true);
+    verify(jdbcCrudService).scan(any(), any(), eq(SCAN_FETCH_SIZE + 1));
+    verify(jdbcCrudService, never()).getScanner(any(), any());
+    verify(connection).close();
+    assertThat(scanner.all()).isEqualTo(results);
+  }
+
+  @Test
+  public void
+      whenScanOperationExecutedAndFirstReadReturnsMoreThanScanFetchSizeRecords_shouldReadScanAgainInTransaction()
+          throws Exception {
+    // Arrange
+    when(jdbcCrudService.scan(any(), any(), anyInt()))
+        .thenReturn(createResults(SCAN_FETCH_SIZE + 1));
+    when(jdbcCrudService.getScanner(any(), any()))
+        .thenReturn(
+            new ScannerImpl(resultInterpreter, connection, preparedStatement, resultSet, true));
+
+    // Act
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(NAMESPACE)
+            .table(TABLE)
+            .partitionKey(Key.ofText("p1", "val"))
+            .build();
+    Scanner scanner = jdbcDatabase.scan(scan);
+    scanner.close();
+
+    // Assert
+    InOrder inOrder = inOrder(connection, jdbcCrudService);
+    inOrder.verify(connection).setReadOnly(true);
+    inOrder.verify(jdbcCrudService).scan(any(), eq(connection), eq(SCAN_FETCH_SIZE + 1));
+    inOrder.verify(connection).setAutoCommit(false);
+    inOrder.verify(jdbcCrudService).getScanner(any(), eq(connection));
+    inOrder.verify(connection).commit();
+    inOrder.verify(connection).close();
+    verify(connection).setReadOnly(true);
+  }
+
+  @Test
+  public void whenScanAllOperationExecutedAndScannerClosed_shouldReadInTransactionWithoutFirstRead()
+      throws Exception {
+    // Arrange
+    when(jdbcCrudService.getScanner(any(), any()))
+        .thenReturn(
+            new ScannerImpl(resultInterpreter, connection, preparedStatement, resultSet, true));
+
+    // Act
+    Scan scan = Scan.newBuilder().namespace(NAMESPACE).table(TABLE).all().build();
+    Scanner scanner = jdbcDatabase.scan(scan);
+    scanner.close();
+
+    // Assert
+    verify(connection).setAutoCommit(false);
+    verify(connection).setReadOnly(true);
+    verify(jdbcCrudService, never()).scan(any(), any(), anyInt());
+    verify(jdbcCrudService).getScanner(any(), any());
+    verify(connection).commit();
+    verify(connection).close();
+  }
+
+  @Test
+  public void
+      whenScanOperationExecutedAndScannerClosed_ScanFetchSizeLessThanOne_shouldReadInTransactionWithoutFirstRead()
+          throws Exception {
+    // Arrange
+    when(databaseConfig.getScanFetchSize()).thenReturn(0);
+    jdbcDatabase = createJdbcDatabase(RdbEngine.POSTGRESQL);
+    when(jdbcCrudService.getScanner(any(), any()))
+        .thenReturn(
+            new ScannerImpl(resultInterpreter, connection, preparedStatement, resultSet, true));
+
+    // Act
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(NAMESPACE)
+            .table(TABLE)
+            .partitionKey(Key.ofText("p1", "val"))
+            .build();
+    Scanner scanner = jdbcDatabase.scan(scan);
+    scanner.close();
+
+    // Assert
+    verify(connection).setAutoCommit(false);
+    verify(connection).setReadOnly(true);
+    verify(jdbcCrudService, never()).scan(any(), any(), anyInt());
+    verify(jdbcCrudService).getScanner(any(), any());
+    verify(connection).commit();
+    verify(connection).close();
+  }
+
+  @Test
+  public void
+      whenScanOperationExecutedAndScannerClosed_ScanFetchSizeIsMaxInt_shouldReadInTransactionWithoutFirstRead()
+          throws Exception {
+    // Arrange
+    when(databaseConfig.getScanFetchSize()).thenReturn(Integer.MAX_VALUE);
+    jdbcDatabase = createJdbcDatabase(RdbEngine.POSTGRESQL);
+    when(jdbcCrudService.getScanner(any(), any()))
+        .thenReturn(
+            new ScannerImpl(resultInterpreter, connection, preparedStatement, resultSet, true));
+
+    // Act
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(NAMESPACE)
+            .table(TABLE)
+            .partitionKey(Key.ofText("p1", "val"))
+            .build();
+    Scanner scanner = jdbcDatabase.scan(scan);
+    scanner.close();
+
+    // Assert
+    verify(connection).setAutoCommit(false);
+    verify(connection).setReadOnly(true);
+    verify(jdbcCrudService, never()).scan(any(), any(), anyInt());
+    verify(jdbcCrudService).getScanner(any(), any());
+    verify(connection).commit();
+    verify(connection).close();
+  }
+
+  @Test
+  public void
+      whenScanOperationExecutedAndFirstReadThrowsSQLException_shouldThrowExecutionExceptionWithoutRollback()
+          throws Exception {
+    // Arrange
+    when(jdbcCrudService.scan(any(), any(), anyInt())).thenThrow(sqlException);
+
+    // Act Assert
+    assertThatThrownBy(
+            () -> {
+              Scan scan =
+                  Scan.newBuilder()
+                      .namespace(NAMESPACE)
+                      .table(TABLE)
+                      .partitionKey(Key.ofText("p1", "val"))
+                      .build();
+              jdbcDatabase.scan(scan);
+            })
+        .isInstanceOf(ExecutionException.class)
+        .hasCause(sqlException);
+    verify(connection, never()).setAutoCommit(anyBoolean());
+    verify(connection).setReadOnly(true);
+    verify(connection, never()).rollback();
     verify(connection).close();
   }
 
@@ -2723,6 +2911,14 @@ public class JdbcDatabaseTest {
         .addClusteringKey("ck1")
         .addClusteringKey("ck2")
         .build();
+  }
+
+  private List<Result> createResults(int count) {
+    List<Result> results = new ArrayList<>(count);
+    for (int i = 0; i < count; i++) {
+      results.add(mock(Result.class));
+    }
+    return results;
   }
 
   private JdbcDatabase createJdbcDatabase(RdbEngine rdbEngine) {

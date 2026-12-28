@@ -557,6 +557,18 @@ class RdbEnginePostgresql extends AbstractRdbEngine {
     return true;
   }
 
+  // With synchronize_seqscans on, a sequential scan of a table larger than a quarter of
+  // shared_buffers starts where another sequential scan of the table is reading, or where one
+  // stopped partway, as a read of only the first records of a query does. Reading the same scan
+  // twice with no changes in between could then return its records in different orders, and a
+  // caller that compares the records of the two reads in order, to check that they have not
+  // changed, would find a difference that does not exist
+  @Override
+  @Nullable
+  public String getConnectionInitSql() {
+    return "SET synchronize_seqscans = off";
+  }
+
   @Override
   public boolean supportsComparisonWithArray(DataType dataType) {
     return true;
