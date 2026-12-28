@@ -261,6 +261,41 @@ public class JdbcCrudServiceTest {
   }
 
   @Test
+  public void whenScanExecuted_withMaxRowsGiven_shouldBuildQueryWithLimitOfScanAndSetMaxRows()
+      throws Exception {
+    // Arrange
+    when(queryBuilder.select(any())).thenReturn(selectQueryBuilder);
+
+    when(selectQueryBuilder.from(any(), any(), any())).thenReturn(selectQueryBuilder);
+    when(selectQueryBuilder.where(any(), any(), anyBoolean(), any(), anyBoolean(), anySet()))
+        .thenReturn(selectQueryBuilder);
+    when(selectQueryBuilder.orderBy(any())).thenReturn(selectQueryBuilder);
+    when(selectQueryBuilder.limit(anyInt())).thenReturn(selectQueryBuilder);
+    when(selectQueryBuilder.build()).thenReturn(selectQuery);
+
+    when(connection.prepareStatement(any())).thenReturn(preparedStatement);
+    when(preparedStatement.executeQuery()).thenReturn(resultSet);
+    when(resultSet.next()).thenReturn(false);
+
+    // Act
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(NAMESPACE)
+            .table(TABLE)
+            .partitionKey(Key.ofText("p1", "val"))
+            .limit(5)
+            .build();
+    jdbcCrudService.scan(scan, connection, 11);
+
+    // Assert
+    verify(operationChecker).check(any(Scan.class));
+    verify(selectQueryBuilder).limit(5);
+    InOrder inOrder = inOrder(preparedStatement);
+    inOrder.verify(preparedStatement).setMaxRows(11);
+    inOrder.verify(preparedStatement).executeQuery();
+  }
+
+  @Test
   public void whenScanExecuted_withScanAll_shouldCallQueryBuilder() throws Exception {
     // Arrange
     when(queryBuilder.select(any())).thenReturn(selectQueryBuilder);

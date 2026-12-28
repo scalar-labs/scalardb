@@ -166,6 +166,30 @@ class RdbEnginePostgresqlTest {
   }
 
   @Test
+  void getConnectionInitSql_ForPostgresql_ShouldTurnOffSynchronizedSequentialScans() {
+    // Arrange
+    RdbEngineStrategy rdbEngine = new RdbEnginePostgresql();
+
+    // Act
+    String sql = rdbEngine.getConnectionInitSql();
+
+    // Assert
+    assertThat(sql).isEqualTo("SET synchronize_seqscans = off");
+  }
+
+  @Test
+  void getConnectionInitSql_ForYugabyte_ShouldTurnOffSynchronizedSequentialScans() {
+    // Arrange
+    RdbEngineStrategy rdbEngine = new RdbEngineYugabyte();
+
+    // Act
+    String sql = rdbEngine.getConnectionInitSql();
+
+    // Assert
+    assertThat(sql).isEqualTo("SET synchronize_seqscans = off");
+  }
+
+  @Test
   void getCollationClause_Default_ShouldReturnCollateDefault() {
     // Arrange
     RdbEngineStrategy rdbEngine = new RdbEnginePostgresql();

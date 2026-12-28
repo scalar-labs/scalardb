@@ -20,12 +20,14 @@ import com.scalar.db.api.PutIfExists;
 import com.scalar.db.api.PutIfNotExists;
 import com.scalar.db.api.Result;
 import com.scalar.db.api.Scan;
+import com.scalar.db.api.ScanAll;
 import com.scalar.db.api.Scanner;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.api.VirtualTableInfo;
 import com.scalar.db.api.VirtualTableJoinType;
 import com.scalar.db.common.AbstractDistributedStorage;
 import com.scalar.db.common.CoreError;
+import com.scalar.db.common.ListScanner;
 import com.scalar.db.common.StorageInfoProvider;
 import com.scalar.db.common.TableMetadataManager;
 import com.scalar.db.common.VirtualTableInfoManager;
@@ -151,12 +153,25 @@ public class JdbcDatabase extends AbstractDistributedStorage {
   @Override
   public Scanner scan(Scan scan) throws ExecutionException {
     scan = copyAndSetTargetToIfNot(scan);
-    boolean inTransaction = requiresTransaction(scan);
+    boolean requiresTransaction = requiresTransaction(scan);
+    boolean inTransaction = false;
     Connection connection = null;
     try {
       connection = dataSource.getConnection();
-      if (inTransaction) {
+      if (requiresTransaction && canBeProbedInAutocommit(scan)) {
+        rdbEngine.setConnectionToReadOnly(connection, true);
+        List<Result> results = jdbcCrudService.scan(scan, connection, scanFetchSize + 1);
+        if (results.size() <= scanFetchSize) {
+          close(connection);
+          return new ListScanner(results);
+        }
         connection.setAutoCommit(false);
+        inTransaction = true;
+        return jdbcCrudService.getScanner(scan, connection);
+      }
+      if (requiresTransaction) {
+        connection.setAutoCommit(false);
+        inTransaction = true;
       }
       rdbEngine.setConnectionToReadOnly(connection, true);
       return jdbcCrudService.getScanner(scan, connection);
@@ -186,9 +201,29 @@ public class JdbcDatabase extends AbstractDistributedStorage {
     }
   }
 
-  // A scan is read in autocommit, as a Get is, unless the engine requires an explicit commit, or
-  // the driver reads the records of a query one fetch at a time only in a transaction, as the
-  // PostgreSQL one does, and the scan may need more than one fetch
+  // A scan that would be read in a transaction is first read in autocommit, and the driver stops
+  // reading its records at one more than the fetch size. If it returns at most the fetch size of
+  // records, they are all the records of the scan, and it needs no transaction. Otherwise, it is
+  // read again in a transaction. When the engine requires an explicit commit, no scan is read this
+  // way, because a read in autocommit could return records from an old snapshot. The first read
+  // does not add a limit to the query: with a small limit, the database may plan the query
+  // differently, for example to read the whole table instead of an index for a value that few
+  // records have. With a fetch size below 1, no scan is read this way, because only a scan without
+  // records would fit in the first read, and neither with a fetch size of Integer.MAX_VALUE,
+  // because one more than it does not fit in an int. A cross-partition scan is not read this way
+  // either: to return its first records, the database may need to read most of the table, to sort
+  // the records or to find the ones that match the conditions, and it would read it again if the
+  // scan does not fit
+  private boolean canBeProbedInAutocommit(Scan scan) {
+    return !requiresExplicitCommit
+        && scanFetchSize > 0
+        && scanFetchSize < Integer.MAX_VALUE
+        && !(scan instanceof ScanAll);
+  }
+
+  // Reading all the records of a scan needs a transaction when the engine requires an explicit
+  // commit, or when the driver reads the records of a query one fetch at a time only in a
+  // transaction, as the PostgreSQL one does, and the scan may need more than one fetch
   private boolean requiresTransaction(Scan scan) {
     return requiresExplicitCommit
         || (rdbEngine.requiresTransactionToFetchIncrementally()

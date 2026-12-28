@@ -194,6 +194,61 @@ public class JdbcUtilsTest {
   }
 
   @Test
+  public void initDataSource_NonTransactionalWithRdbEngineConnectionInitSql_ShouldSetIt() {
+    // Arrange
+    JdbcConfig config = createPostgresqlConfig();
+    when(rdbEngine.getConnectionInitSql()).thenReturn("SET synchronize_seqscans = off");
+
+    // Act
+    HikariConfig hikariConfig =
+        captureHikariConfig(() -> JdbcUtils.initDataSource(config, rdbEngine));
+
+    // Assert
+    assertThat(hikariConfig.getConnectionInitSql()).isEqualTo("SET synchronize_seqscans = off");
+  }
+
+  @Test
+  public void initDataSource_TransactionalWithRdbEngineConnectionInitSql_ShouldNotSetIt() {
+    // Arrange
+    JdbcConfig config = createPostgresqlConfig();
+    when(rdbEngine.getConnectionInitSql()).thenReturn("SET synchronize_seqscans = off");
+
+    // Act
+    HikariConfig hikariConfig =
+        captureHikariConfig(() -> JdbcUtils.initDataSource(config, rdbEngine, true));
+
+    // Assert
+    assertThat(hikariConfig.getConnectionInitSql()).isNull();
+  }
+
+  @Test
+  public void
+      initDataSource_GivenConnectionInitSqlConfiguredInHikariConfigurationFile_ShouldRunItAfterRdbEngineOne()
+          throws Exception {
+    // Arrange
+    Path configFile = Files.createTempFile("hikari", ".properties");
+    try {
+      Files.write(
+          configFile, "connectionInitSql=SET search_path TO app".getBytes(StandardCharsets.UTF_8));
+      System.setProperty("hikaricp.configurationFile", configFile.toString());
+
+      JdbcConfig config = createPostgresqlConfig();
+      when(rdbEngine.getConnectionInitSql()).thenReturn("SET synchronize_seqscans = off");
+
+      // Act
+      HikariConfig hikariConfig =
+          captureHikariConfig(() -> JdbcUtils.initDataSource(config, rdbEngine));
+
+      // Assert
+      assertThat(hikariConfig.getConnectionInitSql())
+          .isEqualTo("SET synchronize_seqscans = off; SET search_path TO app");
+    } finally {
+      System.clearProperty("hikaricp.configurationFile");
+      Files.deleteIfExists(configFile);
+    }
+  }
+
+  @Test
   public void initDataSourceForTableMetadata_ShouldConfigureHikariConfigProperly() {
     // Arrange
     Properties properties = new Properties();
@@ -528,5 +583,35 @@ public class JdbcUtilsTest {
       System.clearProperty("hikaricp.configurationFile");
       Files.deleteIfExists(configFile);
     }
+  }
+
+  private JdbcConfig createPostgresqlConfig() {
+    Properties properties = new Properties();
+    properties.setProperty(DatabaseConfig.CONTACT_POINTS, "jdbc:postgresql://localhost:5432/");
+    properties.setProperty(DatabaseConfig.STORAGE, "jdbc");
+    JdbcConfig config = new JdbcConfig(new DatabaseConfig(properties));
+    when(rdbEngine.getDriverClassName()).thenReturn("org.postgresql.Driver");
+    when(rdbEngine.getConnectionProperties(config)).thenReturn(Collections.emptyMap());
+    when(rdbEngine.adjustJdbcUrl("jdbc:postgresql://localhost:5432/"))
+        .thenReturn("jdbc:postgresql://localhost:5432/");
+    return config;
+  }
+
+  private HikariConfig captureHikariConfig(Runnable initDataSource) {
+    AtomicReference<HikariConfig> capturedConfig = new AtomicReference<>();
+    try (MockedStatic<JdbcUtils> jdbcUtils =
+        Mockito.mockStatic(
+            JdbcUtils.class, withSettings().defaultAnswer(Answers.CALLS_REAL_METHODS))) {
+      jdbcUtils
+          .when(() -> JdbcUtils.createDataSource(Mockito.any(HikariConfig.class)))
+          .thenAnswer(
+              invocation -> {
+                capturedConfig.set(invocation.getArgument(0));
+                return Mockito.mock(HikariDataSource.class);
+              });
+      initDataSource.run();
+    }
+    assertThat(capturedConfig.get()).isNotNull();
+    return capturedConfig.get();
   }
 }

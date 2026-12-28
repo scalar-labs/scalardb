@@ -18,9 +18,9 @@ import com.scalar.db.api.Scanner;
 import com.scalar.db.api.Selection;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.api.TransactionCrudOperable;
-import com.scalar.db.common.AbstractScanner;
 import com.scalar.db.common.AbstractTransactionCrudOperableScanner;
 import com.scalar.db.common.CoreError;
+import com.scalar.db.common.ListScanner;
 import com.scalar.db.exception.storage.ExecutionException;
 import com.scalar.db.exception.storage.RetriableExecutionException;
 import com.scalar.db.exception.transaction.CrudConflictException;
@@ -947,7 +947,7 @@ public class CrudHandler {
     }
 
     if (isProbeUsable(scan, records)) {
-      return new ProbedRecordsScanner(records);
+      return new ListScanner(records);
     }
     return scanFromStorage(scan, metadata, transactionId, false);
   }
@@ -1435,31 +1435,6 @@ public class CrudHandler {
     public boolean isClosed() {
       return closed;
     }
-  }
-
-  /** A scanner over the records that a probe read. */
-  @NotThreadSafe
-  private static final class ProbedRecordsScanner extends AbstractScanner {
-    private final Iterator<Result> records;
-
-    private ProbedRecordsScanner(List<Result> records) {
-      this.records = records.iterator();
-    }
-
-    @Override
-    public Optional<Result> one() {
-      return records.hasNext() ? Optional.of(records.next()) : Optional.empty();
-    }
-
-    @Override
-    public List<Result> all() {
-      List<Result> ret = new ArrayList<>();
-      records.forEachRemaining(ret::add);
-      return ret;
-    }
-
-    @Override
-    public void close() {}
   }
 
   private static final class RecoveredResult {
