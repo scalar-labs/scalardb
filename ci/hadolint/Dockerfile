@@ -3,4 +3,4 @@
 # image reference from the FROM instruction below.
 # You can see sha256 hash in the following page:
 # - https://hub.docker.com/r/hadolint/hadolint/tags
-FROM hadolint/hadolint:v2.16.1@sha256:e34c5043282e5d76212d5aff8e0cf002fb9348d6ccf19bd487b4a4675a16ff6d
+FROM hadolint/hadolint:v2.17.0@sha256:fcfb13bca1f605f3eb57d6afe57feb3451d1d4cbdfee1d3bdeeb3e7275b0f569
