@@ -217,6 +217,14 @@ public class PreparedStatementBinder implements ColumnVisitor {
     }
   }
 
+  public void bindArrayForInsert(List<Column<?>> columns) {
+    try {
+      rdbEngine.bindArrayForInsertToPreparedStatement(preparedStatement, index++, columns);
+    } catch (SQLException e) {
+      sqlException = e;
+    }
+  }
+
   private int getSqlType(String name) {
     DataType dataType = tableMetadata.getColumnDataType(name);
     return rdbEngine.getSqlTypes(dataType);

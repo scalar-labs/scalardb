@@ -1,9 +1,12 @@
 package com.scalar.db.storage.jdbc.query;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 import com.google.cloud.spanner.Value;
 import com.google.common.collect.ImmutableSet;
@@ -18,6 +21,8 @@ import com.scalar.db.io.Key;
 import com.scalar.db.io.TextColumn;
 import com.scalar.db.storage.jdbc.RdbEngine;
 import com.scalar.db.storage.jdbc.RdbEngineStrategy;
+import java.sql.Array;
+import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Types;
@@ -33,6 +38,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.mockito.InOrder;
 
 public class QueryBuilderTest {
 
@@ -1182,6 +1188,65 @@ public class QueryBuilderTest {
     verify(preparedStatement).setString(7, "v3Value");
     verify(preparedStatement).setString(8, "v4Value");
     verify(preparedStatement).setNull(9, Types.VARCHAR);
+  }
+
+  @ParameterizedTest
+  @EnumSource(RdbEngine.class)
+  public void insertQueryWithMultipleRowsTest(RdbEngine rdbEngineType) throws SQLException {
+    RdbEngineStrategy rdbEngine = RdbEngine.createRdbEngineStrategy(rdbEngineType);
+    QueryBuilder queryBuilder = new QueryBuilder(rdbEngine);
+
+    InsertQuery query = insertTwoRows(queryBuilder).build();
+    assertThat(query.sql())
+        .isEqualTo(encloseSql("INSERT INTO n1.t1 (p1,p2,v1) VALUES (?,?,?),(?,?,?)", rdbEngine));
+    PreparedStatement preparedStatement = mock(PreparedStatement.class);
+    query.bind(preparedStatement);
+    verify(preparedStatement).setString(1, "p1Value1");
+    verify(preparedStatement).setInt(2, 1);
+    verify(preparedStatement).setString(3, "v1Value1");
+    verify(preparedStatement).setString(4, "p1Value2");
+    verify(preparedStatement).setInt(5, 2);
+    verify(preparedStatement).setNull(6, Types.VARCHAR);
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = RdbEngine.class,
+      names = {"POSTGRESQL", "YUGABYTE"})
+  public void insertWithArraysQueryTest(RdbEngine rdbEngineType) throws SQLException {
+    RdbEngineStrategy rdbEngine = RdbEngine.createRdbEngineStrategy(rdbEngineType);
+    QueryBuilder queryBuilder = new QueryBuilder(rdbEngine);
+
+    InsertWithArraysQuery query = insertTwoRows(queryBuilder).buildWithArrays();
+    assertThat(query.sql())
+        .isEqualTo(
+            encloseSql("INSERT INTO n1.t1 (p1,p2,v1) SELECT * FROM unnest(?,?,?)", rdbEngine));
+    PreparedStatement preparedStatement = mock(PreparedStatement.class);
+    Connection connection = mock(Connection.class);
+    Array array = mock(Array.class);
+    when(preparedStatement.getConnection()).thenReturn(connection);
+    when(connection.createArrayOf(any(), any())).thenReturn(array);
+    query.bind(preparedStatement);
+    InOrder inOrder = inOrder(connection, preparedStatement);
+    inOrder.verify(connection).createArrayOf("varchar", new String[] {"p1Value1", "p1Value2"});
+    inOrder.verify(preparedStatement).setArray(1, array);
+    inOrder.verify(connection).createArrayOf("int4", new Integer[] {1, 2});
+    inOrder.verify(preparedStatement).setArray(2, array);
+    inOrder.verify(connection).createArrayOf("varchar", new String[] {"v1Value1", null});
+    inOrder.verify(preparedStatement).setArray(3, array);
+  }
+
+  private InsertQuery.Builder insertTwoRows(QueryBuilder queryBuilder) {
+    return queryBuilder
+        .insertInto(NAMESPACE, TABLE, TABLE_METADATA)
+        .values(
+            Key.newBuilder().addText("p1", "p1Value1").addInt("p2", 1).build(),
+            Optional.empty(),
+            Collections.singletonMap("v1", TextColumn.of("v1", "v1Value1")))
+        .values(
+            Key.newBuilder().addText("p1", "p1Value2").addInt("p2", 2).build(),
+            Optional.empty(),
+            Collections.singletonMap("v1", TextColumn.ofNull("v1")));
   }
 
   @ParameterizedTest

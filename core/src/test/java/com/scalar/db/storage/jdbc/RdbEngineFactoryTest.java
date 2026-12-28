@@ -23,6 +23,7 @@ import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 
 class RdbEngineFactoryTest {
@@ -327,6 +328,25 @@ class RdbEngineFactoryTest {
 
     // Assert
     assertThat(engine).isInstanceOf(RdbEnginePostgresql.class);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "jdbc:postgresql://localhost:5432/test?stringtype=unspecified",
+        "jdbc:yugabytedb://localhost:5433/test?stringtype=unspecified",
+        "jdbc:aws-wrapper:postgresql://localhost:5432/test?stringtype=unspecified"
+      })
+  void create_GivenUrlWithUnspecifiedStringType_ShouldReturnEngineNotSupportingInsertWithArrays(
+      String jdbcUrl) {
+    // Arrange
+    JdbcConfig config = configWithUrl(jdbcUrl);
+
+    // Act
+    RdbEngineStrategy engine = RdbEngineFactory.create(config);
+
+    // Assert
+    assertThat(engine.supportsInsertWithArrays()).isFalse();
   }
 
   @Test

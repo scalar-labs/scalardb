@@ -405,4 +405,101 @@ class RdbEnginePostgresqlTest {
     // Assert
     verify(preparedStatement).setObject(3, "{\"a,b\",\"\",\"NULL\",\"\\\"{\\\\}\"}", Types.OTHER);
   }
+
+  @ParameterizedTest
+  @CsvSource({
+    "jdbc:postgresql://localhost:5432/test, true",
+    "jdbc:postgresql://localhost:5432/test?stringtype=varchar, true",
+    "jdbc:postgresql://localhost:5432/test?ssl=true, true",
+    "jdbc:postgresql://localhost:5432/test?stringtype=unspecified, false",
+    "jdbc:postgresql://localhost:5432/test?ssl=true&stringtype=UNSPECIFIED, false",
+    "jdbc:postgresql://localhost:5432/test?preferQueryMode=extended, true",
+    "jdbc:postgresql://localhost:5432/test?preferQueryMode=simple, false",
+    "jdbc:postgresql://localhost:5432/test?preferQueryMode=simple&stringtype=varchar, false",
+    "jdbc:yugabytedb://localhost:5433/test?stringtype=unspecified, false",
+    "jdbc:yugabytedb://localhost:5433/test?preferQueryMode=simple, false"
+  })
+  void supportsInsertWithArrays_GivenJdbcUrl_ShouldReturnFalseOnlyIfArraysCannotBeUsed(
+      String jdbcUrl, boolean expected) {
+    // Arrange
+    JdbcConfig config = mock(JdbcConfig.class);
+    when(config.getJdbcUrl()).thenReturn(jdbcUrl);
+
+    // Act Assert
+    assertThat(new RdbEnginePostgresql(config).supportsInsertWithArrays()).isEqualTo(expected);
+    assertThat(new RdbEngineYugabyte(config).supportsInsertWithArrays()).isEqualTo(expected);
+  }
+
+  @ParameterizedTest
+  @MethodSource("provideColumnsWithNullAndArrayElements")
+  void bindArrayForInsertToPreparedStatement_GivenColumnsWithNull_ShouldBindArrayWithNullElement(
+      List<Column<?>> columns, String typeName, Object[] elements) throws SQLException {
+    // Arrange
+    PreparedStatement preparedStatement = mock(PreparedStatement.class);
+    Connection connection = mock(Connection.class);
+    Array array = mock(Array.class);
+    when(preparedStatement.getConnection()).thenReturn(connection);
+    when(connection.createArrayOf(eq(typeName), any())).thenReturn(array);
+    ArgumentCaptor<Object[]> elementsCaptor = ArgumentCaptor.forClass(Object[].class);
+
+    // Act
+    new RdbEnginePostgresql().bindArrayForInsertToPreparedStatement(preparedStatement, 3, columns);
+
+    // Assert
+    verify(connection).createArrayOf(eq(typeName), elementsCaptor.capture());
+    assertThat(elementsCaptor.getValue()).hasSameClassAs(elements).isEqualTo(elements);
+    verify(preparedStatement).setArray(3, array);
+  }
+
+  private static Stream<Arguments> provideColumnsWithNullAndArrayElements() {
+    return Stream.of(
+        Arguments.of(
+            Arrays.asList(BooleanColumn.of("c", true), BooleanColumn.ofNull("c")),
+            "bool",
+            new Boolean[] {true, null}),
+        Arguments.of(
+            Arrays.asList(IntColumn.of("c", 1), IntColumn.ofNull("c")),
+            "int4",
+            new Integer[] {1, null}),
+        Arguments.of(
+            Arrays.asList(BigIntColumn.of("c", 1L), BigIntColumn.ofNull("c")),
+            "int8",
+            new Long[] {1L, null}),
+        Arguments.of(
+            Arrays.asList(FloatColumn.of("c", 1.0f), FloatColumn.ofNull("c")),
+            "float4",
+            new Float[] {1.0f, null}),
+        Arguments.of(
+            Arrays.asList(DoubleColumn.of("c", 1.0), DoubleColumn.ofNull("c")),
+            "float8",
+            new Double[] {1.0, null}),
+        Arguments.of(
+            Arrays.asList(TextColumn.of("c", "NULL"), TextColumn.ofNull("c")),
+            "varchar",
+            new String[] {"NULL", null}),
+        Arguments.of(
+            Arrays.asList(BlobColumn.of("c", new byte[] {1, 2}), BlobColumn.ofNull("c")),
+            "bytea",
+            new byte[][] {{1, 2}, null}),
+        Arguments.of(
+            Arrays.asList(DateColumn.of("c", LocalDate.of(2026, 12, 22)), DateColumn.ofNull("c")),
+            "date",
+            new Object[] {LocalDate.of(2026, 12, 22), null}),
+        Arguments.of(
+            Arrays.asList(TimeColumn.of("c", LocalTime.of(12, 34)), TimeColumn.ofNull("c")),
+            "time",
+            new Object[] {LocalTime.of(12, 34), null}),
+        Arguments.of(
+            Arrays.asList(
+                TimestampColumn.of("c", LocalDateTime.of(2026, 12, 22, 12, 34)),
+                TimestampColumn.ofNull("c")),
+            "timestamp",
+            new Object[] {LocalDateTime.of(2026, 12, 22, 12, 34), null}),
+        Arguments.of(
+            Arrays.asList(
+                TimestampTZColumn.of("c", Instant.parse("2026-12-22T12:34:00Z")),
+                TimestampTZColumn.ofNull("c")),
+            "timestamptz",
+            new Object[] {OffsetDateTime.of(2026, 12, 22, 12, 34, 0, 0, ZoneOffset.UTC), null}));
+  }
 }
