@@ -253,6 +253,28 @@ public class PutBuilderTest {
   }
 
   @Test
+  public void build_FromExistingAndValuesChanged_ShouldNotChangeExistingPut() {
+    // Arrange
+    Put existingPut =
+        Put.newBuilder()
+            .table(TABLE_1)
+            .partitionKey(partitionKey1)
+            .intValue("c1", 1)
+            .intValue("c2", 2)
+            .build();
+
+    // Act
+    Put actual =
+        Put.newBuilder(existingPut).intValue("c1", 3).clearValue("c2").intValue("c3", 4).build();
+
+    // Assert
+    assertThat(actual.getColumns())
+        .isEqualTo(ImmutableMap.of("c1", IntColumn.of("c1", 3), "c3", IntColumn.of("c3", 4)));
+    assertThat(existingPut.getColumns())
+        .isEqualTo(ImmutableMap.of("c1", IntColumn.of("c1", 1), "c2", IntColumn.of("c2", 2)));
+  }
+
+  @Test
   public void build_FromExistingWithoutChange_ShouldCopy() {
     // Arrange
     Put existingPut =

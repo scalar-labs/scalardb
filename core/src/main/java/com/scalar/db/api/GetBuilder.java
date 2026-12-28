@@ -31,11 +31,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
 import javax.annotation.CheckReturnValue;
 import javax.annotation.Nullable;
 
@@ -724,7 +722,7 @@ public class GetBuilder extends SelectionBuilder {
 
     private Key indexKey;
     private final boolean isGetWithIndex;
-    final Set<Set<ConditionalExpression>> conjunctions = new LinkedHashSet<>();
+    private ImmutableSet<Conjunction> conjunctions;
 
     BuildableGetOrGetWithIndexFromExisting(Get get) {
       super(get.forNamespace().orElse(null), get.forTable().orElse(null), get.getPartitionKey());
@@ -736,10 +734,7 @@ public class GetBuilder extends SelectionBuilder {
       if (isGetWithIndex) {
         indexKey = get.getPartitionKey();
       }
-      conjunctions.addAll(
-          get.getConjunctions().stream()
-              .map(Conjunction::getConditions)
-              .collect(Collectors.toCollection(LinkedHashSet::new)));
+      conjunctions = ImmutableSet.copyOf(get.getConjunctions());
     }
 
     @Override
@@ -879,7 +874,7 @@ public class GetBuilder extends SelectionBuilder {
 
     @Override
     public BuildableGetOrGetWithIndexFromExisting clearConditions() {
-      this.conjunctions.clear();
+      this.conjunctions = ImmutableSet.of();
       return this;
     }
 
@@ -942,8 +937,7 @@ public class GetBuilder extends SelectionBuilder {
 
     @Override
     public Get build() {
-      return build(
-          conjunctions.stream().map(Conjunction::of).collect(ImmutableSet.toImmutableSet()));
+      return build(conjunctions);
     }
 
     private Get build(ImmutableSet<Conjunction> conjunctions) {

@@ -1,6 +1,8 @@
 package com.scalar.db.storage.cassandra;
 
 import com.datastax.driver.core.Row;
+import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.scalar.db.api.Result;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.common.CoreError;
@@ -17,38 +19,33 @@ import com.scalar.db.io.IntColumn;
 import com.scalar.db.io.TextColumn;
 import com.scalar.db.io.TimeColumn;
 import com.scalar.db.io.TimestampTZColumn;
-import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.time.LocalDate;
 import java.time.LocalTime;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import javax.annotation.concurrent.ThreadSafe;
 
 @ThreadSafe
 public class ResultInterpreter {
 
-  private final List<String> projections;
+  private final Set<String> columnNames;
   private final TableMetadata metadata;
 
-  @SuppressFBWarnings("EI_EXPOSE_REP2")
   public ResultInterpreter(List<String> projections, TableMetadata metadata) {
-    this.projections = Objects.requireNonNull(projections);
+    Objects.requireNonNull(projections);
     this.metadata = Objects.requireNonNull(metadata);
+    // The same column can be specified in the projections more than once
+    this.columnNames =
+        projections.isEmpty() ? metadata.getColumnNames() : ImmutableSet.copyOf(projections);
   }
 
   public Result interpret(Row row) {
-    Map<String, Column<?>> ret = new HashMap<>();
-    if (projections.isEmpty()) {
-      metadata
-          .getColumnNames()
-          .forEach(name -> ret.put(name, convert(row, name, metadata.getColumnDataType(name))));
-    } else {
-      projections.forEach(
-          name -> ret.put(name, convert(row, name, metadata.getColumnDataType(name))));
-    }
-    return new ResultImpl(ret, metadata);
+    ImmutableMap.Builder<String, Column<?>> columns =
+        ImmutableMap.builderWithExpectedSize(columnNames.size());
+    columnNames.forEach(
+        name -> columns.put(name, convert(row, name, metadata.getColumnDataType(name))));
+    return new ResultImpl(columns.build(), metadata);
   }
 
   private Column<?> convert(Row row, String name, DataType type) {

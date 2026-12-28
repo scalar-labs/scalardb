@@ -6,6 +6,7 @@ import com.google.common.base.MoreObjects;
 import com.google.common.collect.ImmutableMap;
 import com.scalar.db.io.Column;
 import com.scalar.db.io.Key;
+import java.util.Collections;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -17,7 +18,7 @@ import javax.annotation.concurrent.NotThreadSafe;
 @NotThreadSafe
 public class Update extends Mutation {
 
-  private final ImmutableMap<String, Column<?>> columns;
+  final Map<String, Column<?>> columns;
 
   Update(
       @Nullable String namespace,
@@ -26,13 +27,13 @@ public class Update extends Mutation {
       @Nullable Key clusteringKey,
       ImmutableMap<String, String> attributes,
       @Nullable MutationCondition condition,
-      ImmutableMap<String, Column<?>> columns) {
+      Map<String, Column<?>> columns) {
     super(namespace, tableName, partitionKey, clusteringKey, null, attributes, condition);
     this.columns = columns;
   }
 
   public Map<String, Column<?>> getColumns() {
-    return columns;
+    return Collections.unmodifiableMap(columns);
   }
 
   @Nonnull

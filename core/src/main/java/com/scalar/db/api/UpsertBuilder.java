@@ -35,7 +35,6 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import javax.annotation.Nullable;
 
@@ -91,7 +90,7 @@ public class UpsertBuilder {
           Attribute<Buildable>,
           AbacReadTagAttribute<Buildable>,
           AbacWriteTagAttribute<Buildable> {
-    final Map<String, Column<?>> columns = new LinkedHashMap<>();
+    final BuilderColumns columns = new BuilderColumns();
     @Nullable Key clusteringKey;
     final Map<String, String> attributes = new HashMap<>();
 
@@ -268,7 +267,7 @@ public class UpsertBuilder {
           partitionKey,
           clusteringKey,
           ImmutableMap.copyOf(attributes),
-          ImmutableMap.copyOf(columns));
+          columns.share());
     }
   }
 
@@ -289,7 +288,7 @@ public class UpsertBuilder {
           upsert.forTable().orElse(null),
           upsert.getPartitionKey());
       this.clusteringKey = upsert.getClusteringKey().orElse(null);
-      this.columns.putAll(upsert.getColumns());
+      this.columns.set(upsert.columns);
       this.attributes.putAll(upsert.getAttributes());
     }
 

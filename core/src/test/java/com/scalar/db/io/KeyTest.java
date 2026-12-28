@@ -858,6 +858,21 @@ public class KeyTest {
   }
 
   @Test
+  public void hashCode_DifferentObjectsSameValuesGiven_ShouldReturnSameHashCode() {
+    // Arrange
+    Key oneKey = Key.of(ANY_NAME_1, ANY_TEXT_1, ANY_NAME_2, ANY_TEXT_2);
+    Key anotherKey =
+        Key.newBuilder().addText(ANY_NAME_1, ANY_TEXT_1).addText(ANY_NAME_2, ANY_TEXT_2).build();
+
+    // Act
+    int oneHashCode = oneKey.hashCode();
+    int anotherHashCode = anotherKey.hashCode();
+
+    // Assert
+    assertThat(oneHashCode).isEqualTo(anotherHashCode);
+  }
+
+  @Test
   public void equals_DifferentObjectsSameValuesGiven_ShouldReturnTrue() {
     // Arrange
     Key oneKey = Key.of(ANY_NAME_1, ANY_TEXT_1, ANY_NAME_2, ANY_TEXT_2);
