@@ -32,6 +32,10 @@ import com.scalar.db.service.StorageFactory;
 import com.scalar.db.util.TestUtils;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -964,6 +968,131 @@ public abstract class DistributedStorageCrossPartitionScanIntegrationTestBase {
         actual,
         getExpectedResults(DataType.INT, Operator.LTE, CONDITION_TEST_PREDICATE_VALUE),
         "failed with DNF conditions");
+  }
+
+  @ParameterizedTest
+  @MethodSource("provideDataTypesForEqualityConditionsTest")
+  public void scan_WithEqualityConditionsDifferingOnlyInValues_ShouldReturnProperResult(
+      DataType dataType) throws IOException, ExecutionException {
+    // Arrange
+    List<Column<?>> columns = prepareColumnsDifferingOnlyInValues(dataType);
+    // A column for the other conditions, which is the BOOLEAN column unless the values are of it
+    Column<?> other =
+        dataType == DataType.BOOLEAN
+            ? IntColumn.of(COL_NAME1, 1)
+            : BooleanColumn.of(COL_NAME6, true);
+    // Two records per value, one with and one without the other column, and one with no value
+    int pk = 1;
+    for (Column<?> column : columns) {
+      storage.put(preparePut(Key.ofInt(PARTITION_KEY_NAME, pk++), Arrays.asList(column, other)));
+      storage.put(
+          preparePut(Key.ofInt(PARTITION_KEY_NAME, pk++), Collections.singletonList(column)));
+    }
+    storage.put(preparePut(Key.ofInt(PARTITION_KEY_NAME, pk), Collections.singletonList(other)));
+
+    ConditionalExpression first = buildEqualToCondition(columns.get(0));
+    ConditionalExpression second = buildEqualToCondition(columns.get(1));
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(getNamespaceName())
+            .table(CONDITION_TEST_TABLE)
+            .all()
+            .where(first)
+            .or(second)
+            .build();
+    Scan scanWithOtherConditions =
+        Scan.newBuilder()
+            .namespace(getNamespaceName())
+            .table(CONDITION_TEST_TABLE)
+            .all()
+            .where(ConditionSetBuilder.condition(first).and(buildEqualToCondition(other)).build())
+            .or(ConditionSetBuilder.condition(second).and(buildEqualToCondition(other)).build())
+            .or(
+                ConditionSetBuilder.condition(first)
+                    .and(ConditionBuilder.column(PARTITION_KEY_NAME).isGreaterThanInt(3))
+                    .build())
+            .or(
+                ConditionSetBuilder.condition(second)
+                    .and(ConditionBuilder.column(PARTITION_KEY_NAME).isGreaterThanInt(3))
+                    .build())
+            .build();
+
+    // Act
+    List<Result> actual = scanAll(scan);
+    List<Result> actualWithOtherConditions = scanAll(scanWithOtherConditions);
+
+    // Assert
+    assertScanResult(actual, Arrays.asList(1, 2, 3, 4), "failed with " + columns);
+    assertScanResult(actualWithOtherConditions, Arrays.asList(1, 3, 4), "failed with " + columns);
+  }
+
+  private static ConditionalExpression buildEqualToCondition(Column<?> column) {
+    return ConditionBuilder.buildConditionalExpression(column, Operator.EQ);
+  }
+
+  protected Stream<DataType> provideDataTypesForEqualityConditionsTest() {
+    return Arrays.stream(DataType.values())
+        .filter(dataType -> dataType != DataType.TIMESTAMP || isTimestampTypeSupported())
+        .filter(dataType -> dataType != DataType.BLOB || isConditionOnBlobColumnSupported());
+  }
+
+  private static List<Column<?>> prepareColumnsDifferingOnlyInValues(DataType dataType) {
+    switch (dataType) {
+      case BOOLEAN:
+        return Arrays.asList(BooleanColumn.of(COL_NAME6, true), BooleanColumn.of(COL_NAME6, false));
+      case INT:
+        return Arrays.asList(
+            IntColumn.of(COL_NAME1, Integer.MIN_VALUE),
+            IntColumn.of(COL_NAME1, 0),
+            IntColumn.of(COL_NAME1, Integer.MAX_VALUE));
+      case BIGINT:
+        return Arrays.asList(
+            BigIntColumn.of(COL_NAME2, -(1L << 53)),
+            BigIntColumn.of(COL_NAME2, 0L),
+            BigIntColumn.of(COL_NAME2, 1L << 53));
+      case FLOAT:
+        return Arrays.asList(
+            FloatColumn.of(COL_NAME3, -1.5f),
+            FloatColumn.of(COL_NAME3, 0.25f),
+            FloatColumn.of(COL_NAME3, 100.0f));
+      case DOUBLE:
+        return Arrays.asList(
+            DoubleColumn.of(COL_NAME4, -1.5),
+            DoubleColumn.of(COL_NAME4, 0.25),
+            DoubleColumn.of(COL_NAME4, 100.0));
+      case TEXT:
+        return Arrays.asList(
+            TextColumn.of(COL_NAME5, "NULL"),
+            TextColumn.of(COL_NAME5, "{\"a\\,b\"}"),
+            TextColumn.of(COL_NAME5, "'a' b"));
+      case DATE:
+        return Arrays.asList(
+            DateColumn.of(COL_NAME7, DateColumn.MIN_VALUE),
+            DateColumn.of(COL_NAME7, LocalDate.of(1582, 10, 10)),
+            DateColumn.of(COL_NAME7, DateColumn.MAX_VALUE));
+      case TIME:
+        return Arrays.asList(
+            TimeColumn.of(COL_NAME8, TimeColumn.MIN_VALUE),
+            TimeColumn.of(COL_NAME8, LocalTime.of(12, 34, 56, 123_456_000)),
+            TimeColumn.of(COL_NAME8, TimeColumn.MAX_VALUE));
+      case TIMESTAMPTZ:
+        return Arrays.asList(
+            TimestampTZColumn.of(COL_NAME9, TimestampTZColumn.MIN_VALUE),
+            TimestampTZColumn.of(COL_NAME9, Instant.parse("2026-12-19T12:34:56.789Z")),
+            TimestampTZColumn.of(COL_NAME9, TimestampTZColumn.MAX_VALUE));
+      case TIMESTAMP:
+        return Arrays.asList(
+            TimestampColumn.of(COL_NAME10, TimestampColumn.MIN_VALUE),
+            TimestampColumn.of(COL_NAME10, LocalDateTime.of(2026, 12, 19, 12, 34, 56, 789_000_000)),
+            TimestampColumn.of(COL_NAME10, TimestampColumn.MAX_VALUE));
+      case BLOB:
+        return Arrays.asList(
+            BlobColumn.of(COL_NAME11, new byte[] {0}),
+            BlobColumn.of(COL_NAME11, new byte[] {0, (byte) 0xff}),
+            BlobColumn.of(COL_NAME11, "{\"a\\,b\"}".getBytes(StandardCharsets.UTF_8)));
+      default:
+        throw new AssertionError();
+    }
   }
 
   @Test

@@ -4,6 +4,7 @@ import com.scalar.db.api.LikeExpression;
 import com.scalar.db.api.ScanAll;
 import com.scalar.db.api.Selection.Conjunction;
 import com.scalar.db.api.TableMetadata;
+import com.scalar.db.io.Column;
 import com.scalar.db.io.DataType;
 import com.scalar.db.io.DateColumn;
 import com.scalar.db.io.TimeColumn;
@@ -435,6 +436,35 @@ public interface RdbEngineStrategy {
   default void bindBlobColumnToPreparedStatement(
       PreparedStatement preparedStatement, int index, byte[] bytes) throws SQLException {
     preparedStatement.setBytes(index, bytes);
+  }
+
+  /**
+   * Returns whether a comparison of a column of the given data type with an array of values, in the
+   * form of {@code column=ANY(?)}, matches the same records as the equality conditions with each of
+   * the values connected with OR, whether or not the database uses an index for it. The equality
+   * conditions of a selection are merged into such a comparison only for the data types for which
+   * this method returns true.
+   *
+   * @param dataType the data type of the column
+   * @return true if such a comparison matches the same records, false if it doesn't or if the
+   *     database doesn't support it
+   */
+  default boolean supportsComparisonWithArray(DataType dataType) {
+    return false;
+  }
+
+  /**
+   * Binds the values of the given columns to a prepared statement as an array. This method is
+   * called only for the data types for which {@link #supportsComparisonWithArray} returns true.
+   *
+   * @param preparedStatement the prepared statement
+   * @param index the index of the parameter to bind the array to
+   * @param columns the columns that have the values, which are of the same data type and not null
+   * @throws SQLException if binding the array fails
+   */
+  default void bindArrayToPreparedStatement(
+      PreparedStatement preparedStatement, int index, List<Column<?>> columns) throws SQLException {
+    throw new UnsupportedOperationException();
   }
 
   default DateColumn parseDateColumn(ResultSet resultSet, String columnName) throws SQLException {

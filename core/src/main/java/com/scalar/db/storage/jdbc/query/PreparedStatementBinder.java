@@ -5,6 +5,7 @@ import com.scalar.db.api.TableMetadata;
 import com.scalar.db.io.BigIntColumn;
 import com.scalar.db.io.BlobColumn;
 import com.scalar.db.io.BooleanColumn;
+import com.scalar.db.io.Column;
 import com.scalar.db.io.ColumnVisitor;
 import com.scalar.db.io.DataType;
 import com.scalar.db.io.DateColumn;
@@ -19,6 +20,7 @@ import com.scalar.db.storage.jdbc.RdbEngineStrategy;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.util.List;
 import javax.annotation.concurrent.NotThreadSafe;
 
 @NotThreadSafe
@@ -202,6 +204,14 @@ public class PreparedStatementBinder implements ColumnVisitor {
       if (escape != null) {
         preparedStatement.setString(index++, escape);
       }
+    } catch (SQLException e) {
+      sqlException = e;
+    }
+  }
+
+  public void bindArray(List<Column<?>> columns) {
+    try {
+      rdbEngine.bindArrayToPreparedStatement(preparedStatement, index++, columns);
     } catch (SQLException e) {
       sqlException = e;
     }
