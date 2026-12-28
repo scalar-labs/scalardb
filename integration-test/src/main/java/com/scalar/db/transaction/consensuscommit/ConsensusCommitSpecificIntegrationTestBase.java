@@ -8190,6 +8190,54 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
     assertThat(accountIds).containsExactlyInAnyOrder(3, 4);
   }
 
+  @ParameterizedTest
+  @EnumSource(Isolation.class)
+  public void
+      scan_ScanWithIndexGivenForMorePreparedRecordsThanScanFetchSizeWithBeforeImageOfIndexValue_ShouldReturnRolledBackRecords(
+          Isolation isolation) throws TransactionException, ExecutionException {
+    // Arrange
+    int scanFetchSize = 1;
+    ConsensusCommitManager manager = createConsensusCommitManager(isolation, false, scanFetchSize);
+    rollBackRecordsOneAtATime();
+
+    // Expired PREPARED records whose before images have the index value and whose current values do
+    // not. The before-index check finds them, and the recovery rolls them back, so the scan returns
+    // them with the index value. They are more than twice the scan fetch size, so the first read of
+    // the before-index scan, which has the scan fetch size as its limit, does not read every
+    // record, and the before-index scan is read again without the limit. Reading every record lets
+    // the first before-index check roll back all of them, within the retry limit of the check
+    int preparedRecords = scanFetchSize * 2 + 1;
+    long preparedAt = System.currentTimeMillis() - RecoveryHandler.TRANSACTION_LIFETIME_MILLIS - 1;
+    for (int type = 0; type < preparedRecords; type++) {
+      populatePreparedRecord(
+          namespace1, TABLE_1, 0, type, NEW_BALANCE, INITIAL_BALANCE, preparedAt);
+    }
+    manager.mutate(
+        Collections.singletonList(prepareInsert(1, 0, namespace1, TABLE_1, INITIAL_BALANCE)));
+
+    Scan scan = prepareScanWithIndex(namespace1, TABLE_1, INITIAL_BALANCE);
+    DistributedTransaction transaction = manager.begin();
+
+    // Act
+    List<Result> results = transaction.scan(scan);
+    transaction.commit();
+    waitForRecoveryCompletion(transaction);
+
+    // Assert
+    assertThat(results).hasSize(preparedRecords + 1);
+    Set<List<Integer>> keys = new HashSet<>();
+    for (Result result : results) {
+      assertThat(result.getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
+      keys.add(Arrays.asList(result.getInt(ACCOUNT_ID), result.getInt(ACCOUNT_TYPE)));
+    }
+    Set<List<Integer>> expectedKeys = new HashSet<>();
+    for (int type = 0; type < preparedRecords; type++) {
+      expectedKeys.add(Arrays.asList(0, type));
+    }
+    expectedKeys.add(Arrays.asList(1, 0));
+    assertThat(keys).isEqualTo(expectedKeys);
+  }
+
   @Test
   public void scan_ScanWithIndexGiven_WithSerializable_ShouldScan() throws TransactionException {
     // Arrange
@@ -13112,6 +13160,12 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
 
   private ConsensusCommitManager createConsensusCommitManager(
       Isolation isolation, boolean onePhaseCommitEnabled) {
+    return createConsensusCommitManager(
+        isolation, onePhaseCommitEnabled, databaseConfig.getScanFetchSize());
+  }
+
+  private ConsensusCommitManager createConsensusCommitManager(
+      Isolation isolation, boolean onePhaseCommitEnabled, int scanFetchSize) {
     storage = spy(originalStorage);
     coordinator = spy(new CoordinatorStateAccessor(storage, consensusCommitConfig));
     TransactionTableMetadataManager tableMetadataManager =
@@ -13126,7 +13180,7 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
             tableMetadataManager,
             consensusCommitConfig.isIncludeMetadataEnabled(),
             consensusCommitConfig.isIndexEventuallyConsistentReadEnabled(),
-            databaseConfig.getScanFetchSize(),
+            scanFetchSize,
             parallelExecutor);
     commit = spy(createCommitHandler(tableMetadataManager, groupCommitter, onePhaseCommitEnabled));
     return new ConsensusCommitManager(

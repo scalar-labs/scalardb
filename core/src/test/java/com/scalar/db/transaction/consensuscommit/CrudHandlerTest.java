@@ -207,6 +207,12 @@ public class CrudHandlerTest {
     return Scan.newBuilder(scan).clearProjections().consistency(Consistency.LINEARIZABLE).build();
   }
 
+  // The Scan that CrudHandler first issues to storage for a before-index scan: the scan with the
+  // scan fetch size as its limit
+  private Scan probeOf(Scan beforeIndexScan) {
+    return Scan.newBuilder(beforeIndexScan).limit(SCAN_FETCH_SIZE).build();
+  }
+
   // The Scan that CrudHandler issues to storage when reading a Get with index: the Scan with index
   // built from the Get (shared with production via ConsensusCommitUtils), then prepared for
   // storage.
@@ -215,15 +221,19 @@ public class CrudHandlerTest {
         ConsensusCommitUtils.createScanWithIndexFromGet(getWithIndex), TABLE_METADATA, false);
   }
 
-  // A Scanner over the given results. iterator() yields a fresh iterator on every call, so the same
-  // scanner can be reused across read retries that re-issue the same scan. Implemented as a real
-  // object (not a Mockito mock) so it is safe to construct inline inside when(...).thenReturn(...).
+  // A Scanner over the given results. Every read through it starts from the first result:
+  // iterator() yields a fresh iterator on every call, and one() starts over after close(), so the
+  // same scanner can be reused across read retries that re-issue the same scan. Implemented as a
+  // real object (not a Mockito mock) so it is safe to construct inline inside
+  // when(...).thenReturn(...).
   private Scanner scannerOf(Result... results) {
     List<Result> list = Arrays.asList(results);
     return new Scanner() {
+      private Iterator<Result> remaining = list.iterator();
+
       @Override
       public Optional<Result> one() {
-        throw new UnsupportedOperationException();
+        return remaining.hasNext() ? Optional.of(remaining.next()) : Optional.empty();
       }
 
       @Override
@@ -237,8 +247,19 @@ public class CrudHandlerTest {
       }
 
       @Override
-      public void close() {}
+      public void close() {
+        remaining = list.iterator();
+      }
     };
+  }
+
+  // A scanner over as many records as the scan fetch size, as the first read of a scan that
+  // CrudHandler reads in full returns when the scan may have more records. CrudHandler discards
+  // these records without processing them and reads the scan again without the limit.
+  private Scanner scannerOfFullProbe() {
+    return scannerOf(
+        Collections.nCopies(SCAN_FETCH_SIZE, (Result) prepareResult(TransactionState.COMMITTED))
+            .toArray(new Result[0]));
   }
 
   // Makes the storage hold the given records for the given scan, in this order. Every
@@ -2545,7 +2566,7 @@ public class CrudHandlerTest {
     // The before-index scan always finds a record that the recovery rolls back
     Scan expectedBeforeIndexScan = prepareExpectedBeforeIndexScan();
     TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
-    when(storage.scan(expectedBeforeIndexScan)).thenAnswer(i -> scannerOf(preparedResult));
+    when(storage.scan(probeOf(expectedBeforeIndexScan))).thenAnswer(i -> scannerOf(preparedResult));
     @SuppressWarnings("unchecked")
     Future<Void> recoveryFuture = mock(Future.class);
     when(recoveryExecutor.execute(
@@ -3962,10 +3983,8 @@ public class CrudHandlerTest {
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
 
     TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
-    Scanner beforeIndexScanner = mock(Scanner.class);
-    when(beforeIndexScanner.iterator())
-        .thenReturn(Collections.<Result>singletonList(preparedResult).iterator());
-    when(storage.scan(expectedBeforeIndexScan)).thenReturn(beforeIndexScanner);
+    Scanner beforeIndexScanner = scannerOf(preparedResult);
+    when(storage.scan(probeOf(expectedBeforeIndexScan))).thenReturn(beforeIndexScanner);
 
     @SuppressWarnings("unchecked")
     Future<Void> recoveryFuture = mock(Future.class);
@@ -3990,7 +4009,7 @@ public class CrudHandlerTest {
 
     // Assert
     assertThat(result).isTrue();
-    verify(storage).scan(expectedBeforeIndexScan);
+    verify(storage).scan(probeOf(expectedBeforeIndexScan));
     verify(recoveryExecutor)
         .execute(
             any(Snapshot.Key.class),
@@ -4013,10 +4032,8 @@ public class CrudHandlerTest {
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
 
     TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
-    Scanner beforeIndexScanner = mock(Scanner.class);
-    when(beforeIndexScanner.iterator())
-        .thenReturn(Collections.<Result>singletonList(preparedResult).iterator());
-    when(storage.scan(expectedBeforeIndexScan)).thenReturn(beforeIndexScanner);
+    Scanner beforeIndexScanner = scannerOf(preparedResult);
+    when(storage.scan(probeOf(expectedBeforeIndexScan))).thenReturn(beforeIndexScanner);
 
     @SuppressWarnings("unchecked")
     Future<Void> recoveryFuture = mock(Future.class);
@@ -4041,7 +4058,7 @@ public class CrudHandlerTest {
 
     // Assert
     assertThat(result).isFalse();
-    verify(storage).scan(expectedBeforeIndexScan);
+    verify(storage).scan(probeOf(expectedBeforeIndexScan));
     verify(recoveryExecutor)
         .execute(
             any(Snapshot.Key.class),
@@ -4058,7 +4075,8 @@ public class CrudHandlerTest {
   public void
       checkAndRecoverBeforeIndexRecords_RuntimeExceptionWithExecutionExceptionCauseThrown_ShouldThrowCrudException()
           throws Exception {
-    // Arrange
+    // Arrange: the first read returns as many records as its limit, so the before-index scan is
+    // read again without the limit, and iterating that storage scanner fails
     Scan scanWithIndex = prepareScanWithIndex();
     Scan expectedBeforeIndexScan = prepareExpectedBeforeIndexScan();
     TransactionContext context =
@@ -4071,6 +4089,7 @@ public class CrudHandlerTest {
     when(iterator.hasNext()).thenThrow(runtimeException);
     Scanner beforeIndexScanner = mock(Scanner.class);
     when(beforeIndexScanner.iterator()).thenReturn(iterator);
+    when(storage.scan(probeOf(expectedBeforeIndexScan))).thenReturn(scannerOfFullProbe());
     when(storage.scan(expectedBeforeIndexScan)).thenReturn(beforeIndexScanner);
 
     // Act Assert
@@ -4086,7 +4105,8 @@ public class CrudHandlerTest {
   public void
       checkAndRecoverBeforeIndexRecords_RuntimeExceptionWithoutExecutionExceptionCauseThrown_ShouldThrowRuntimeException()
           throws Exception {
-    // Arrange
+    // Arrange: the first read returns as many records as its limit, so the before-index scan is
+    // read again without the limit, and iterating that storage scanner fails
     Scan scanWithIndex = prepareScanWithIndex();
     Scan expectedBeforeIndexScan = prepareExpectedBeforeIndexScan();
     TransactionContext context =
@@ -4098,6 +4118,7 @@ public class CrudHandlerTest {
     when(iterator.hasNext()).thenThrow(runtimeException);
     Scanner beforeIndexScanner = mock(Scanner.class);
     when(beforeIndexScanner.iterator()).thenReturn(iterator);
+    when(storage.scan(probeOf(expectedBeforeIndexScan))).thenReturn(scannerOfFullProbe());
     when(storage.scan(expectedBeforeIndexScan)).thenReturn(beforeIndexScanner);
 
     // Act Assert
@@ -4106,6 +4127,25 @@ public class CrudHandlerTest {
                 handler.checkAndRecoverBeforeIndexRecords(
                     scanWithIndex, context, TRANSACTION_TABLE_METADATA))
         .isSameAs(runtimeException);
+  }
+
+  @Test
+  void checkAndRecoverBeforeIndexRecords_StorageScanFails_ShouldThrowCrudException()
+      throws Exception {
+    // Arrange
+    Scan scanWithIndex = prepareScanWithIndex();
+    ExecutionException executionException = new ExecutionException("error");
+    when(storage.scan(probeOf(prepareExpectedBeforeIndexScan()))).thenThrow(executionException);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    // Act Assert
+    assertThatThrownBy(
+            () ->
+                handler.checkAndRecoverBeforeIndexRecords(
+                    scanWithIndex, context, TRANSACTION_TABLE_METADATA))
+        .isInstanceOf(CrudException.class)
+        .hasCause(executionException);
   }
 
   @Test
@@ -4124,12 +4164,9 @@ public class CrudHandlerTest {
 
     // Before-index scan: first call finds a rolled-back record, second call finds nothing
     TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
-    Scanner beforeIndexScanner1 = mock(Scanner.class);
-    when(beforeIndexScanner1.iterator())
-        .thenReturn(Collections.<Result>singletonList(preparedResult).iterator());
-    Scanner beforeIndexScanner2 = mock(Scanner.class);
-    when(beforeIndexScanner2.iterator()).thenReturn(Collections.emptyIterator());
-    when(storage.scan(expectedBeforeIndexScan))
+    Scanner beforeIndexScanner1 = scannerOf(preparedResult);
+    Scanner beforeIndexScanner2 = scannerOf();
+    when(storage.scan(probeOf(expectedBeforeIndexScan)))
         .thenReturn(beforeIndexScanner1)
         .thenReturn(beforeIndexScanner2);
 
@@ -4154,7 +4191,7 @@ public class CrudHandlerTest {
 
     // Assert
     verify(storage, times(2)).scan(mainIndexScan);
-    verify(storage, times(2)).scan(expectedBeforeIndexScan);
+    verify(storage, times(2)).scan(probeOf(expectedBeforeIndexScan));
     verify(recoveryExecutor)
         .execute(
             any(Snapshot.Key.class),
@@ -4181,10 +4218,8 @@ public class CrudHandlerTest {
 
     // Before-index scan finds a rolled-forward record
     TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
-    Scanner beforeIndexScanner = mock(Scanner.class);
-    when(beforeIndexScanner.iterator())
-        .thenReturn(Collections.<Result>singletonList(preparedResult).iterator());
-    when(storage.scan(expectedBeforeIndexScan)).thenReturn(beforeIndexScanner);
+    Scanner beforeIndexScanner = scannerOf(preparedResult);
+    when(storage.scan(probeOf(expectedBeforeIndexScan))).thenReturn(beforeIndexScanner);
 
     @SuppressWarnings("unchecked")
     Future<Void> recoveryFuture = mock(Future.class);
@@ -4207,7 +4242,7 @@ public class CrudHandlerTest {
 
     // Assert
     verify(storage, times(1)).scan(mainIndexScan);
-    verify(storage, times(1)).scan(expectedBeforeIndexScan);
+    verify(storage, times(1)).scan(probeOf(expectedBeforeIndexScan));
     verify(recoveryFuture, never()).get();
   }
 
@@ -4226,16 +4261,10 @@ public class CrudHandlerTest {
 
     // Before-index scan always finds a rolled-back record
     TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
-    Scanner beforeIndexScanner1 = mock(Scanner.class);
-    when(beforeIndexScanner1.iterator())
-        .thenReturn(Collections.<Result>singletonList(preparedResult).iterator());
-    Scanner beforeIndexScanner2 = mock(Scanner.class);
-    when(beforeIndexScanner2.iterator())
-        .thenReturn(Collections.<Result>singletonList(preparedResult).iterator());
-    Scanner beforeIndexScanner3 = mock(Scanner.class);
-    when(beforeIndexScanner3.iterator())
-        .thenReturn(Collections.<Result>singletonList(preparedResult).iterator());
-    when(storage.scan(expectedBeforeIndexScan))
+    Scanner beforeIndexScanner1 = scannerOf(preparedResult);
+    Scanner beforeIndexScanner2 = scannerOf(preparedResult);
+    Scanner beforeIndexScanner3 = scannerOf(preparedResult);
+    when(storage.scan(probeOf(expectedBeforeIndexScan)))
         .thenReturn(beforeIndexScanner1)
         .thenReturn(beforeIndexScanner2)
         .thenReturn(beforeIndexScanner3);
@@ -4261,7 +4290,7 @@ public class CrudHandlerTest {
         .isInstanceOf(CrudConflictException.class);
 
     verify(storage, times(3)).scan(mainIndexScan);
-    verify(storage, times(3)).scan(expectedBeforeIndexScan);
+    verify(storage, times(3)).scan(probeOf(expectedBeforeIndexScan));
     verify(recoveryExecutor, times(3))
         .execute(
             any(Snapshot.Key.class),
@@ -4295,12 +4324,9 @@ public class CrudHandlerTest {
 
     // Before-index scan: first call finds a rolled-back record, second call finds nothing
     TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
-    Scanner beforeIndexScanner1 = mock(Scanner.class);
-    when(beforeIndexScanner1.iterator())
-        .thenReturn(Collections.<Result>singletonList(preparedResult).iterator());
-    Scanner beforeIndexScanner2 = mock(Scanner.class);
-    when(beforeIndexScanner2.iterator()).thenReturn(Collections.emptyIterator());
-    when(storage.scan(expectedBeforeIndexScan))
+    Scanner beforeIndexScanner1 = scannerOf(preparedResult);
+    Scanner beforeIndexScanner2 = scannerOf();
+    when(storage.scan(probeOf(expectedBeforeIndexScan)))
         .thenReturn(beforeIndexScanner1)
         .thenReturn(beforeIndexScanner2);
 
@@ -4351,14 +4377,11 @@ public class CrudHandlerTest {
 
     // Before-index scan: first call finds a rolled-back record, second finds nothing
     TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
-    Scanner beforeIndexScanner1 = mock(Scanner.class);
-    when(beforeIndexScanner1.iterator())
-        .thenReturn(Collections.<Result>singletonList(preparedResult).iterator());
-    Scanner beforeIndexScanner2 = mock(Scanner.class);
-    when(beforeIndexScanner2.iterator()).thenReturn(Collections.emptyIterator());
+    Scanner beforeIndexScanner1 = scannerOf(preparedResult);
+    Scanner beforeIndexScanner2 = scannerOf();
 
     when(storage.scan(scanForStorage)).thenReturn(storageScanner1).thenReturn(storageScanner2);
-    when(storage.scan(expectedBeforeIndexScan))
+    when(storage.scan(probeOf(expectedBeforeIndexScan)))
         .thenReturn(beforeIndexScanner1)
         .thenReturn(beforeIndexScanner2);
 
@@ -4383,7 +4406,7 @@ public class CrudHandlerTest {
 
     // Assert
     verify(storage, times(2)).scan(scanForStorage);
-    verify(storage, times(2)).scan(expectedBeforeIndexScan);
+    verify(storage, times(2)).scan(probeOf(expectedBeforeIndexScan));
     verify(recoveryExecutor)
         .execute(
             any(Snapshot.Key.class),
@@ -4412,7 +4435,7 @@ public class CrudHandlerTest {
     when(storage.scan(scanForStorage)).thenReturn(scannerOf(v1)).thenReturn(scannerOf(v2));
 
     TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
-    when(storage.scan(expectedBeforeIndexScan))
+    when(storage.scan(probeOf(expectedBeforeIndexScan)))
         .thenReturn(scannerOf(preparedResult))
         .thenReturn(scannerOf());
     @SuppressWarnings("unchecked")
@@ -4479,12 +4502,10 @@ public class CrudHandlerTest {
 
     // Before-index scan finds a rolled-forward record
     TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
-    Scanner beforeIndexScanner = mock(Scanner.class);
-    when(beforeIndexScanner.iterator())
-        .thenReturn(Collections.<Result>singletonList(preparedResult).iterator());
+    Scanner beforeIndexScanner = scannerOf(preparedResult);
 
     when(storage.scan(scanForStorage)).thenReturn(storageScanner);
-    when(storage.scan(expectedBeforeIndexScan)).thenReturn(beforeIndexScanner);
+    when(storage.scan(probeOf(expectedBeforeIndexScan))).thenReturn(beforeIndexScanner);
 
     @SuppressWarnings("unchecked")
     Future<Void> recoveryFuture = mock(Future.class);
@@ -4507,7 +4528,7 @@ public class CrudHandlerTest {
 
     // Assert
     verify(storage, times(1)).scan(scanForStorage);
-    verify(storage, times(1)).scan(expectedBeforeIndexScan);
+    verify(storage, times(1)).scan(probeOf(expectedBeforeIndexScan));
     verify(recoveryFuture, never()).get();
   }
 
@@ -4539,16 +4560,10 @@ public class CrudHandlerTest {
 
     // Before-index scan always finds a rolled-back record
     TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
-    Scanner beforeIndexScanner1 = mock(Scanner.class);
-    when(beforeIndexScanner1.iterator())
-        .thenReturn(Collections.<Result>singletonList(preparedResult).iterator());
-    Scanner beforeIndexScanner2 = mock(Scanner.class);
-    when(beforeIndexScanner2.iterator())
-        .thenReturn(Collections.<Result>singletonList(preparedResult).iterator());
-    Scanner beforeIndexScanner3 = mock(Scanner.class);
-    when(beforeIndexScanner3.iterator())
-        .thenReturn(Collections.<Result>singletonList(preparedResult).iterator());
-    when(storage.scan(expectedBeforeIndexScan))
+    Scanner beforeIndexScanner1 = scannerOf(preparedResult);
+    Scanner beforeIndexScanner2 = scannerOf(preparedResult);
+    Scanner beforeIndexScanner3 = scannerOf(preparedResult);
+    when(storage.scan(probeOf(expectedBeforeIndexScan)))
         .thenReturn(beforeIndexScanner1)
         .thenReturn(beforeIndexScanner2)
         .thenReturn(beforeIndexScanner3);
@@ -4574,7 +4589,7 @@ public class CrudHandlerTest {
         .isInstanceOf(CrudConflictException.class);
 
     verify(storage, times(3)).scan(scanForStorage);
-    verify(storage, times(3)).scan(expectedBeforeIndexScan);
+    verify(storage, times(3)).scan(probeOf(expectedBeforeIndexScan));
     verify(recoveryExecutor, times(3))
         .execute(
             any(Snapshot.Key.class),
@@ -4606,12 +4621,10 @@ public class CrudHandlerTest {
 
     // Before-index scan finds a rolled-back record
     TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
-    Scanner beforeIndexScanner = mock(Scanner.class);
-    when(beforeIndexScanner.iterator())
-        .thenReturn(Collections.<Result>singletonList(preparedResult).iterator());
+    Scanner beforeIndexScanner = scannerOf(preparedResult);
 
     when(storage.scan(scanForStorage)).thenReturn(storageScanner);
-    when(storage.scan(expectedBeforeIndexScan)).thenReturn(beforeIndexScanner);
+    when(storage.scan(probeOf(expectedBeforeIndexScan))).thenReturn(beforeIndexScanner);
 
     @SuppressWarnings("unchecked")
     Future<Void> recoveryFuture = mock(Future.class);
@@ -4635,7 +4648,7 @@ public class CrudHandlerTest {
     assertThatThrownBy(txScanner::close).isInstanceOf(CrudConflictException.class);
 
     verify(storage).scan(scanForStorage);
-    verify(storage).scan(expectedBeforeIndexScan);
+    verify(storage).scan(probeOf(expectedBeforeIndexScan));
     verify(recoveryExecutor)
         .execute(
             any(Snapshot.Key.class),
@@ -4666,12 +4679,10 @@ public class CrudHandlerTest {
 
     // Before-index scan finds a rolled-forward record
     TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
-    Scanner beforeIndexScanner = mock(Scanner.class);
-    when(beforeIndexScanner.iterator())
-        .thenReturn(Collections.<Result>singletonList(preparedResult).iterator());
+    Scanner beforeIndexScanner = scannerOf(preparedResult);
 
     when(storage.scan(scanForStorage)).thenReturn(storageScanner);
-    when(storage.scan(expectedBeforeIndexScan)).thenReturn(beforeIndexScanner);
+    when(storage.scan(probeOf(expectedBeforeIndexScan))).thenReturn(beforeIndexScanner);
 
     @SuppressWarnings("unchecked")
     Future<Void> recoveryFuture = mock(Future.class);
@@ -4696,7 +4707,7 @@ public class CrudHandlerTest {
 
     // Assert
     verify(storage).scan(scanForStorage);
-    verify(storage).scan(expectedBeforeIndexScan);
+    verify(storage).scan(probeOf(expectedBeforeIndexScan));
     verify(recoveryExecutor)
         .execute(
             any(Snapshot.Key.class),
@@ -4772,11 +4783,8 @@ public class CrudHandlerTest {
     when(storage.scan(scanForStorage)).thenReturn(storageScanner);
 
     // The before-index scan would find a prepared record if it ran
-    Scanner beforeIndexScanner = mock(Scanner.class);
-    when(beforeIndexScanner.iterator())
-        .thenReturn(
-            Collections.<Result>singletonList(prepareResult(TransactionState.PREPARED)).iterator());
-    when(storage.scan(prepareExpectedBeforeIndexScan())).thenReturn(beforeIndexScanner);
+    Scanner beforeIndexScanner = scannerOf(prepareResult(TransactionState.PREPARED));
+    when(storage.scan(probeOf(prepareExpectedBeforeIndexScan()))).thenReturn(beforeIndexScanner);
 
     ConsensusCommitScanner actualScanner =
         (ConsensusCommitScanner) handler.getScanner(scanWithIndex, context);
@@ -5248,6 +5256,147 @@ public class CrudHandlerTest {
     assertThat(result).isPresent();
     assertThat(result.get()).isEqualTo(committedResult);
     verify(indexScanner).close();
+  }
+
+  @ParameterizedTest
+  @EnumSource(Isolation.class)
+  void
+      checkAndRecoverBeforeIndexRecords_FewerRecordsThanScanFetchSize_ShouldReadScanOnlyWithScanFetchSizeAsLimit(
+          Isolation isolation) throws Exception {
+    // Arrange: the before-index scan is read with the scan fetch size as its limit in every
+    // isolation level, also in SERIALIZABLE, because every record of the scan is processed and the
+    // result does not depend on the order of the records
+    Scan scanWithIndex = prepareScanWithIndex();
+    Scan expectedBeforeIndexScan = prepareExpectedBeforeIndexScan();
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, isolation, false, false);
+
+    TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
+    List<FakeStorageScanner> opened = stubStorageScan(expectedBeforeIndexScan, preparedResult);
+
+    @SuppressWarnings("unchecked")
+    Future<Void> recoveryFuture = mock(Future.class);
+    when(recoveryExecutor.execute(
+            any(Snapshot.Key.class),
+            eq(expectedBeforeIndexScan),
+            eq(preparedResult),
+            eq(ANY_ID_1),
+            eq(RecoveryExecutor.RecoveryType.RETURN_LATEST_RESULT_AND_RECOVER)))
+        .thenAnswer(
+            invocation ->
+                new RecoveryExecutor.Result(
+                    invocation.getArgument(0), Optional.of(preparedResult), recoveryFuture, false));
+
+    // Act
+    boolean actual =
+        handler.checkAndRecoverBeforeIndexRecords(
+            scanWithIndex, context, TRANSACTION_TABLE_METADATA);
+
+    // Assert
+    assertThat(actual).isFalse();
+    verify(storage).scan(probeOf(expectedBeforeIndexScan));
+    assertThat(opened).hasSize(1);
+    assertThat(opened.get(0).isClosed()).isTrue();
+    assertThat(context.recoveryResults).hasSize(1);
+  }
+
+  @Test
+  void
+      checkAndRecoverBeforeIndexRecords_AsManyRecordsAsScanFetchSize_ShouldReadScanAgainWithoutLimit()
+          throws Exception {
+    // Arrange: the before-index scan matches as many prepared records as the scan fetch size, and
+    // each of them is rolled forward. The first read returns as many records as its limit, so they
+    // are discarded without being processed, and the scan is read again without the limit.
+    Scan scanWithIndex = prepareScanWithIndex();
+    Scan expectedBeforeIndexScan = prepareExpectedBeforeIndexScan();
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    List<Result> records = new ArrayList<>();
+    for (int i = 0; i < SCAN_FETCH_SIZE; i++) {
+      records.add(prepareResult(ANY_TEXT_1, "prepared" + i, TransactionState.PREPARED));
+    }
+    List<FakeStorageScanner> opened =
+        stubStorageScan(expectedBeforeIndexScan, records.toArray(new Result[0]));
+
+    @SuppressWarnings("unchecked")
+    Future<Void> recoveryFuture = mock(Future.class);
+    when(recoveryExecutor.execute(
+            any(Snapshot.Key.class),
+            eq(expectedBeforeIndexScan),
+            any(TransactionResult.class),
+            eq(ANY_ID_1),
+            eq(RecoveryExecutor.RecoveryType.RETURN_LATEST_RESULT_AND_RECOVER)))
+        .thenAnswer(
+            invocation ->
+                new RecoveryExecutor.Result(
+                    invocation.getArgument(0),
+                    Optional.of((TransactionResult) invocation.getArgument(2)),
+                    recoveryFuture,
+                    false));
+
+    // Act
+    boolean actual =
+        handler.checkAndRecoverBeforeIndexRecords(
+            scanWithIndex, context, TRANSACTION_TABLE_METADATA);
+
+    // Assert
+    assertThat(actual).isFalse();
+    verify(storage).scan(probeOf(expectedBeforeIndexScan));
+    verify(storage).scan(expectedBeforeIndexScan);
+    assertThat(opened).hasSize(2).allMatch(FakeStorageScanner::isClosed);
+    // Each prepared record is recovered once, as read the second time
+    verify(recoveryExecutor, times(SCAN_FETCH_SIZE))
+        .execute(any(Snapshot.Key.class), any(), any(), any(), any());
+    assertThat(context.recoveryResults).hasSize(SCAN_FETCH_SIZE);
+  }
+
+  @Test
+  void checkAndRecoverBeforeIndexRecords_ScanFetchSizeBelowOne_ShouldReadScanOnceWithoutLimit()
+      throws Exception {
+    // Arrange: a scan fetch size below 1 gives no limit to read the scan with first
+    handler =
+        new CrudHandler(
+            storage,
+            recoveryExecutor,
+            tableMetadataManager,
+            false,
+            false,
+            0,
+            mutationConditionsValidator,
+            parallelExecutor);
+    Scan scanWithIndex = prepareScanWithIndex();
+    Scan expectedBeforeIndexScan = prepareExpectedBeforeIndexScan();
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
+    List<FakeStorageScanner> opened = stubStorageScan(expectedBeforeIndexScan, preparedResult);
+
+    @SuppressWarnings("unchecked")
+    Future<Void> recoveryFuture = mock(Future.class);
+    when(recoveryExecutor.execute(
+            any(Snapshot.Key.class),
+            eq(expectedBeforeIndexScan),
+            eq(preparedResult),
+            eq(ANY_ID_1),
+            eq(RecoveryExecutor.RecoveryType.RETURN_LATEST_RESULT_AND_RECOVER)))
+        .thenAnswer(
+            invocation ->
+                new RecoveryExecutor.Result(
+                    invocation.getArgument(0), Optional.of(preparedResult), recoveryFuture, false));
+
+    // Act
+    boolean actual =
+        handler.checkAndRecoverBeforeIndexRecords(
+            scanWithIndex, context, TRANSACTION_TABLE_METADATA);
+
+    // Assert
+    assertThat(actual).isFalse();
+    verify(storage).scan(expectedBeforeIndexScan);
+    assertThat(opened).hasSize(1);
+    assertThat(opened.get(0).isClosed()).isTrue();
+    assertThat(context.recoveryResults).hasSize(1);
   }
 
   @Test
