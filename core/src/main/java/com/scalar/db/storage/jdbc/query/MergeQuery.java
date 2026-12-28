@@ -111,19 +111,10 @@ public class MergeQuery implements UpsertQuery {
     PreparedStatementBinder binder =
         new PreparedStatementBinder(preparedStatement, tableMetadata, rdbEngine);
 
-    for (Column<?> column : partitionKey.getColumns()) {
-      column.accept(binder);
-      binder.throwSQLExceptionIfOccurred();
-    }
+    binder.bind(partitionKey.getColumns());
     if (clusteringKey.isPresent()) {
-      for (Column<?> column : clusteringKey.get().getColumns()) {
-        column.accept(binder);
-        binder.throwSQLExceptionIfOccurred();
-      }
+      binder.bind(clusteringKey.get().getColumns());
     }
-    for (Column<?> column : columns.values()) {
-      column.accept(binder);
-      binder.throwSQLExceptionIfOccurred();
-    }
+    binder.bind(columns.values());
   }
 }

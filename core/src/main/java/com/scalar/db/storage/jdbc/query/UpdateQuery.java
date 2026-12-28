@@ -1,10 +1,10 @@
 package com.scalar.db.storage.jdbc.query;
 
-import static com.scalar.db.storage.jdbc.query.QueryUtils.getConditionString;
+import static com.scalar.db.storage.jdbc.query.QueryUtils.getPrimaryKeyAndConditionsString;
 import static com.scalar.db.storage.jdbc.query.QueryUtils.getSelfAssignmentColumnName;
+import static com.scalar.db.storage.jdbc.query.QueryUtils.takesValue;
 
 import com.scalar.db.api.ConditionalExpression;
-import com.scalar.db.api.ConditionalExpression.Operator;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.io.Column;
 import com.scalar.db.io.Key;
@@ -12,7 +12,6 @@ import com.scalar.db.storage.jdbc.RdbEngineStrategy;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -50,7 +49,7 @@ public class UpdateQuery implements Query {
         + " SET "
         + makeSetSqlString()
         + " WHERE "
-        + makeConditionSqlString();
+        + getPrimaryKeyAndConditionsString(partitionKey, clusteringKey, otherConditions, rdbEngine);
   }
 
   private String makeSetSqlString() {
@@ -66,46 +65,22 @@ public class UpdateQuery implements Query {
         .collect(Collectors.joining(","));
   }
 
-  private String makeConditionSqlString() {
-    List<String> conditions = new ArrayList<>();
-    partitionKey.getColumns().forEach(v -> conditions.add(rdbEngine.enclose(v.getName()) + "=?"));
-    clusteringKey.ifPresent(
-        k -> k.getColumns().forEach(v -> conditions.add(rdbEngine.enclose(v.getName()) + "=?")));
-    otherConditions.forEach(
-        c ->
-            conditions.add(
-                getConditionString(c.getColumn().getName(), c.getOperator(), rdbEngine)));
-    return String.join(" AND ", conditions);
-  }
-
   @Override
   public void bind(PreparedStatement preparedStatement) throws SQLException {
     PreparedStatementBinder binder =
         new PreparedStatementBinder(preparedStatement, tableMetadata, rdbEngine);
 
-    for (Column<?> column : columns.values()) {
-      column.accept(binder);
-      binder.throwSQLExceptionIfOccurred();
-    }
+    binder.bind(columns.values());
 
-    for (Column<?> column : partitionKey.getColumns()) {
-      column.accept(binder);
-      binder.throwSQLExceptionIfOccurred();
-    }
+    binder.bind(partitionKey.getColumns());
 
     if (clusteringKey.isPresent()) {
-      for (Column<?> column : clusteringKey.get().getColumns()) {
-        column.accept(binder);
-        binder.throwSQLExceptionIfOccurred();
-      }
+      binder.bind(clusteringKey.get().getColumns());
     }
 
     for (ConditionalExpression condition : otherConditions) {
-      // no need to bind for 'is null' and 'is not null' conditions
-      if (condition.getOperator() != Operator.IS_NULL
-          && condition.getOperator() != Operator.IS_NOT_NULL) {
-        condition.getColumn().accept(binder);
-        binder.throwSQLExceptionIfOccurred();
+      if (takesValue(condition.getOperator())) {
+        binder.bind(condition.getColumn());
       }
     }
   }

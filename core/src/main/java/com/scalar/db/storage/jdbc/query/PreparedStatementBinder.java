@@ -42,7 +42,31 @@ public class PreparedStatementBinder implements ColumnVisitor {
     this.rdbEngine = rdbEngine;
   }
 
-  public void throwSQLExceptionIfOccurred() throws SQLException {
+  /**
+   * Binds the value of the column to the next parameter. Unlike {@code column.accept(binder)}, this
+   * throws the exception if the binding fails.
+   *
+   * @param column the column
+   * @throws SQLException if the binding fails
+   */
+  public void bind(Column<?> column) throws SQLException {
+    column.accept(this);
+    throwSQLExceptionIfOccurred();
+  }
+
+  /**
+   * Binds the values of the columns to the next parameters, in order.
+   *
+   * @param columns the columns
+   * @throws SQLException if the binding fails
+   */
+  public void bind(Iterable<? extends Column<?>> columns) throws SQLException {
+    for (Column<?> column : columns) {
+      bind(column);
+    }
+  }
+
+  private void throwSQLExceptionIfOccurred() throws SQLException {
     if (sqlException != null) {
       throw sqlException;
     }
@@ -196,33 +220,21 @@ public class PreparedStatementBinder implements ColumnVisitor {
     }
   }
 
-  public void bindLikeClause(LikeExpression likeExpression) {
-    try {
-      String pattern = rdbEngine.getPattern(likeExpression);
-      String escape = rdbEngine.getEscape(likeExpression);
-      preparedStatement.setString(index++, pattern);
-      if (escape != null) {
-        preparedStatement.setString(index++, escape);
-      }
-    } catch (SQLException e) {
-      sqlException = e;
+  public void bindLikeClause(LikeExpression likeExpression) throws SQLException {
+    String pattern = rdbEngine.getPattern(likeExpression);
+    String escape = rdbEngine.getEscape(likeExpression);
+    preparedStatement.setString(index++, pattern);
+    if (escape != null) {
+      preparedStatement.setString(index++, escape);
     }
   }
 
-  public void bindArray(List<Column<?>> columns) {
-    try {
-      rdbEngine.bindArrayToPreparedStatement(preparedStatement, index++, columns);
-    } catch (SQLException e) {
-      sqlException = e;
-    }
+  public void bindArray(List<Column<?>> columns) throws SQLException {
+    rdbEngine.bindArrayToPreparedStatement(preparedStatement, index++, columns);
   }
 
-  public void bindArrayForMutations(List<Column<?>> columns) {
-    try {
-      rdbEngine.bindArrayForMutationsToPreparedStatement(preparedStatement, index++, columns);
-    } catch (SQLException e) {
-      sqlException = e;
-    }
+  public void bindArrayForMutations(List<Column<?>> columns) throws SQLException {
+    rdbEngine.bindArrayForMutationsToPreparedStatement(preparedStatement, index++, columns);
   }
 
   private int getSqlType(String name) {

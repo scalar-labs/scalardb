@@ -39,7 +39,6 @@ public class InsertWithArraysQuery extends InsertQuery {
         valuesOfColumn.add(row.get(i));
       }
       binder.bindArrayForMutations(valuesOfColumn);
-      binder.throwSQLExceptionIfOccurred();
     }
   }
 }

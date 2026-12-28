@@ -1,5 +1,7 @@
 package com.scalar.db.storage.jdbc.query;
 
+import static com.scalar.db.storage.jdbc.query.QueryUtils.getColumnsAndValuesString;
+
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.io.Column;
 import com.scalar.db.io.Key;
@@ -48,7 +50,7 @@ public class InsertOnConflictDoUpdateQuery implements UpsertQuery {
         + rdbEngine.encloseFullTableName(schema, table)
         + targetAlias()
         + " "
-        + makeValuesSqlString()
+        + getColumnsAndValuesString(partitionKey, clusteringKey, columns.keySet(), rdbEngine)
         + " "
         + makeOnConflictDoUpdateSqlString();
   }
@@ -56,19 +58,6 @@ public class InsertOnConflictDoUpdateQuery implements UpsertQuery {
   // A target table named excluded makes excluded.col ambiguous, and an alias hides the table name.
   private String targetAlias() {
     return table.equalsIgnoreCase("excluded") ? " AS t1" : "";
-  }
-
-  private String makeValuesSqlString() {
-    List<String> names = new ArrayList<>();
-    partitionKey.getColumns().forEach(v -> names.add(v.getName()));
-    clusteringKey.ifPresent(k -> k.getColumns().forEach(v -> names.add(v.getName())));
-    names.addAll(columns.keySet());
-
-    return "("
-        + names.stream().map(rdbEngine::enclose).collect(Collectors.joining(","))
-        + ") VALUES ("
-        + names.stream().map(n -> "?").collect(Collectors.joining(","))
-        + ")";
   }
 
   private String makeOnConflictDoUpdateSqlString() {
@@ -97,21 +86,12 @@ public class InsertOnConflictDoUpdateQuery implements UpsertQuery {
     PreparedStatementBinder binder =
         new PreparedStatementBinder(preparedStatement, tableMetadata, rdbEngine);
 
-    for (Column<?> column : partitionKey.getColumns()) {
-      column.accept(binder);
-      binder.throwSQLExceptionIfOccurred();
-    }
+    binder.bind(partitionKey.getColumns());
 
     if (clusteringKey.isPresent()) {
-      for (Column<?> column : clusteringKey.get().getColumns()) {
-        column.accept(binder);
-        binder.throwSQLExceptionIfOccurred();
-      }
+      binder.bind(clusteringKey.get().getColumns());
     }
 
-    for (Column<?> column : columns.values()) {
-      column.accept(binder);
-      binder.throwSQLExceptionIfOccurred();
-    }
+    binder.bind(columns.values());
   }
 }

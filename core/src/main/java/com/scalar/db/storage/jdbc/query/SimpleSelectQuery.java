@@ -1,5 +1,7 @@
 package com.scalar.db.storage.jdbc.query;
 
+import static com.scalar.db.storage.jdbc.query.QueryUtils.getConditionString;
+
 import com.scalar.db.api.ConditionalExpression;
 import com.scalar.db.api.ConditionalExpression.Operator;
 import com.scalar.db.api.LikeExpression;
@@ -133,7 +135,7 @@ public class SimpleSelectQuery implements SelectQuery {
     ConditionalExpression condition = alternatives.iterator().next();
     String column = rdbEngine.enclose(condition.getColumn().getName());
     if (alternatives.size() == 1) {
-      return column + convert(condition);
+      return convert(column, condition);
     }
     if (isComparedWithArray(condition)) {
       return column + "=ANY(?)";
@@ -145,30 +147,11 @@ public class SimpleSelectQuery implements SelectQuery {
     return rdbEngine.supportsComparisonWithArray(condition.getColumn().getDataType());
   }
 
-  private String convert(ConditionalExpression condition) {
-    switch (condition.getOperator()) {
-      case EQ:
-        return "=?";
-      case NE:
-        return "!=?";
-      case GT:
-        return ">?";
-      case GTE:
-        return ">=?";
-      case LT:
-        return "<?";
-      case LTE:
-        return "<=?";
-      case IS_NULL:
-        return " IS NULL";
-      case IS_NOT_NULL:
-        return " IS NOT NULL";
-      case LIKE:
-      case NOT_LIKE:
-        return convert((LikeExpression) condition);
-      default:
-        throw new AssertionError("Unknown operator: " + condition.getOperator());
+  private String convert(String column, ConditionalExpression condition) {
+    if (condition.getOperator() == Operator.LIKE || condition.getOperator() == Operator.NOT_LIKE) {
+      return column + convert((LikeExpression) condition);
     }
+    return getConditionString(column, condition.getOperator(), "?");
   }
 
   private String convert(LikeExpression condition) {
@@ -246,34 +229,23 @@ public class SimpleSelectQuery implements SelectQuery {
     PreparedStatementBinder binder =
         new PreparedStatementBinder(preparedStatement, tableMetadata, rdbEngine);
     if (partitionKey.isPresent()) {
-      for (Column<?> column : partitionKey.get().getColumns()) {
-        column.accept(binder);
-        binder.throwSQLExceptionIfOccurred();
-      }
+      binder.bind(partitionKey.get().getColumns());
     }
 
     if (clusteringKey.isPresent()) {
-      for (Column<?> column : clusteringKey.get().getColumns()) {
-        column.accept(binder);
-        binder.throwSQLExceptionIfOccurred();
-      }
+      binder.bind(clusteringKey.get().getColumns());
     }
 
     if (commonClusteringKey.isPresent()) {
-      for (Column<?> column : commonClusteringKey.get().getColumns()) {
-        column.accept(binder);
-        binder.throwSQLExceptionIfOccurred();
-      }
+      binder.bind(commonClusteringKey.get().getColumns());
     }
 
     if (startColumn.isPresent()) {
-      startColumn.get().accept(binder);
-      binder.throwSQLExceptionIfOccurred();
+      binder.bind(startColumn.get());
     }
 
     if (endColumn.isPresent()) {
-      endColumn.get().accept(binder);
-      binder.throwSQLExceptionIfOccurred();
+      binder.bind(endColumn.get());
     }
 
     bind(conjunctions.getCommonConditions(), binder);
@@ -293,16 +265,14 @@ public class SimpleSelectQuery implements SelectQuery {
                 .collect(Collectors.toList()));
       } else if (alternatives.size() > 1) {
         for (ConditionalExpression alternative : alternatives) {
-          alternative.getColumn().accept(binder);
-          binder.throwSQLExceptionIfOccurred();
+          binder.bind(alternative.getColumn());
         }
       } else if (condition.getOperator().equals(Operator.LIKE)
           || condition.getOperator().equals(Operator.NOT_LIKE)) {
         binder.bindLikeClause((LikeExpression) condition);
       } else if (!condition.getColumn().hasNullValue()) {
-        condition.getColumn().accept(binder);
+        binder.bind(condition.getColumn());
       }
-      binder.throwSQLExceptionIfOccurred();
     }
   }
 }
