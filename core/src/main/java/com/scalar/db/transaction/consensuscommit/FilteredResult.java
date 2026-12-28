@@ -1,9 +1,9 @@
 package com.scalar.db.transaction.consensuscommit;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.collect.ImmutableSet;
+import com.google.common.collect.ImmutableList;
+import com.google.common.collect.Sets;
 import com.scalar.db.api.Result;
-import com.scalar.db.api.TableMetadata;
 import com.scalar.db.common.AbstractResult;
 import com.scalar.db.common.CoreError;
 import com.scalar.db.io.Column;
@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -30,24 +31,20 @@ import javax.annotation.concurrent.Immutable;
 public class FilteredResult extends AbstractResult {
 
   private final Result original;
-  private final ImmutableSet<String> containedColumnNames;
+  private final ImmutableList<String> projections;
+  private final Set<String> hiddenColumnNames;
 
   public FilteredResult(
       Result original,
       List<String> projections,
-      TableMetadata metadata,
+      TransactionTableMetadata metadata,
       boolean isIncludeMetadataEnabled) {
     this.original = Objects.requireNonNull(original);
-
-    ImmutableSet.Builder<String> builder = ImmutableSet.builder();
-    original.getContainedColumnNames().stream()
-        .filter(c -> projections.isEmpty() || projections.contains(c))
-        .filter(
-            c ->
-                isIncludeMetadataEnabled
-                    || !ConsensusCommitUtils.isTransactionMetaColumn(c, metadata))
-        .forEach(builder::add);
-    containedColumnNames = builder.build();
+    this.projections = ImmutableList.copyOf(projections);
+    hiddenColumnNames =
+        isIncludeMetadataEnabled
+            ? Collections.emptySet()
+            : metadata.getTransactionMetaColumnNames();
   }
 
   /** @deprecated As of release 3.8.0. Will be removed in release 4.0.0 */
@@ -73,7 +70,7 @@ public class FilteredResult extends AbstractResult {
       return;
     }
     for (Column<?> column : key.get().getColumns()) {
-      if (!containedColumnNames.contains(column.getName())) {
+      if (!contains(column.getName())) {
         throw new IllegalStateException(CoreError.COLUMN_NOT_FOUND.buildMessage(column.getName()));
       }
     }
@@ -173,12 +170,18 @@ public class FilteredResult extends AbstractResult {
 
   @Override
   public boolean contains(String columnName) {
-    return containedColumnNames.contains(columnName);
+    return original.contains(columnName) && isVisible(columnName);
   }
 
   @Override
   public Set<String> getContainedColumnNames() {
-    return containedColumnNames;
+    // This returns a view so that the columns are checked only when they are used
+    return Sets.filter(original.getContainedColumnNames(), this::isVisible);
+  }
+
+  private boolean isVisible(String columnName) {
+    return (projections.isEmpty() || projections.contains(columnName))
+        && !hiddenColumnNames.contains(columnName);
   }
 
   @VisibleForTesting
@@ -189,7 +192,7 @@ public class FilteredResult extends AbstractResult {
   @Override
   public Map<String, Column<?>> getColumns() {
     return original.getColumns().entrySet().stream()
-        .filter(e -> containedColumnNames.contains(e.getKey()))
+        .filter(e -> isVisible(e.getKey()))
         .collect(Collectors.toMap(Entry::getKey, Entry::getValue));
   }
 }
