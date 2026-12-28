@@ -495,9 +495,26 @@ public interface RdbEngineStrategy {
   }
 
   /**
-   * Binds the values of the given columns to a prepared statement as an array, for an INSERT
-   * statement that takes an array of the values of each column. This method is called only if
-   * {@link #supportsInsertWithArrays} returns true.
+   * Returns whether the database can update and delete records with a statement that takes an array
+   * of the values of each parameter, with the same results as updating or deleting each record with
+   * its own statement, and locks the records in the order of the arrays. Records are updated in the
+   * form of {@code UPDATE table t1 SET column1=t2.p1, ... FROM unnest(?, ?, ...) AS t2(p1, p2, ...)
+   * WHERE t1.key1=t2.p2 AND ...}, and deleted in the form of {@code DELETE FROM table t1 USING
+   * unnest(?, ?, ...) AS t2(p1, p2, ...) WHERE t1.key1=t2.p1 AND ...}. If this method returns true,
+   * the records of a mutation's conditional updates or deletes that have the same SQL are updated
+   * or deleted with such a statement.
+   *
+   * @return true if the database can update and delete records with such statements
+   */
+  default boolean supportsUpdateAndDeleteWithArrays() {
+    return false;
+  }
+
+  /**
+   * Binds the values of the given columns to a prepared statement as an array, for a statement that
+   * writes records and takes an array of the values of each column or parameter. This method is
+   * called only if {@link #supportsInsertWithArrays} or {@link #supportsUpdateAndDeleteWithArrays}
+   * returns true.
    *
    * @param preparedStatement the prepared statement
    * @param index the index of the parameter to bind the array to
@@ -505,7 +522,7 @@ public interface RdbEngineStrategy {
    *     null
    * @throws SQLException if binding the array fails
    */
-  default void bindArrayForInsertToPreparedStatement(
+  default void bindArrayForMutationsToPreparedStatement(
       PreparedStatement preparedStatement, int index, List<Column<?>> columns) throws SQLException {
     throw new UnsupportedOperationException();
   }

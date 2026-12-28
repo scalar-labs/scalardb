@@ -83,6 +83,12 @@ class RdbEngineSpanner extends RdbEnginePostgresql {
   }
 
   @Override
+  public boolean supportsUpdateAndDeleteWithArrays() {
+    // Spanner doesn't support unnest with multiple arrays
+    return false;
+  }
+
+  @Override
   public int getMaxRowsOfMultiRowInsert(int parametersPerRow) {
     // Spanner allows at most 10,000 parameters in a statement, but its emulator allows only 950
     return 950 / parametersPerRow;

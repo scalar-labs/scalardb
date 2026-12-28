@@ -337,7 +337,7 @@ class RdbEngineFactoryTest {
         "jdbc:yugabytedb://localhost:5433/test?stringtype=unspecified",
         "jdbc:aws-wrapper:postgresql://localhost:5432/test?stringtype=unspecified"
       })
-  void create_GivenUrlWithUnspecifiedStringType_ShouldReturnEngineNotSupportingInsertWithArrays(
+  void create_GivenUrlWithUnspecifiedStringType_ShouldReturnEngineNotSupportingStatementsWithArrays(
       String jdbcUrl) {
     // Arrange
     JdbcConfig config = configWithUrl(jdbcUrl);
@@ -347,6 +347,7 @@ class RdbEngineFactoryTest {
 
     // Assert
     assertThat(engine.supportsInsertWithArrays()).isFalse();
+    assertThat(engine.supportsUpdateAndDeleteWithArrays()).isFalse();
   }
 
   @Test

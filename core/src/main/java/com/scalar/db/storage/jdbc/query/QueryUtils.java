@@ -1,33 +1,58 @@
 package com.scalar.db.storage.jdbc.query;
 
 import com.scalar.db.api.ConditionalExpression;
+import com.scalar.db.api.TableMetadata;
 import com.scalar.db.storage.jdbc.RdbEngineStrategy;
 
-public final class QueryUtils {
+final class QueryUtils {
 
   private QueryUtils() {}
 
-  public static String getConditionString(
+  static String getConditionString(
       String columnName, ConditionalExpression.Operator operator, RdbEngineStrategy rdbEngine) {
+    return getConditionString(rdbEngine.enclose(columnName), operator, "?");
+  }
+
+  /**
+   * Returns a condition that compares the column with the value. The column is enclosed and can be
+   * qualified with an alias, and the value is a placeholder or a column, such as {@code ?} or
+   * {@code t2.p1}.
+   */
+  static String getConditionString(
+      String column, ConditionalExpression.Operator operator, String value) {
     switch (operator) {
       case EQ:
-        return rdbEngine.enclose(columnName) + "=?";
+        return column + "=" + value;
       case NE:
-        return rdbEngine.enclose(columnName) + "<>?";
+        return column + "<>" + value;
       case GT:
-        return rdbEngine.enclose(columnName) + ">?";
+        return column + ">" + value;
       case GTE:
-        return rdbEngine.enclose(columnName) + ">=?";
+        return column + ">=" + value;
       case LT:
-        return rdbEngine.enclose(columnName) + "<?";
+        return column + "<" + value;
       case LTE:
-        return rdbEngine.enclose(columnName) + "<=?";
+        return column + "<=" + value;
       case IS_NULL:
-        return rdbEngine.enclose(columnName) + " IS NULL";
+        return column + " IS NULL";
       case IS_NOT_NULL:
-        return rdbEngine.enclose(columnName) + " IS NOT NULL";
+        return column + " IS NOT NULL";
       default:
         throw new AssertionError();
     }
+  }
+
+  static String getSelfAssignmentColumnName(TableMetadata tableMetadata) {
+    // Prefer a non-primary-key column because some databases restrict or specially handle updates
+    // to primary key columns. For example, Spanner rejects an update to a primary key column even
+    // when the value does not change. A primary key column is used only when the table has no
+    // other column
+    for (String columnName : tableMetadata.getColumnNames()) {
+      if (!tableMetadata.getPartitionKeyNames().contains(columnName)
+          && !tableMetadata.getClusteringKeyNames().contains(columnName)) {
+        return columnName;
+      }
+    }
+    return tableMetadata.getPartitionKeyNames().iterator().next();
   }
 }

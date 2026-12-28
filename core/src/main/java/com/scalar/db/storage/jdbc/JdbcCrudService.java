@@ -4,6 +4,8 @@ import static com.google.common.base.Preconditions.checkArgument;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Iterables;
+import com.scalar.db.api.ConditionalExpression;
+import com.scalar.db.api.ConditionalExpression.Operator;
 import com.scalar.db.api.Delete;
 import com.scalar.db.api.Get;
 import com.scalar.db.api.Mutation;
@@ -22,6 +24,7 @@ import com.scalar.db.io.Column;
 import com.scalar.db.io.DataType;
 import com.scalar.db.io.Key;
 import com.scalar.db.storage.jdbc.query.InsertQuery;
+import com.scalar.db.storage.jdbc.query.MutationWithArraysQuery;
 import com.scalar.db.storage.jdbc.query.Query;
 import com.scalar.db.storage.jdbc.query.QueryBuilder;
 import com.scalar.db.storage.jdbc.query.SelectQuery;
@@ -265,7 +268,32 @@ public class JdbcCrudService {
       return insertRecords(group.getPuts(), connection);
     }
 
+    if (group.mutations.size() > 1
+        && rdbEngine.supportsUpdateAndDeleteWithArrays()
+        && group.isConditional()
+        && group.hasDistinctKeys()
+        && !group.hasNullChecks()) {
+      return updateOrDeleteRecords(group.mutations, connection);
+    }
+
     return executeBatch(group.queries, connection);
+  }
+
+  /**
+   * Updates or deletes the records of conditional mutations that have the same SQL and different
+   * keys, with a statement that takes arrays.
+   */
+  private boolean updateOrDeleteRecords(List<Mutation> mutations, Connection connection)
+      throws SQLException, ExecutionException {
+    TableMetadata tableMetadata = tableMetadataManager.getTableMetadata(mutations.get(0));
+    MutationWithArraysQuery query =
+        new MutationWithArraysQuery(rdbEngine, tableMetadata, mutations);
+    try (PreparedStatement preparedStatement = connection.prepareStatement(query.sql())) {
+      query.bind(preparedStatement);
+      // The statement updates or deletes each record at most once, so the mutations are applied
+      // only if it updates or deletes as many records as there are mutations
+      return query.execute(preparedStatement) == mutations.size();
+    }
   }
 
   private static boolean isPutIfNotExists(Mutation mutation) {
@@ -472,6 +500,48 @@ public class JdbcCrudService {
     private void add(Mutation mutation, Query query) {
       mutations.add(mutation);
       queries.add(query);
+    }
+
+    /**
+     * Returns true if all the mutations are conditional. A delete with DeleteIfExists has the same
+     * SQL as a delete without a condition, so a group can have both.
+     */
+    private boolean isConditional() {
+      for (Query query : queries) {
+        if (!(query instanceof ConditionalMutationQuery)) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    /**
+     * Returns true if no two mutations have the same key. The mutations are in the order of their
+     * records, so mutations with the same key are next to each other.
+     */
+    private boolean hasDistinctKeys() {
+      for (int i = 1; i < mutations.size(); i++) {
+        if (RECORD_ORDER.compare(mutations.get(i - 1), mutations.get(i)) == 0) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    /**
+     * Returns true if the mutations have IS NULL or IS NOT NULL conditions. The mutations have the
+     * same SQL, so they have the same operators as the first one.
+     */
+    private boolean hasNullChecks() {
+      return mutations
+          .get(0)
+          .getCondition()
+          .map(
+              condition ->
+                  condition.getExpressions().stream()
+                      .map(ConditionalExpression::getOperator)
+                      .anyMatch(o -> o == Operator.IS_NULL || o == Operator.IS_NOT_NULL))
+          .orElse(false);
     }
 
     /** Returns the mutations as Puts. The mutations must be Puts. */
