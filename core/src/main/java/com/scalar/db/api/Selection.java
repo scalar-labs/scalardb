@@ -4,7 +4,6 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.scalar.db.io.Key;
-import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
@@ -21,7 +20,7 @@ import javax.annotation.concurrent.NotThreadSafe;
  */
 @NotThreadSafe
 public abstract class Selection extends Operation {
-  private final List<String> projections;
+  private ImmutableList<String> projections;
   private final ImmutableSet<Conjunction> conjunctions;
 
   Selection(
@@ -34,7 +33,7 @@ public abstract class Selection extends Operation {
       List<String> projections,
       ImmutableSet<Conjunction> conjunctions) {
     super(namespace, tableName, partitionKey, clusteringKey, consistency, attributes);
-    this.projections = projections;
+    this.projections = ImmutableList.copyOf(projections);
     this.conjunctions = conjunctions;
   }
 
@@ -46,7 +45,7 @@ public abstract class Selection extends Operation {
   @Deprecated
   public Selection(Key partitionKey, Key clusteringKey) {
     super(partitionKey, clusteringKey);
-    projections = new ArrayList<>();
+    projections = ImmutableList.of();
     conjunctions = ImmutableSet.of();
   }
 
@@ -57,7 +56,7 @@ public abstract class Selection extends Operation {
   @Deprecated
   public Selection(Selection selection) {
     super(selection);
-    projections = new ArrayList<>(selection.projections);
+    projections = selection.projections;
     conjunctions = selection.conjunctions;
   }
 
@@ -70,7 +69,7 @@ public abstract class Selection extends Operation {
    */
   @Deprecated
   public Selection withProjection(String projection) {
-    projections.add(projection);
+    projections = ImmutableList.<String>builder().addAll(projections).add(projection).build();
     return this;
   }
 
@@ -83,19 +82,20 @@ public abstract class Selection extends Operation {
    */
   @Deprecated
   public Selection withProjections(Collection<String> projections) {
-    this.projections.addAll(projections);
+    this.projections =
+        ImmutableList.<String>builder().addAll(this.projections).addAll(projections).build();
     return this;
   }
 
   /** @deprecated As of release 3.6.0. Will be removed in release 4.0.0. */
   @Deprecated
   public void clearProjections() {
-    projections.clear();
+    projections = ImmutableList.of();
   }
 
   @Nonnull
   public List<String> getProjections() {
-    return ImmutableList.copyOf(projections);
+    return projections;
   }
 
   /**

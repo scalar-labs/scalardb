@@ -112,6 +112,7 @@ public class GetBuilder extends SelectionBuilder {
       this.clusteringKey = buildable.clusteringKey;
       this.projections.addAll(buildable.projections);
       this.consistency = buildable.consistency;
+      this.attributes.putAll(buildable.attributes);
     }
 
     @Override
