@@ -7,6 +7,7 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import com.google.common.collect.ImmutableSet;
 import com.scalar.db.api.ConditionBuilder;
+import com.scalar.db.api.ConditionSetBuilder;
 import com.scalar.db.api.Scan;
 import com.scalar.db.api.Selection.Conjunction;
 import com.scalar.db.api.TableMetadata;
@@ -22,8 +23,10 @@ import java.sql.Types;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -544,6 +547,48 @@ public class QueryBuilderTest {
     assertThat(query.sql())
         .isEqualTo(
             encloseSql("SELECT * FROM n1.t1 WHERE v1 IS NULL AND v2 IS NOT NULL", rdbEngine));
+  }
+
+  @ParameterizedTest
+  @EnumSource(RdbEngine.class)
+  public void selectQuery_ForScansDifferingOnlyInConditionValues_ShouldHaveSameSql(
+      RdbEngine rdbEngineType) {
+    // Arrange
+    RdbEngineStrategy rdbEngine = RdbEngine.createRdbEngineStrategy(rdbEngineType);
+    QueryBuilder queryBuilder = new QueryBuilder(rdbEngine);
+    Set<String> sqls = new HashSet<>();
+
+    // Act
+    for (int i = 0; i < 100; i++) {
+      Scan scan =
+          Scan.newBuilder()
+              .namespace(NAMESPACE)
+              .table(TABLE)
+              .all()
+              .where(
+                  ConditionSetBuilder.condition(ConditionBuilder.column("v1").isEqualToInt(i))
+                      .and(ConditionBuilder.column("v2").isLessThanInt(i * 10))
+                      .build())
+              .or(
+                  ConditionSetBuilder.condition(ConditionBuilder.column("v3").isEqualToInt(i * 3))
+                      .and(ConditionBuilder.column("v4").isLessThanInt(i * 7))
+                      .build())
+              .or(ConditionBuilder.column("v5").isEqualToInt(i * 5))
+              .build();
+      sqls.add(
+          queryBuilder
+              .select(Collections.emptyList())
+              .from(NAMESPACE, TABLE, CROSS_PARTITION_TABLE_METADATA)
+              .where(scan.getConjunctions())
+              .build()
+              .sql());
+    }
+
+    // Assert
+    assertThat(sqls)
+        .containsExactly(
+            encloseSql(
+                "SELECT * FROM n1.t1 WHERE v1=? AND v2<? OR v3=? AND v4<? OR v5=?", rdbEngine));
   }
 
   @ParameterizedTest
