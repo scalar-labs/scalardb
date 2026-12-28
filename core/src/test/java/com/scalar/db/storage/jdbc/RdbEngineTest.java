@@ -6,6 +6,7 @@ import static com.scalar.db.storage.jdbc.RdbEngine.ORACLE;
 import static com.scalar.db.storage.jdbc.RdbEngine.POSTGRESQL;
 import static com.scalar.db.storage.jdbc.RdbEngine.SPANNER;
 import static com.scalar.db.storage.jdbc.RdbEngine.SQL_SERVER;
+import static com.scalar.db.storage.jdbc.RdbEngine.YUGABYTE;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
@@ -87,6 +88,16 @@ public class RdbEngineTest {
                 assertThat(thrown).as(description).isInstanceOf(IllegalArgumentException.class);
               }
             });
+  }
+
+  @ParameterizedTest
+  @EnumSource(RdbEngine.class)
+  public void requiresTransactionToFetchIncrementally_ShouldReturnTrueOnlyForPostgresqlDriver(
+      RdbEngine rdbEngineType) {
+    RdbEngineStrategy rdbEngine = RdbEngine.createRdbEngineStrategy(rdbEngineType);
+
+    assertThat(rdbEngine.requiresTransactionToFetchIncrementally())
+        .isEqualTo(rdbEngineType == POSTGRESQL || rdbEngineType == YUGABYTE);
   }
 
   private static void prepareDataTypeMap() {

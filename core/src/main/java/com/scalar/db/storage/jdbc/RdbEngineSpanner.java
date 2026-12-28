@@ -50,6 +50,13 @@ class RdbEngineSpanner extends RdbEnginePostgresql {
   }
 
   @Override
+  public boolean requiresTransactionToFetchIncrementally() {
+    // Unlike the PostgreSQL driver, the Spanner driver streams the records of a query in autocommit
+    // as well
+    return false;
+  }
+
+  @Override
   public String getBinaryTextCollationClause() {
     return "";
   }
