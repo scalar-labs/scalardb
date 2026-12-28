@@ -1,9 +1,9 @@
 package com.scalar.db.api;
 
+import com.scalar.db.common.CoreError;
 import com.scalar.db.exception.storage.ExecutionException;
 import com.scalar.db.exception.storage.NoMutationException;
 import com.scalar.db.exception.storage.RetriableExecutionException;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -150,9 +150,9 @@ public interface DistributedStorage extends AutoCloseable {
    * Retrieves the results of the specified {@link Get} or {@link GetWithIndex} commands, each as
    * {@link #get(Get)} would retrieve it, in the order of the commands.
    *
-   * <p>A storage that can read several records with one request does so (see {@link
-   * StorageInfo#isMultiGetSupported()}); otherwise, the commands are executed one by one. How the
-   * commands are split into requests is up to the storage and may change.
+   * <p>Only a storage that can read several records with one request supports this method (see
+   * {@link StorageInfo#isMultiGetSupported()}); check that before calling it. How the commands are
+   * split into requests is up to the storage and may change.
    *
    * <p>The commands are not executed atomically: when one of them fails, others may have been
    * executed. The results are not guaranteed to come from one consistent read across the commands.
@@ -164,13 +164,10 @@ public interface DistributedStorage extends AutoCloseable {
    * @return a list with an {@code Optional} with the returned result for each command, in the order
    *     of the commands
    * @throws ExecutionException if the operation fails
+   * @throws UnsupportedOperationException if the storage does not support it
    */
-  default List<Optional<Result>> multiGet(List<Get> gets) throws ExecutionException {
-    List<Optional<Result>> results = new ArrayList<>(gets.size());
-    for (Get get : gets) {
-      results.add(get(get));
-    }
-    return results;
+  default List<Optional<Result>> get(List<Get> gets) throws ExecutionException {
+    throw new UnsupportedOperationException(CoreError.MULTI_GET_NOT_SUPPORTED.buildMessage());
   }
 
   /**

@@ -122,7 +122,7 @@ public class JdbcDatabase extends AbstractDistributedStorage {
   }
 
   @Override
-  public List<Optional<Result>> multiGet(List<Get> gets) throws ExecutionException {
+  public List<Optional<Result>> get(List<Get> gets) throws ExecutionException {
     List<Get> targets = new ArrayList<>(gets.size());
     for (Get get : gets) {
       targets.add(copyAndSetTargetToIfNot(get));

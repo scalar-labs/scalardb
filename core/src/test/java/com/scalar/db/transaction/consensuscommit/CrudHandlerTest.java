@@ -843,7 +843,7 @@ public class CrudHandlerTest {
     Get get3 = prepareGet(); // The same record as get1
     Get get4 = prepareGetWithIndex();
     Get get5 = Get.newBuilder(get1).clusteringKey(Key.ofText(ANY_NAME_2, ANY_TEXT_4)).build();
-    when(storage.multiGet(
+    when(storage.get(
             Arrays.asList(
                 toGetForStorageFrom(get1), toGetForStorageFrom(get2), toGetForStorageFrom(get5))))
         .thenReturn(
@@ -872,8 +872,8 @@ public class CrudHandlerTest {
     assertThat(results.get(3)).isEmpty();
     assertThat(results.get(4)).isEmpty();
     assertThat(snapshot.containsKeyInGetSet(get5)).isTrue();
-    verify(storage).multiGet(anyList());
-    verify(storage, never()).get(any());
+    verify(storage).get(anyList());
+    verify(storage, never()).get(any(Get.class));
   }
 
   @Test
@@ -889,7 +889,7 @@ public class CrudHandlerTest {
             .clearConditions()
             .where(column(ANY_NAME_4).isEqualToInt(1))
             .build(); // Another condition
-    when(storage.multiGet(
+    when(storage.get(
             Arrays.asList(
                 toGetForStorageWithConditionFrom(get1, ANY_INT_1),
                 toGetForStorageWithConditionFrom(get2, ANY_INT_1))))
@@ -910,8 +910,8 @@ public class CrudHandlerTest {
     assertThat(results.get(0)).isPresent();
     assertThat(results.get(1)).isEmpty();
     assertThat(results.get(2)).isEmpty();
-    verify(storage).multiGet(anyList());
-    verify(storage).get(any());
+    verify(storage).get(anyList());
+    verify(storage).get(any(Get.class));
     // A Get with conditions that returns nothing may have a record that does not match them, so
     // the record is not recorded as missing in the read set, as for a single Get
     assertThat(snapshot.containsKeyInReadSet(new Snapshot.Key(get1))).isTrue();
@@ -942,7 +942,7 @@ public class CrudHandlerTest {
             .clusteringKey(Key.ofText(ANY_NAME_2, ANY_TEXT_3))
             .build(); // Partition text4
     Get c = Get.newBuilder(a1).partitionKey(Key.ofText(ANY_NAME_1, ANY_TEXT_5)).build(); // Alone
-    when(storage.multiGet(anyList()))
+    when(storage.get(anyList()))
         .thenAnswer(
             invocation -> {
               List<Get> storageGets = invocation.getArgument(0);
@@ -952,7 +952,7 @@ public class CrudHandlerTest {
               }
               return fetched;
             });
-    when(storage.get(any())).thenReturn(Optional.empty());
+    when(storage.get(any(Get.class))).thenReturn(Optional.empty());
     snapshot = new Snapshot(ANY_ID_1, tableMetadataManager, parallelExecutor);
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
@@ -966,12 +966,8 @@ public class CrudHandlerTest {
     assertThat(parallelTasks).hasSize(3); // {a1, a2}, {b1, b2} and c
     // The tasks are in the order of their (first) Gets, for an executor that runs them one by one
     InOrder inOrder = inOrder(storage);
-    inOrder
-        .verify(storage)
-        .multiGet(Arrays.asList(toGetForStorageFrom(a1), toGetForStorageFrom(a2)));
-    inOrder
-        .verify(storage)
-        .multiGet(Arrays.asList(toGetForStorageFrom(b1), toGetForStorageFrom(b2)));
+    inOrder.verify(storage).get(Arrays.asList(toGetForStorageFrom(a1), toGetForStorageFrom(a2)));
+    inOrder.verify(storage).get(Arrays.asList(toGetForStorageFrom(b1), toGetForStorageFrom(b2)));
     inOrder.verify(storage).get(toGetForStorageFrom(c));
   }
 
@@ -982,7 +978,7 @@ public class CrudHandlerTest {
     Get get1 = prepareGet();
     Get get2 = Get.newBuilder(get1).partitionKey(Key.ofText(ANY_NAME_1, ANY_TEXT_4)).build();
     Get get3 = Get.newBuilder(get1).partitionKey(Key.ofText(ANY_NAME_1, ANY_TEXT_5)).build();
-    when(storage.get(any())).thenReturn(Optional.empty());
+    when(storage.get(any(Get.class))).thenReturn(Optional.empty());
     snapshot = new Snapshot(ANY_ID_1, tableMetadataManager, parallelExecutor);
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
@@ -993,8 +989,8 @@ public class CrudHandlerTest {
 
     // Assert
     assertThat(parallelTasks).hasSize(3);
-    verify(storage, times(3)).get(any());
-    verify(storage, never()).multiGet(anyList());
+    verify(storage, times(3)).get(any(Get.class));
+    verify(storage, never()).get(anyList());
   }
 
   @Test
@@ -1005,7 +1001,7 @@ public class CrudHandlerTest {
     Get get1 = prepareGet();
     Get get2 = Get.newBuilder(get1).clusteringKey(Key.ofText(ANY_NAME_2, ANY_TEXT_3)).build();
     Get get3 = Get.newBuilder(get1).clusteringKey(Key.ofText(ANY_NAME_2, ANY_TEXT_4)).build();
-    when(storage.get(any())).thenReturn(Optional.empty());
+    when(storage.get(any(Get.class))).thenReturn(Optional.empty());
     snapshot = new Snapshot(ANY_ID_1, tableMetadataManager, parallelExecutor);
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
@@ -1016,8 +1012,8 @@ public class CrudHandlerTest {
 
     // Assert
     assertThat(parallelTasks).hasSize(3);
-    verify(storage, times(3)).get(any());
-    verify(storage, never()).multiGet(anyList());
+    verify(storage, times(3)).get(any(Get.class));
+    verify(storage, never()).get(anyList());
   }
 
   @Test
@@ -1026,7 +1022,7 @@ public class CrudHandlerTest {
     // Arrange
     Get get1 = prepareGet();
     Get get2 = Get.newBuilder(get1).clusteringKey(Key.ofText(ANY_NAME_2, ANY_TEXT_3)).build();
-    when(storage.multiGet(anyList()))
+    when(storage.get(anyList()))
         .thenReturn(Collections.singletonList(Optional.empty())); // One result for two Gets
     snapshot = new Snapshot(ANY_ID_1, tableMetadataManager, parallelExecutor);
     TransactionContext context =
@@ -1046,7 +1042,7 @@ public class CrudHandlerTest {
     Get get3 = Get.newBuilder(get1).clusteringKey(Key.ofText(ANY_NAME_2, ANY_TEXT_4)).build();
     when(storage.get(toGetForStorageFrom(get1)))
         .thenReturn(Optional.of(prepareResult(TransactionState.COMMITTED)));
-    when(storage.multiGet(Arrays.asList(toGetForStorageFrom(get2), toGetForStorageFrom(get3))))
+    when(storage.get(Arrays.asList(toGetForStorageFrom(get2), toGetForStorageFrom(get3))))
         .thenReturn(
             Arrays.asList(
                 Optional.of(prepareResult(ANY_TEXT_1, ANY_TEXT_3, TransactionState.COMMITTED)),
@@ -1065,7 +1061,7 @@ public class CrudHandlerTest {
     assertThat(results.get(1)).isPresent();
     assertThat(results.get(2)).isEmpty();
     verify(storage).get(toGetForStorageFrom(get1));
-    verify(storage).multiGet(Arrays.asList(toGetForStorageFrom(get2), toGetForStorageFrom(get3)));
+    verify(storage).get(Arrays.asList(toGetForStorageFrom(get2), toGetForStorageFrom(get3)));
   }
 
   @Test
@@ -1078,7 +1074,7 @@ public class CrudHandlerTest {
     Get get3 = prepareGet(); // The same record as get1
     when(storage.get(toGetForStorageFrom(get1)))
         .thenReturn(Optional.of(prepareResult(TransactionState.COMMITTED)));
-    when(storage.multiGet(Arrays.asList(toGetForStorageFrom(get1), toGetForStorageFrom(get2))))
+    when(storage.get(Arrays.asList(toGetForStorageFrom(get1), toGetForStorageFrom(get2))))
         .thenReturn(
             Arrays.asList(
                 Optional.of(prepareResult(TransactionState.COMMITTED)),
@@ -1095,7 +1091,7 @@ public class CrudHandlerTest {
     assertThat(results).hasSize(3).allMatch(Optional::isPresent);
     // In READ_COMMITTED, get1, read before, is read again from storage, here with the multi-get;
     // get3 on the same record as get1 is read again by itself
-    verify(storage).multiGet(Arrays.asList(toGetForStorageFrom(get1), toGetForStorageFrom(get2)));
+    verify(storage).get(Arrays.asList(toGetForStorageFrom(get1), toGetForStorageFrom(get2)));
     verify(storage, times(2)).get(toGetForStorageFrom(get1));
     assertThat(snapshot.containsKeyInReadSet(new Snapshot.Key(get1))).isTrue();
     assertThat(snapshot.containsKeyInReadSet(new Snapshot.Key(get2))).isTrue();
@@ -1115,7 +1111,7 @@ public class CrudHandlerTest {
     Snapshot.Key key2 = new Snapshot.Key(get2);
     TransactionResult prepared1 = prepareResult(TransactionState.PREPARED);
     TransactionResult prepared2 = prepareResult(ANY_TEXT_1, ANY_TEXT_3, TransactionState.PREPARED);
-    when(storage.multiGet(Arrays.asList(toGetForStorageFrom(get1), toGetForStorageFrom(get2))))
+    when(storage.get(Arrays.asList(toGetForStorageFrom(get1), toGetForStorageFrom(get2))))
         .thenReturn(Arrays.asList(Optional.of(prepared1), Optional.of(prepared2)));
     RecoveryExecutor.RecoveryType recoveryType =
         isolation == Isolation.READ_COMMITTED
@@ -1144,7 +1140,7 @@ public class CrudHandlerTest {
     assertThat(results.get(1).get().getText(ANY_NAME_2)).isEqualTo(ANY_TEXT_3);
     verify(recoveryExecutor).execute(key1, get1, prepared1, ANY_ID_1, recoveryType);
     verify(recoveryExecutor).execute(key2, get2, prepared2, ANY_ID_1, recoveryType);
-    verify(storage, never()).get(any());
+    verify(storage, never()).get(any(Get.class));
     // In read-only mode, nothing enters the read set; the get set holds the results for snapshot
     // reads, which READ_COMMITTED does not do
     assertThat(snapshot.containsKeyInReadSet(key1)).isFalse();
@@ -1160,7 +1156,7 @@ public class CrudHandlerTest {
     Get get1 = prepareGet();
     Get get2 = Get.newBuilder(get1).clusteringKey(Key.ofText(ANY_NAME_2, ANY_TEXT_3)).build();
     ExecutionException failure = new ExecutionException("error");
-    when(storage.multiGet(anyList())).thenThrow(failure);
+    when(storage.get(anyList())).thenThrow(failure);
     snapshot = new Snapshot(ANY_ID_1, tableMetadataManager, parallelExecutor);
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
@@ -1180,8 +1176,8 @@ public class CrudHandlerTest {
     Get b = Get.newBuilder(a1).partitionKey(Key.ofText(ANY_NAME_1, ANY_TEXT_4)).build();
     // As a single Get does when its key matches more than one record
     IllegalArgumentException failure = new IllegalArgumentException("not an exact match");
-    when(storage.multiGet(anyList())).thenThrow(failure);
-    when(storage.get(any())).thenReturn(Optional.empty());
+    when(storage.get(anyList())).thenThrow(failure);
+    when(storage.get(any(Get.class))).thenReturn(Optional.empty());
     snapshot = new Snapshot(ANY_ID_1, tableMetadataManager, parallelExecutor);
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
@@ -1201,7 +1197,7 @@ public class CrudHandlerTest {
     Get get2 = Get.newBuilder(get1).partitionKey(Key.ofText(ANY_NAME_1, ANY_TEXT_4)).build();
     Get get3 = Get.newBuilder(get1).partitionKey(Key.ofText(ANY_NAME_1, ANY_TEXT_5)).build();
     ExecutionException failure = new ExecutionException("error");
-    when(storage.get(any()))
+    when(storage.get(any(Get.class)))
         .thenAnswer(
             invocation -> {
               Get get = invocation.getArgument(0);
@@ -1232,8 +1228,8 @@ public class CrudHandlerTest {
         .hasCause(failure);
     verify(storage, never())
         .get(argThat((Get get) -> get.getPartitionKey().equals(get1.getPartitionKey())));
-    verify(storage, times(2)).get(any()); // get2 and get3
-    verify(storage, never()).multiGet(anyList());
+    verify(storage, times(2)).get(any(Get.class)); // get2 and get3
+    verify(storage, never()).get(anyList());
   }
 
   @Test
@@ -1328,7 +1324,7 @@ public class CrudHandlerTest {
     Snapshot.Key key = new Snapshot.Key(getForStorage1);
     when(snapshot.getResult(any(), any())).thenReturn(expected).thenReturn(expected);
     when(snapshot.containsKeyInReadSet(key)).thenReturn(false).thenReturn(true);
-    when(storage.get(any())).thenReturn(Optional.of(result));
+    when(storage.get(any(Get.class))).thenReturn(Optional.of(result));
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
 
@@ -3194,7 +3190,7 @@ public class CrudHandlerTest {
 
     // Assert
     verify(storage).scan(toIndexScanForStorageFrom(getWithIndex));
-    verify(storage, never()).get(any());
+    verify(storage, never()).get(any(Get.class));
     verify(snapshot, never()).putIntoReadSet(any(), any());
     verify(snapshot).putIntoGetSet(getWithIndex, Optional.empty());
   }
@@ -4926,7 +4922,7 @@ public class CrudHandlerTest {
             Optional.of(
                 new FilteredResult(cached.get(), Collections.emptyList(), TABLE_METADATA, false)));
     verify(storage, never()).scan(any(Scan.class));
-    verify(storage, never()).get(any());
+    verify(storage, never()).get(any(Get.class));
   }
 
   @ParameterizedTest

@@ -101,10 +101,13 @@ public class MultiStorage extends AbstractDistributedStorage {
   }
 
   /**
-   * Calls {@link DistributedStorage#multiGet(List)} once per storage that the Gets are routed to.
+   * Calls {@link DistributedStorage#get(List)} once per storage that the Gets are routed to.
+   *
+   * @throws UnsupportedOperationException if a storage that some of the Gets are routed to does not
+   *     support it
    */
   @Override
-  public List<Optional<Result>> multiGet(List<Get> gets) throws ExecutionException {
+  public List<Optional<Result>> get(List<Get> gets) throws ExecutionException {
     Map<DistributedStorage, List<Integer>> byStorage = new LinkedHashMap<>();
     List<Get> targeted = new ArrayList<>(gets.size());
     for (int i = 0; i < gets.size(); i++) {
@@ -119,7 +122,7 @@ public class MultiStorage extends AbstractDistributedStorage {
       for (int i : e.getValue()) {
         sub.add(targeted.get(i));
       }
-      List<Optional<Result>> subResults = e.getKey().multiGet(sub);
+      List<Optional<Result>> subResults = e.getKey().get(sub);
       checkState(
           subResults.size() == sub.size(),
           "The storage returned %s results for %s Gets",

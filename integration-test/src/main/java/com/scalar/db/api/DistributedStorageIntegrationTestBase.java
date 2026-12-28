@@ -345,9 +345,13 @@ public abstract class DistributedStorageIntegrationTestBase {
                 .indexKey(Key.ofInt(getColumnName3(), 6))
                 .build(),
             prepareGet(4, 2));
+    if (!admin.getStorageInfo(namespace).isMultiGetSupported()) {
+      assertThatThrownBy(() -> storage.get(gets)).isInstanceOf(UnsupportedOperationException.class);
+      return;
+    }
 
     // Act
-    List<Optional<Result>> actual = storage.multiGet(gets);
+    List<Optional<Result>> actual = storage.get(gets);
 
     // Assert
     assertThat(actual).hasSize(gets.size());
@@ -373,8 +377,14 @@ public abstract class DistributedStorageIntegrationTestBase {
 
   @Test
   public void multiGet_EmptyGetsGiven_ShouldReturnEmptyList() throws ExecutionException {
+    if (!admin.getStorageInfo(namespace).isMultiGetSupported()) {
+      assertThatThrownBy(() -> storage.get(Collections.<Get>emptyList()))
+          .isInstanceOf(UnsupportedOperationException.class);
+      return;
+    }
+
     // Act Assert
-    assertThat(storage.multiGet(Collections.<Get>emptyList())).isEmpty();
+    assertThat(storage.get(Collections.<Get>emptyList())).isEmpty();
   }
 
   @Test

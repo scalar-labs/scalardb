@@ -207,7 +207,7 @@ public class JdbcDatabaseMultiGetIntegrationTest {
     }
 
     // Act
-    List<Optional<Result>> results = storage.multiGet(gets);
+    List<Optional<Result>> results = storage.get(gets);
 
     // Assert
     assertThat(results).hasSize(700);
@@ -252,7 +252,7 @@ public class JdbcDatabaseMultiGetIntegrationTest {
     }
 
     // Act
-    List<Optional<Result>> results = storage.multiGet(gets);
+    List<Optional<Result>> results = storage.get(gets);
 
     // Assert
     assertSameAsSingleGets(gets, results);
@@ -286,7 +286,7 @@ public class JdbcDatabaseMultiGetIntegrationTest {
     }
 
     // Act
-    List<Optional<Result>> results = storage.multiGet(gets);
+    List<Optional<Result>> results = storage.get(gets);
 
     // Assert
     assertSameAsSingleGets(gets, results);
@@ -314,7 +314,7 @@ public class JdbcDatabaseMultiGetIntegrationTest {
     }
 
     // Act
-    List<Optional<Result>> results = storage.multiGet(gets);
+    List<Optional<Result>> results = storage.get(gets);
 
     // Assert
     assertThat(results).hasSize(3).allMatch(r -> !r.isPresent());
@@ -355,7 +355,7 @@ public class JdbcDatabaseMultiGetIntegrationTest {
     }
 
     // Act
-    List<Optional<Result>> results = storage.multiGet(gets);
+    List<Optional<Result>> results = storage.get(gets);
 
     // Assert
     assertSameAsSingleGets(gets, results);
@@ -475,7 +475,7 @@ public class JdbcDatabaseMultiGetIntegrationTest {
     }
 
     // Act
-    List<Optional<Result>> results = storage.multiGet(gets);
+    List<Optional<Result>> results = storage.get(gets);
 
     // Assert
     assertSameAsSingleGets(gets, results);

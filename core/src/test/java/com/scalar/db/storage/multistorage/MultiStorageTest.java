@@ -84,7 +84,7 @@ public class MultiStorageTest {
     multiStorage.get(get);
 
     // Assert
-    verify(storage1).get(any());
+    verify(storage1).get(any(Get.class));
   }
 
   @Test
@@ -111,20 +111,20 @@ public class MultiStorageTest {
             .build();
     Result result1 = mock(Result.class);
     Result result2 = mock(Result.class);
-    when(storage1.multiGet(Arrays.asList(get1, get3)))
+    when(storage1.get(Arrays.asList(get1, get3)))
         .thenReturn(Arrays.asList(Optional.of(result1), Optional.empty()));
-    when(storage2.multiGet(Collections.singletonList(get2)))
+    when(storage2.get(Collections.singletonList(get2)))
         .thenReturn(Collections.singletonList(Optional.of(result2)));
 
     // Act
-    List<Optional<Result>> results = multiStorage.multiGet(Arrays.asList(get1, get2, get3));
+    List<Optional<Result>> results = multiStorage.get(Arrays.asList(get1, get2, get3));
 
     // Assert
     assertThat(results)
         .containsExactly(Optional.of(result1), Optional.of(result2), Optional.empty());
-    verify(storage1).multiGet(Arrays.asList(get1, get3));
-    verify(storage2).multiGet(Collections.singletonList(get2));
-    verify(storage3, never()).multiGet(anyList());
+    verify(storage1).get(Arrays.asList(get1, get3));
+    verify(storage2).get(Collections.singletonList(get2));
+    verify(storage3, never()).get(anyList());
   }
 
   @Test
@@ -146,7 +146,7 @@ public class MultiStorageTest {
     multiStorage.get(get);
 
     // Assert
-    verify(storage2).get(any());
+    verify(storage2).get(any(Get.class));
   }
 
   @Test
@@ -169,7 +169,7 @@ public class MultiStorageTest {
     multiStorage.get(get);
 
     // Assert
-    verify(storage3).get(any());
+    verify(storage3).get(any(Get.class));
   }
 
   @Test
@@ -474,7 +474,7 @@ public class MultiStorageTest {
     multiStorage.get(get);
 
     // Assert
-    verify(storage2).get(any());
+    verify(storage2).get(any(Get.class));
   }
 
   @Test

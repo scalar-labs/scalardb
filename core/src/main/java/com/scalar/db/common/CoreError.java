@@ -1169,6 +1169,12 @@ public enum CoreError implements ScalarDbError {
       "Importing a table with a primary key column that has the ON UPDATE attribute is not supported. Table: %s; Column: %s",
       "",
       ""),
+  MULTI_GET_NOT_SUPPORTED(
+      Category.USER_ERROR,
+      "0311",
+      "Reading the records of multiple Get operations with one request is not supported in this storage. Check StorageInfo.isMultiGetSupported() before calling DistributedStorage.get(List)",
+      "",
+      ""),
 
   //
   // Errors for the concurrency error category

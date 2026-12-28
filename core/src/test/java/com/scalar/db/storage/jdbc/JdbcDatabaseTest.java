@@ -128,7 +128,7 @@ public class JdbcDatabaseTest {
             .build();
 
     // Act
-    jdbcDatabase.multiGet(Arrays.asList(get1, get2));
+    jdbcDatabase.get(Arrays.asList(get1, get2));
 
     // Assert
     verify(connection).setReadOnly(true);
@@ -151,7 +151,7 @@ public class JdbcDatabaseTest {
             .build();
 
     // Act Assert
-    assertThatThrownBy(() -> jdbcDatabase.multiGet(Collections.singletonList(get)))
+    assertThatThrownBy(() -> jdbcDatabase.get(Collections.singletonList(get)))
         .isInstanceOf(ExecutionException.class)
         .hasCause(sqlException);
     verify(connection).close();

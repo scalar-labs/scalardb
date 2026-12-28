@@ -517,7 +517,7 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
     transaction.commit();
 
     // Assert
-    verify(storage).get(any());
+    verify(storage).get(any(Get.class));
     assertThat(result1).isEqualTo(result2);
   }
 

@@ -419,18 +419,18 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
     if (isolation == Isolation.READ_COMMITTED) {
       // In READ_COMMITTED isolation, the storage operation should be called twice because every get
       // should be a new read
-      verify(storage, times(2)).get(any());
+      verify(storage, times(2)).get(any(Get.class));
     } else if (isolation == Isolation.SNAPSHOT) {
       // In SNAPSHOT isolation, the storage operation should be called once because the second get
       // should be served from the snapshot
-      verify(storage).get(any());
+      verify(storage).get(any(Get.class));
     } else {
       assert isolation == Isolation.SERIALIZABLE;
 
       // In SERIALIZABLE isolation, the storage operation should be called twice because the second
       // get should be served from the snapshot, but the storage operation should additionally be
       // call the by the validation
-      verify(storage, times(2)).get(any());
+      verify(storage, times(2)).get(any(Get.class));
     }
 
     assertThat(result1.isPresent()).isTrue();
@@ -475,7 +475,7 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
 
       // The storage operation should be called three times: twice for the get by this transaction
       // and once for the update by another transaction
-      verify(storage, times(3)).get(any());
+      verify(storage, times(3)).get(any(Get.class));
 
       // The second record should be the updated one
       assertThat(result1.isPresent()).isTrue();
@@ -494,7 +494,7 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
 
       // The storage operation should be called twice: once for the get by this transaction and
       // once for the update by another transaction
-      verify(storage, times(2)).get(any());
+      verify(storage, times(2)).get(any(Get.class));
 
       // The first record should be the same as the second because the second
       // should be returned from the snapshot
@@ -1478,7 +1478,7 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
     assertThat(results.get(2).getGetResult()).isEmpty(); // Not found
     assertThat(results.get(3).getGetResult().get().getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
     if (admin.getStorageInfo(namespace1).isMultiGetSupported()) {
-      verify(storage).multiGet(anyList());
+      verify(storage).get(anyList());
     }
   }
 
@@ -5344,7 +5344,7 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
     transaction.commit();
 
     // Assert
-    verify(storage).get(any());
+    verify(storage).get(any(Get.class));
 
     DistributedTransaction another = manager.beginReadOnly();
     Optional<Result> r = another.get(get);
@@ -5377,7 +5377,7 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
     transaction.commit();
 
     // Assert
-    verify(storage).get(any());
+    verify(storage).get(any(Get.class));
 
     DistributedTransaction another = manager.beginReadOnly();
     Optional<Result> r = another.get(prepareGet(0, 0, namespace1, TABLE_1));
@@ -10056,7 +10056,7 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
     transaction.commit();
 
     // Assert
-    verify(storage, times(2)).get(any());
+    verify(storage, times(2)).get(any(Get.class));
 
     StorageInfo storageInfo = admin.getStorageInfo(namespace1);
     switch (storageInfo.getMutationAtomicityUnit()) {
@@ -10179,7 +10179,7 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
     transaction.commit();
 
     // Assert
-    verify(storage, times(2)).get(any());
+    verify(storage, times(2)).get(any(Get.class));
 
     StorageInfo storageInfo = admin.getStorageInfo(namespace1);
     switch (storageInfo.getMutationAtomicityUnit()) {
@@ -10302,7 +10302,7 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
     transaction.commit();
 
     // Assert
-    verify(storage, times(2)).get(any());
+    verify(storage, times(2)).get(any(Get.class));
 
     StorageInfo storageInfo1 = admin.getStorageInfo(namespace1);
     StorageInfo storageInfo2 = admin.getStorageInfo(namespace2);
@@ -10439,7 +10439,7 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
     // Assert
     if (isolation == Isolation.SERIALIZABLE) {
       // one for transaction read, one for validation read
-      verify(storage, times(2)).get(any());
+      verify(storage, times(2)).get(any(Get.class));
 
       // one for prepare, one for commit
       verify(storage, times(2)).mutate(anyList());
@@ -10452,7 +10452,7 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
       verify(coordinator).putState(any(CoordinatorStateAccessor.State.class));
     } else if (onePhaseCommitEnabled) {
       // only one transaction read, no validation read
-      verify(storage).get(any());
+      verify(storage).get(any(Get.class));
 
       // one-phase commit, so only one mutation call
       verify(storage).mutate(anyList());
@@ -10461,7 +10461,7 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
       verify(coordinator, never()).putState(any(CoordinatorStateAccessor.State.class));
     } else {
       // only one transaction read, no validation read
-      verify(storage).get(any());
+      verify(storage).get(any(Get.class));
 
       // one for prepare, one for commit
       verify(storage, times(2)).mutate(anyList());

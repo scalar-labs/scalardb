@@ -144,17 +144,17 @@ public class CrudHandler {
 
   /**
    * Executes the Gets as {@link #get(Get, TransactionContext)} would one by one, but reads the
-   * records of several Gets with one {@link DistributedStorage#multiGet(List)} where it can, and
-   * runs the Gets on distinct records in parallel.
+   * records of several Gets with one {@link DistributedStorage#get(List)} where it can, and runs
+   * the Gets on distinct records in parallel.
    *
    * <p>On a storage that reads several records with one request ({@link
    * StorageInfo#isMultiGetSupported()}), the Gets whose records are not read yet in the transaction
    * are grouped by table, by their conditions, and by the values of every primary key column but
    * the last; these are the Gets that the storage reads with one request (with one {@code IN} list
    * for JDBC databases, with the conditions in the statement). A group of two or more Gets is read
-   * with one {@link DistributedStorage#multiGet(List)}, and each of its Gets then goes through
-   * recovery, the read set and the get set as a single Get does, in the order of the Gets. Each
-   * other Get runs by itself.
+   * with one {@link DistributedStorage#get(List)}, and each of its Gets then goes through recovery,
+   * the read set and the get set as a single Get does, in the order of the Gets. Each other Get
+   * runs by itself.
    *
    * <p>The groups and the other Gets run in parallel. Gets of the same transaction can run
    * concurrently because they only add to the read set and the get set, which are concurrent maps,
@@ -251,8 +251,8 @@ public class CrudHandler {
 
   /**
    * Runs the Gets of a unit of {@link #batchGet}: a single Get by itself, or a group of Gets with
-   * their records read with one {@link DistributedStorage#multiGet(List)}. A failure is recorded at
-   * the index of the Get that fails (of the first Get when the multi-get fails).
+   * their records read with one {@link DistributedStorage#get(List)}. A failure is recorded at the
+   * index of the Get that fails (of the first Get when the multi-get fails).
    *
    * @return false if a Get failed
    */
@@ -276,7 +276,7 @@ public class CrudHandler {
       }
       List<Optional<Result>> fetched;
       try {
-        fetched = storage.multiGet(storageGets);
+        fetched = storage.get(storageGets);
       } catch (ExecutionException e) {
         throw new CrudException(
             CoreError.CONSENSUS_COMMIT_READING_RECORD_FROM_STORAGE_FAILED.buildMessage(

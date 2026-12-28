@@ -68,8 +68,8 @@ public class StorageService implements DistributedStorage {
   }
 
   @Override
-  public List<Optional<Result>> multiGet(List<Get> gets) throws ExecutionException {
-    return storage.multiGet(gets);
+  public List<Optional<Result>> get(List<Get> gets) throws ExecutionException {
+    return storage.get(gets);
   }
 
   @Override

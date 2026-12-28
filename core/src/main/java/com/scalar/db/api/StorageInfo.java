@@ -31,8 +31,8 @@ public interface StorageInfo {
 
   /**
    * Returns whether the storage reads the records of several {@link Get} operations with one
-   * request in {@code DistributedStorage.multiGet()}. When it does not, {@code multiGet()} executes
-   * the Gets one by one.
+   * request in {@code DistributedStorage.get(List)}. When it does not, {@code get(List)} throws
+   * {@code UnsupportedOperationException}.
    *
    * <p>Currently, JDBC databases support it for Gets on one table that have the same conditions and
    * whose primary keys differ only in the last column. This may be extended.
