@@ -442,6 +442,77 @@ public class ActiveTransactionManagedDistributedTransactionManagerTest {
   }
 
   @Test
+  @SuppressWarnings("unchecked")
+  public void markRollbackOnly_ShouldRefreshIdleTimerAndKeepTransactionRegistered()
+      throws Exception {
+    // Arrange
+    ActiveTransactionRegistry<DistributedTransaction> registry =
+        mock(ActiveTransactionRegistry.class);
+    when(registry.add(anyString(), any())).thenReturn(true);
+    RollbackOnlyMarkableDistributedTransaction wrappedTransaction =
+        mock(RollbackOnlyMarkableDistributedTransaction.class);
+    when(wrappedTransaction.getId()).thenReturn("txId1");
+    when(wrappedTransactionManager.begin()).thenReturn(wrappedTransaction);
+    DistributedTransaction transaction =
+        new ActiveTransactionManagedDistributedTransactionManager(
+                wrappedTransactionManager, registry)
+            .begin();
+
+    // Act
+    ((RollbackOnlyMarkableDistributedTransaction) transaction).markRollbackOnly();
+
+    // Assert
+    verify(registry).touch("txId1");
+    verify(wrappedTransaction).markRollbackOnly();
+    verify(registry, never()).remove(anyString());
+  }
+
+  @Test
+  public void
+      markRollbackOnly_WrappedInStateManagedTransaction_ShouldRejectCommitOfSharedTransaction()
+          throws TransactionException {
+    // Arrange
+    String txId = "txId1";
+    DistributedTransaction wrappedTransaction = mock(DistributedTransaction.class);
+    when(wrappedTransaction.getId()).thenReturn(txId);
+    when(wrappedTransactionManager.begin(txId)).thenReturn(wrappedTransaction);
+    ActiveTransactionManagedDistributedTransactionManager manager =
+        new ActiveTransactionManagedDistributedTransactionManager(
+            new StateManagedDistributedTransactionManager(wrappedTransactionManager), -1, -1);
+    DistributedTransaction transaction = manager.begin(txId);
+
+    // Act
+    ((RollbackOnlyMarkableDistributedTransaction) manager.resume(txId)).markRollbackOnly();
+
+    // Assert: whoever holds the transaction cannot commit it. The rejected commit leaves nothing
+    // registered
+    assertThat(manager.resume(txId)).isSameAs(transaction);
+    assertThatThrownBy(transaction::commit)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(CoreError.TRANSACTION_MARKED_AS_ROLLBACK_ONLY.buildMessage());
+    assertThatThrownBy(() -> manager.resume(txId)).isInstanceOf(TransactionNotFoundException.class);
+    verify(wrappedTransaction).rollback();
+    verify(wrappedTransaction, never()).commit();
+  }
+
+  @Test
+  public void markRollbackOnly_WrappedTransactionCannotBeMarked_ShouldNotSucceedSilently()
+      throws TransactionException {
+    // Arrange: the wrapped transaction is not wrapped in anything that records the mark
+    DistributedTransaction wrappedTransaction = mock(DistributedTransaction.class);
+    when(wrappedTransaction.getId()).thenReturn("txId1");
+    when(wrappedTransactionManager.begin("txId1")).thenReturn(wrappedTransaction);
+    transactionManager.begin("txId1");
+
+    // Act Assert
+    assertThatThrownBy(
+            () ->
+                ((RollbackOnlyMarkableDistributedTransaction) transactionManager.resume("txId1"))
+                    .markRollbackOnly())
+        .isInstanceOf(UnsupportedOperationException.class);
+  }
+
+  @Test
   public void
       crud_WrappedInStateManagedTransactionAndFailed_ShouldRejectFollowingOperationsAndCommit()
           throws TransactionException {

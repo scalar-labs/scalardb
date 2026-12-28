@@ -54,7 +54,7 @@ public class StateManagedDistributedTransactionManager
    * <p>When an operation of the transaction throws an exception other than {@link
    * UnsatisfiedConditionException}, the transaction fails. The wrapped transaction is rolled back
    * at that point, and the failed transaction rejects operations and a commit. It only accepts a
-   * rollback.
+   * rollback. Marking the transaction as rollback-only makes it fail in the same way.
    */
   @VisibleForTesting
   static class StateManagedTransaction extends DecoratedDistributedTransaction {
@@ -69,7 +69,8 @@ public class StateManagedDistributedTransactionManager
 
     private Status status;
 
-    // The exception that made the transaction fail
+    // The exception that made the transaction fail. It is null if the transaction failed by being
+    // marked as rollback-only
     @Nullable private Exception failure;
 
     @VisibleForTesting
@@ -194,6 +195,16 @@ public class StateManagedDistributedTransactionManager
       }
     }
 
+    @Override
+    public void markRollbackOnly() {
+      if (status == Status.FAILED) {
+        // The transaction can already only be rolled back. The first reason is kept
+        return;
+      }
+      checkIfActive();
+      fail(null);
+    }
+
     private <T> T execute(ThrowableSupplier<T, CrudException> operation) throws CrudException {
       checkIfActive();
       return failOnException(operation);
@@ -221,7 +232,7 @@ public class StateManagedDistributedTransactionManager
       }
     }
 
-    private void fail(Exception e) {
+    private void fail(@Nullable Exception e) {
       status = Status.FAILED;
       failure = e;
 
@@ -237,6 +248,10 @@ public class StateManagedDistributedTransactionManager
 
     private void checkIfActive() {
       if (status == Status.FAILED) {
+        if (failure == null) {
+          throw new IllegalStateException(
+              CoreError.TRANSACTION_MARKED_AS_ROLLBACK_ONLY.buildMessage());
+        }
         throw new IllegalStateException(
             CoreError.TRANSACTION_ALREADY_FAILED.buildMessage(failure), failure);
       }

@@ -8,10 +8,12 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.scalar.db.api.BranchTransaction;
+import com.scalar.db.api.Get;
 import com.scalar.db.api.GlobalTransaction;
 import com.scalar.db.api.TwoPhaseCommitCoordinator;
 import com.scalar.db.api.TwoPhaseCommitParticipant;
 import com.scalar.db.exception.transaction.TransactionException;
+import com.scalar.db.io.Key;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -43,6 +45,10 @@ class TwoPhaseCommitBackedGlobalTransactionManagerTest {
     return m;
   }
 
+  private static Get get() {
+    return Get.newBuilder().namespace("ns").table("tbl").partitionKey(Key.ofInt("pk", 1)).build();
+  }
+
   @Test
   void begin_ShouldDelegateToCoordinatorBeginAndReturnGlobalTransactionWithCanonicalId()
       throws Exception {
@@ -69,24 +75,27 @@ class TwoPhaseCommitBackedGlobalTransactionManagerTest {
   }
 
   @Test
-  void beginBranch_WithEmptyAttributes_ShouldEnlistParticipantAndReturnPlainBranchTransaction()
+  void beginBranch_WithEmptyAttributes_ShouldEnlistParticipantAndReturnStateManagedBranch()
       throws Exception {
     BranchTransaction branch = manager().beginBranch(TX_ID, Collections.emptyMap());
+    branch.get(get());
 
     verify(coordinator).enlist(TX_ID, participant);
-    assertThat(branch).isInstanceOf(TwoPhaseCommitBackedBranchTransaction.class);
-    assertThat(branch).isNotInstanceOf(AttributePropagatingBranchTransaction.class);
+    assertThat(branch).isInstanceOf(StateManagedBranchTransaction.class);
     assertThat(branch.getGlobalTransactionId()).isEqualTo(TX_ID);
+    verify(participant).get(TX_ID, get());
     branch.end(BranchTransaction.Status.SUCCESS);
   }
 
   @Test
-  void beginBranch_WithNonEmptyAttributes_ShouldReturnAttributePropagatingBranchTransaction()
+  void beginBranch_WithNonEmptyAttributes_ShouldPropagateThemInsideStateManagedBranch()
       throws Exception {
     BranchTransaction branch = manager().beginBranch(TX_ID, attrs("k", "v"));
+    branch.get(get());
 
     verify(coordinator).enlist(TX_ID, participant);
-    assertThat(branch).isInstanceOf(AttributePropagatingBranchTransaction.class);
+    assertThat(branch).isInstanceOf(StateManagedBranchTransaction.class);
+    verify(participant).get(TX_ID, Get.newBuilder(get()).attribute("k", "v").build());
     branch.end(BranchTransaction.Status.SUCCESS);
   }
 

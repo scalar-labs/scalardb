@@ -2,10 +2,11 @@ package com.scalar.db.common;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import com.scalar.db.api.BranchTransaction.Status;
@@ -16,6 +17,8 @@ import com.scalar.db.api.Scan;
 import com.scalar.db.api.TransactionCrudOperable;
 import com.scalar.db.api.TwoPhaseCommitParticipant;
 import com.scalar.db.exception.transaction.CrudConflictException;
+import com.scalar.db.exception.transaction.CrudException;
+import com.scalar.db.exception.transaction.TransactionException;
 import com.scalar.db.exception.transaction.TransactionNotFoundException;
 import com.scalar.db.io.Key;
 import java.util.Arrays;
@@ -82,6 +85,14 @@ class TwoPhaseCommitBackedBranchTransactionTest {
   }
 
   @Test
+  void getScanner_ShouldReturnScannerOfParticipant() throws Exception {
+    TransactionCrudOperable.Scanner scanner = mock(TransactionCrudOperable.Scanner.class);
+    when(participant.getScanner(TX_ID, scan())).thenReturn(scanner);
+
+    assertThat(branch().getScanner(scan())).isSameAs(scanner);
+  }
+
+  @Test
   void insert_ShouldDelegateToParticipantInsert() throws Exception {
     Insert insert = insert(1);
 
@@ -119,122 +130,31 @@ class TwoPhaseCommitBackedBranchTransactionTest {
   }
 
   @Test
-  void end_WithFailure_ShouldNotInteractWithParticipant() throws Exception {
+  void end_WithFailure_ShouldMarkTransactionAsRollbackOnlyOnParticipant() throws Exception {
     branch().end(Status.FAILURE);
 
-    verifyNoInteractions(participant);
+    verify(participant).markRollbackOnly(TX_ID);
+    verifyNoMoreInteractions(participant);
   }
 
   @Test
-  void end_WithSuccessTwice_ShouldThrowIllegalStateException() throws Exception {
-    TwoPhaseCommitBackedBranchTransaction branch = branch();
-    branch.end(Status.SUCCESS);
+  void end_WithFailure_WhenMarkingFails_ShouldThrowCrudExceptionWithCause() throws Exception {
+    for (Exception exception :
+        Arrays.asList(
+            new TransactionNotFoundException("expired", TX_ID),
+            new IllegalStateException("already prepared"),
+            new TransactionException("failed", TX_ID),
+            // An exception without a message, such as a NullPointerException
+            new RuntimeException())) {
+      doThrow(exception).when(participant).markRollbackOnly(TX_ID);
 
-    assertThatThrownBy(() -> branch.end(Status.SUCCESS)).isInstanceOf(IllegalStateException.class);
-  }
-
-  @Test
-  void end_WithFailureAfterSuccess_ShouldBeNoOp() throws Exception {
-    TwoPhaseCommitBackedBranchTransaction branch = branch();
-    branch.end(Status.SUCCESS);
-
-    branch.end(Status.FAILURE);
-
-    // No-op means the branch stays ended and nothing reached the participant.
-    assertThatThrownBy(() -> branch.get(get())).isInstanceOf(IllegalStateException.class);
-    verifyNoInteractions(participant);
-  }
-
-  @Test
-  void end_WithFailureTwice_ShouldBeIdempotent() throws Exception {
-    TwoPhaseCommitBackedBranchTransaction branch = branch();
-    branch.end(Status.FAILURE);
-
-    branch.end(Status.FAILURE);
-
-    // The second call leaves the branch ended rather than resetting it.
-    assertThatThrownBy(() -> branch.get(get())).isInstanceOf(IllegalStateException.class);
-    verifyNoInteractions(participant);
-  }
-
-  @Test
-  void end_WithSuccessAfterFailure_ShouldThrowIllegalStateException() throws Exception {
-    TwoPhaseCommitBackedBranchTransaction branch = branch();
-    branch.end(Status.FAILURE);
-
-    assertThatThrownBy(() -> branch.end(Status.SUCCESS)).isInstanceOf(IllegalStateException.class);
-  }
-
-  @Test
-  void end_WithNull_ShouldThrowNullPointerExceptionAndLeaveBranchUnended() throws Exception {
-    TwoPhaseCommitBackedBranchTransaction branch = branch();
-
-    assertThatThrownBy(() -> branch.end(null)).isInstanceOf(NullPointerException.class);
-
-    // The branch was left un-ended, so it can still be ended normally.
-    branch.end(Status.SUCCESS);
-  }
-
-  @Test
-  void end_ShouldBeScopedToTheHandle_NotTheTransaction() throws Exception {
-    TwoPhaseCommitBackedBranchTransaction first = branch();
-    TwoPhaseCommitBackedBranchTransaction second = branch();
-    first.end(Status.SUCCESS);
-
-    // A second handle for the same transaction has its own ended state.
-    second.end(Status.SUCCESS);
-  }
-
-  @Test
-  void end_WithSuccessAndOpenScanner_ShouldThrowIllegalStateException_ThenSucceedAfterClose()
-      throws Exception {
-    TransactionCrudOperable.Scanner delegateScanner = mock(TransactionCrudOperable.Scanner.class);
-    when(participant.getScanner(TX_ID, scan())).thenReturn(delegateScanner);
-    TwoPhaseCommitBackedBranchTransaction branch = branch();
-    TransactionCrudOperable.Scanner scanner = branch.getScanner(scan());
-
-    assertThatThrownBy(() -> branch.end(Status.SUCCESS)).isInstanceOf(IllegalStateException.class);
-
-    scanner.close();
-    verify(delegateScanner).close();
-    branch.end(Status.SUCCESS);
-  }
-
-  @Test
-  void end_WithFailureAndOpenScanner_ShouldNotThrowAndShouldLeaveScannerOpen() throws Exception {
-    TransactionCrudOperable.Scanner delegateScanner = mock(TransactionCrudOperable.Scanner.class);
-    when(participant.getScanner(TX_ID, scan())).thenReturn(delegateScanner);
-    TwoPhaseCommitBackedBranchTransaction branch = branch();
-    branch.getScanner(scan());
-
-    branch.end(Status.FAILURE);
-
-    // The scanner is deliberately left open: closing it here would write into the snapshot's
-    // scan/scanner sets, which are re-validated at commit. The owning transaction's rollback
-    // closes it instead.
-    verify(delegateScanner, never()).close();
-    assertThatThrownBy(() -> branch.get(get())).isInstanceOf(IllegalStateException.class);
-  }
-
-  @Test
-  void crud_AfterEndWithSuccess_ShouldThrowIllegalStateExceptionWithoutDelegating()
-      throws Exception {
-    TwoPhaseCommitBackedBranchTransaction branch = branch();
-    branch.end(Status.SUCCESS);
-
-    assertThatThrownBy(() -> branch.get(get())).isInstanceOf(IllegalStateException.class);
-    assertThatThrownBy(() -> branch.insert(insert(1))).isInstanceOf(IllegalStateException.class);
-    verifyNoInteractions(participant);
-  }
-
-  @Test
-  void crud_AfterEndWithFailure_ShouldThrowIllegalStateExceptionWithoutDelegating()
-      throws Exception {
-    TwoPhaseCommitBackedBranchTransaction branch = branch();
-    branch.end(Status.FAILURE);
-
-    assertThatThrownBy(() -> branch.get(get())).isInstanceOf(IllegalStateException.class);
-    assertThatThrownBy(() -> branch.insert(insert(1))).isInstanceOf(IllegalStateException.class);
-    verifyNoInteractions(participant);
+      assertThatThrownBy(() -> branch().end(Status.FAILURE))
+          .isInstanceOf(CrudException.class)
+          .hasCauseReference(exception)
+          .hasMessageStartingWith(
+              CoreError.MARKING_TRANSACTION_AS_ROLLBACK_ONLY_FAILED.buildMessage(
+                  exception.getMessage()))
+          .hasMessageEndingWith("Transaction ID: " + TX_ID);
+    }
   }
 }

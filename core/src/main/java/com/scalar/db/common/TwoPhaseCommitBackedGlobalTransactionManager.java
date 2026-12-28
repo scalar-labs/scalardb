@@ -22,8 +22,8 @@ import javax.annotation.concurrent.ThreadSafe;
  *       {@link TwoPhaseCommitBackedGlobalTransaction} — the overall handle used to drive
  *       commit/rollback. The transaction begins with no participants.
  *   <li>{@code beginBranch} enlists the in-process participant in the transaction for the given
- *       global transaction ID and returns a {@link TwoPhaseCommitBackedBranchTransaction} — the
- *       CRUD handle for that branch.
+ *       global transaction ID and returns a {@link StateManagedBranchTransaction} over a {@link
+ *       TwoPhaseCommitBackedBranchTransaction} — the CRUD handle for that branch.
  * </ul>
  *
  * <p>The per-branch {@code attributes} passed to {@code beginBranch} are propagated client-side
@@ -85,13 +85,16 @@ public class TwoPhaseCommitBackedGlobalTransactionManager implements GlobalTrans
     // Enlist the in-process participant in the global transaction. enlist establishes the
     // participant's local context, forwarding the readOnly flag and the transaction-scoped
     // attributes supplied at begin. The per-branch attributes passed here are propagated
-    // client-side into each CRUD operation by AttributePropagatingBranchTransaction.
+    // client-side into each CRUD operation by AttributePropagatingBranchTransaction. The state of
+    // the branch is managed outside all of them, so that a failure in any of them makes the branch
+    // fail.
     coordinator.enlist(transactionId, participant);
     BranchTransaction branch =
         new TwoPhaseCommitBackedBranchTransaction(participant, transactionId);
-    return attributes.isEmpty()
-        ? branch
-        : new AttributePropagatingBranchTransaction(branch, attributes);
+    if (!attributes.isEmpty()) {
+      branch = new AttributePropagatingBranchTransaction(branch, attributes);
+    }
+    return new StateManagedBranchTransaction(branch);
   }
 
   @Override

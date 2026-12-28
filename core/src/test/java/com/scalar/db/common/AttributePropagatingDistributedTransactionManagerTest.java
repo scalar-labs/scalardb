@@ -842,6 +842,21 @@ public class AttributePropagatingDistributedTransactionManagerTest {
     }
 
     @Test
+    public void markRollbackOnly_ShouldDelegate() throws Exception {
+      // Arrange
+      RollbackOnlyMarkableDistributedTransaction wrapped =
+          mock(RollbackOnlyMarkableDistributedTransaction.class);
+      AttributePropagatingDistributedTransaction decorator =
+          new AttributePropagatingDistributedTransaction(wrapped, twoTransactionAttributes());
+
+      // Act
+      decorator.markRollbackOnly();
+
+      // Assert
+      verify(wrapped).markRollbackOnly();
+    }
+
+    @Test
     public void abort_ShouldDelegate() throws Exception {
       // Arrange
       AttributePropagatingDistributedTransaction decorator =

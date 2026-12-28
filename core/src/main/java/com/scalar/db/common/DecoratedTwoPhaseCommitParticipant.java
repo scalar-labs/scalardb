@@ -121,6 +121,11 @@ public abstract class DecoratedTwoPhaseCommitParticipant implements TwoPhaseComm
   }
 
   @Override
+  public void markRollbackOnly(String transactionId) throws TransactionException {
+    participant.markRollbackOnly(transactionId);
+  }
+
+  @Override
   public TwoPhaseCommitParticipant.PreparationResult prepareRecords(
       String transactionId,
       long preparedAt,

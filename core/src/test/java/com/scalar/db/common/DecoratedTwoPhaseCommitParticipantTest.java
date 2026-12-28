@@ -83,6 +83,12 @@ class DecoratedTwoPhaseCommitParticipantTest {
   }
 
   @Test
+  void markRollbackOnly_ShouldDelegate() throws Exception {
+    participant.markRollbackOnly(TX);
+    verify(delegate).markRollbackOnly(TX);
+  }
+
+  @Test
   void prepareRecords_ShouldDelegate() throws Exception {
     participant.prepareRecords(TX, 100L, TwoPhaseCommitParticipant.WriteSetDetailLevel.KEYS_ONLY);
     verify(delegate)

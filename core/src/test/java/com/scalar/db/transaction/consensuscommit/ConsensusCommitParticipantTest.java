@@ -1493,6 +1493,136 @@ class ConsensusCommitParticipantTest {
     verify(raw, never()).close();
   }
 
+  @Test
+  void markRollbackOnly_ShouldRejectFollowingOperationsAndPreparation() throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+
+    participant.markRollbackOnly(ANY_TX_ID);
+
+    String message = CoreError.TRANSACTION_MARKED_AS_ROLLBACK_ONLY.buildMessage();
+    for (Map.Entry<String, ThrowableConsumer<String, TransactionException>> operation :
+        crudOperations().entrySet()) {
+      assertThatThrownBy(() -> operation.getValue().accept(ANY_TX_ID))
+          .as(operation.getKey())
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessage(message)
+          .hasNoCause();
+    }
+    assertThatThrownBy(
+            () ->
+                participant.prepareRecords(
+                    ANY_TX_ID, 1000L, TwoPhaseCommitParticipant.WriteSetDetailLevel.KEYS_ONLY))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(message)
+        .hasNoCause();
+    verifyNoInteractions(crud, commit);
+
+    // The context stays until the transaction is rolled back
+    assertThat(participant.hasTransactionContext(ANY_TX_ID)).isTrue();
+    participant.rollbackRecords(ANY_TX_ID);
+    assertThat(participant.hasTransactionContext(ANY_TX_ID)).isFalse();
+  }
+
+  @Test
+  void markRollbackOnly_WithOpenScanner_ShouldDiscardIt() throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+    ConsensusCommitScanner raw = mock(ConsensusCommitScanner.class);
+    TransactionCrudOperable.Scanner scanner = openScanner(raw);
+
+    participant.markRollbackOnly(ANY_TX_ID);
+
+    verify(raw).discard();
+    assertThatThrownBy(scanner::one)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(CoreError.TRANSACTION_MARKED_AS_ROLLBACK_ONLY.buildMessage());
+    assertThatCode(scanner::close).doesNotThrowAnyException();
+    verify(raw, never()).one();
+    verify(raw, never()).close();
+  }
+
+  @Test
+  void markRollbackOnly_AfterCrudFailed_ShouldKeepFailureAsReason() throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+    CrudException exception = failGet(ANY_TX_ID);
+
+    participant.markRollbackOnly(ANY_TX_ID);
+
+    assertThatThrownBy(() -> participant.get(ANY_TX_ID, anyGet()))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining(CoreError.TRANSACTION_ALREADY_FAILED.buildCode())
+        .hasCauseReference(exception);
+  }
+
+  @Test
+  void markRollbackOnly_Twice_ShouldNotThrowAnyException() throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+
+    participant.markRollbackOnly(ANY_TX_ID);
+
+    assertThatCode(() -> participant.markRollbackOnly(ANY_TX_ID)).doesNotThrowAnyException();
+  }
+
+  @Test
+  void markRollbackOnly_OnUnknownOrReleasedTransaction_ShouldThrowTransactionNotFoundException()
+      throws Exception {
+    // Never joined
+    assertThatThrownBy(() -> participant.markRollbackOnly(ANY_TX_ID))
+        .isInstanceOf(TransactionNotFoundException.class);
+
+    // Already rolled back
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+    participant.rollbackRecords(ANY_TX_ID);
+    assertThatThrownBy(() -> participant.markRollbackOnly(ANY_TX_ID))
+        .isInstanceOf(TransactionNotFoundException.class);
+  }
+
+  @Test
+  void markRollbackOnly_AfterPrepared_ShouldThrowIllegalStateExceptionAndKeepTransactionPrepared()
+      throws Exception {
+    participant.join(ANY_TX_ID, false, Collections.emptyMap());
+    prepare(ANY_TX_ID);
+
+    assertThatThrownBy(() -> participant.markRollbackOnly(ANY_TX_ID))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(CoreError.TRANSACTION_NOT_ACTIVE.buildMessage("PREPARED"));
+
+    // The transaction goes on to be committed
+    doNothing().when(commit).validateRecords(any(TransactionContext.class));
+    participant.validateRecords(ANY_TX_ID);
+    assertThatThrownBy(() -> participant.markRollbackOnly(ANY_TX_ID))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(CoreError.TRANSACTION_NOT_ACTIVE.buildMessage("VALIDATED"));
+    participant.commitRecords(ANY_TX_ID, 2000L);
+    verify(commit).commitRecords(any(TransactionContext.class), eq(2000L));
+  }
+
+  @Test
+  void markRollbackOnly_WhenCoordinatorCommits_ShouldMakeCommitRejectedAndRolledBack()
+      throws Exception {
+    // Arrange: a real Coordinator drives this participant and another one, which prepares its
+    // records
+    CoordinatorCommitHandler coordinatorCommitHandler = mock(CoordinatorCommitHandler.class);
+    ConsensusCommitCoordinator coordinator =
+        new ConsensusCommitCoordinator(coordinatorCommitHandler, config);
+    TwoPhaseCommitParticipant other = mock(TwoPhaseCommitParticipant.class);
+    when(other.getId()).thenReturn("other-participant");
+    coordinator.begin(ANY_TX_ID, false, Collections.emptyMap());
+    coordinator.enlist(ANY_TX_ID, other);
+    coordinator.enlist(ANY_TX_ID, participant);
+
+    // Act
+    participant.markRollbackOnly(ANY_TX_ID);
+
+    // Assert
+    assertThatThrownBy(() -> coordinator.commit(ANY_TX_ID))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(CoreError.TRANSACTION_MARKED_AS_ROLLBACK_ONLY.buildMessage());
+    verify(coordinatorCommitHandler, never()).commitState(any(), any());
+    verify(commit, never()).prepareRecords(any(TransactionContext.class), anyLong());
+    verify(other).rollbackRecords(ANY_TX_ID);
+    assertThat(participant.hasTransactionContext(ANY_TX_ID)).isFalse();
+  }
+
   // Makes the transaction fail by a get that throws, and returns the exception that the get threw.
   private CrudException failGet(String txId) throws Exception {
     CrudException exception = new CrudException("error", txId);

@@ -513,10 +513,14 @@ class ActiveTransactionManagedTwoPhaseCommitParticipantTest {
     p.delete(TX, delete);
     p.mutate(TX, Collections.singletonList(insert));
     p.batch(TX, Collections.singletonList(insert));
+    p.markRollbackOnly(TX);
     p.prepareRecords(TX, 100L, TwoPhaseCommitParticipant.WriteSetDetailLevel.KEYS_ONLY);
     p.validateRecords(TX);
 
     // One touch per operation above; if any override drops its touch(), this count fails.
-    verify(registry, times(12)).touch(TX);
+    verify(registry, times(13)).touch(TX);
+    // Marking the transaction is not a terminal step, so the transaction stays tracked.
+    verify(delegate).markRollbackOnly(TX);
+    verify(registry, never()).remove(any());
   }
 }

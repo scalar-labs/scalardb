@@ -29,13 +29,15 @@ public interface GlobalTransaction {
    * <p>This is the outcome-driver's side of the branch lifecycle: call this only after every branch
    * has finished its CRUD and been ended with {@link BranchTransaction.Status#SUCCESS}. A branch
    * ended with {@link BranchTransaction.Status#FAILURE} obliges you to {@link #rollback()} instead.
-   * <b>Nothing enforces this.</b> No check detects a commit that follows a branch ended with {@code
-   * FAILURE}, and committing while a branch is still working may commit that branch's partial work.
    *
-   * <p>A commit is rejected when an operation of one of the branches has thrown an exception that
-   * leaves the transaction only able to be rolled back, as described in {@link BranchTransaction}.
-   * It is rejected with an {@link IllegalStateException}, unless a failure of another branch, such
-   * as a conflict, is found first and reported instead.
+   * <p>Once every branch has been ended, a commit is rejected if any of them has failed, as
+   * described in {@link BranchTransaction}, or was ended with {@code FAILURE}. It is rejected with
+   * an {@link IllegalStateException}, unless the commit fails for another reason, such as a
+   * conflict, and that failure is reported instead. A commit may not be rejected, however, if the
+   * failure of a branch may not have been recorded, in which case {@link BranchTransaction#end}
+   * throws an exception to the process running the branch. <b>Nothing detects a branch that has not
+   * been ended</b>, either: committing while a branch is still working may commit that branch's
+   * partial work.
    *
    * <p>A commit ends the global transaction whatever its outcome, including when it throws an
    * exception. You do not need to roll it back after a failed commit, and a {@link #rollback()} or
@@ -57,7 +59,9 @@ public interface GlobalTransaction {
    *
    * <p>This does not end the branches. Each branch is still ended by the process running it, with
    * {@link BranchTransaction.Status#FAILURE}, including a branch begun by the process that rolls
-   * back. See {@link BranchTransaction} for the branch lifecycle.
+   * back. A process that does both ends its branch first, because ending a branch with {@code
+   * FAILURE} after the rollback may throw an exception. See {@link BranchTransaction} for the
+   * branch lifecycle.
    *
    * @throws RollbackException if the rollback fails due to transient or nontransient faults
    */

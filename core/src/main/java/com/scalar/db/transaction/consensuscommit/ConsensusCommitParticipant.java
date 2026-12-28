@@ -475,6 +475,14 @@ public class ConsensusCommitParticipant implements TwoPhaseCommitParticipant {
   }
 
   @Override
+  public void markRollbackOnly(String transactionId) throws TransactionNotFoundException {
+    ParticipantContext pc = getParticipantContext(transactionId);
+    synchronized (pc) {
+      pc.markRollbackOnly();
+    }
+  }
+
+  @Override
   public TwoPhaseCommitParticipant.PreparationResult prepareRecords(
       String transactionId,
       long preparedAt,
@@ -897,7 +905,8 @@ public class ConsensusCommitParticipant implements TwoPhaseCommitParticipant {
    * (under the lock) and fail with {@link TransactionNotFoundException} instead of acting on a
    * finished transaction.
    *
-   * <p>Apart from the status, it holds the exception that made the transaction fail, if any. A
+   * <p>Apart from the status, it holds whether the transaction has failed, and the exception that
+   * made it fail. Marking the transaction as rollback-only makes it fail without an exception. A
    * failed transaction stays {@code ACTIVE} and keeps its context, so that {@code rollbackRecords}
    * and {@code releaseTransactionContext} handle it as they handle any other active transaction.
    *
@@ -918,7 +927,10 @@ public class ConsensusCommitParticipant implements TwoPhaseCommitParticipant {
     private final TransactionContext context;
     private Status status = Status.ACTIVE;
 
-    // The exception that made the transaction fail
+    private boolean failed;
+
+    // The exception that made the transaction fail. It is null if the transaction failed by being
+    // marked as rollback-only
     @Nullable private Exception failure;
 
     ParticipantContext(TransactionContext context) {
@@ -949,17 +961,33 @@ public class ConsensusCommitParticipant implements TwoPhaseCommitParticipant {
       checkNotFailed();
     }
 
-    /** Throws if a CRUD operation of the transaction has failed. */
+    /**
+     * Throws if the transaction has failed, by a CRUD operation or by {@link #markRollbackOnly}.
+     */
     void checkNotFailed() {
-      if (failure != null) {
-        throw new IllegalStateException(
-            CoreError.TRANSACTION_ALREADY_FAILED.buildMessage(failure), failure);
+      if (!failed) {
+        return;
       }
+      if (failure == null) {
+        throw new IllegalStateException(
+            CoreError.TRANSACTION_MARKED_AS_ROLLBACK_ONLY.buildMessage());
+      }
+      throw new IllegalStateException(
+          CoreError.TRANSACTION_ALREADY_FAILED.buildMessage(failure), failure);
     }
 
-    /** Whether a CRUD operation of the transaction has failed. */
+    /** Whether the transaction has failed, by a CRUD operation or by {@link #markRollbackOnly}. */
     boolean isFailed() {
-      return failure != null;
+      return failed;
+    }
+
+    /** Makes the transaction fail without an exception. Requires {@code ACTIVE}. */
+    void markRollbackOnly() throws TransactionNotFoundException {
+      checkAlive();
+      if (status != Status.ACTIVE) {
+        throw new IllegalStateException(CoreError.TRANSACTION_NOT_ACTIVE.buildMessage(status));
+      }
+      fail(null);
     }
 
     /**
@@ -987,12 +1015,13 @@ public class ConsensusCommitParticipant implements TwoPhaseCommitParticipant {
           });
     }
 
-    private void fail(Exception e) {
+    private void fail(@Nullable Exception e) {
       // Only an active transaction accepts CRUD operations and can be prepared, so there is
-      // nothing to reject in the other statuses. The first exception is kept
-      if (status != Status.ACTIVE || failure != null) {
+      // nothing to reject in the other statuses. The first reason is kept
+      if (status != Status.ACTIVE || failed) {
         return;
       }
+      failed = true;
       failure = e;
 
       // The transaction can no longer be prepared, so discard the open scanners without checking
