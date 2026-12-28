@@ -251,6 +251,18 @@ class RdbEngineFactoryTest {
     assertThat(engine.renameColumnRestatesType()).isFalse();
   }
 
+  @ParameterizedTest
+  @CsvSource({"8.0.23, 1", "8.0.24, 1000"})
+  void create_GivenMysqlUrlAndMysqlServer_ShouldSupportMultiRowUpdateAndDeleteFrom8024(
+      String productVersion, int expected) throws SQLException {
+    // Arrange Act
+    RdbEngineStrategy engine =
+        createWithServerVersion("jdbc:mysql://localhost:3306/", productVersion);
+
+    // Assert
+    assertThat(engine.getMaxRowsOfMultiRowUpdateAndDelete(4)).isEqualTo(expected);
+  }
+
   private static RdbEngineStrategy createWithServerVersion(String jdbcUrl, String productVersion)
       throws SQLException {
     JdbcConfig config = configWithUrl(jdbcUrl);

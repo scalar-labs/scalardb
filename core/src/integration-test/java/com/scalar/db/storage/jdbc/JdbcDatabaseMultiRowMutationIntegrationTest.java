@@ -52,6 +52,7 @@ import java.util.Random;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import javax.annotation.Nullable;
@@ -63,13 +64,13 @@ import org.junit.jupiter.api.TestInstance;
 
 /**
  * Tests the conditional updates and deletes of a mutation in the databases that can execute them
- * with a statement that takes arrays. Those with IS NULL or IS NOT NULL conditions are executed
- * with a statement for each record.
+ * with statements that update or delete multiple records at once. Those with IS NULL or IS NOT NULL
+ * conditions are executed with a statement for each record.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
-class JdbcDatabaseMutationWithArraysIntegrationTest {
+class JdbcDatabaseMultiRowMutationIntegrationTest {
 
-  private static final String TEST_NAME = "jdbc_mutation_arrays";
+  private static final String TEST_NAME = "jdbc_multi_row_mutation";
   private static final String NAMESPACE = "int_test_" + TEST_NAME;
   private static final String TABLE = "test_table";
   private static final String PARTITION_KEY = "pk";
@@ -101,7 +102,12 @@ class JdbcDatabaseMutationWithArraysIntegrationTest {
           DataType.TIMESTAMP,
           DataType.TIMESTAMPTZ);
   private static final int RECORD_COUNT = 1000;
+  // A table that has the name of the alias that the statements give the values of the records by
+  // default, and the names of the columns of those values
+  private static final String TABLE_NAMED_T2 = "t2";
+  private static final int RECORD_COUNT_OF_TABLE_NAMED_T2 = 100;
 
+  private RdbEngineStrategy rdbEngine;
   private DistributedStorageAdmin admin;
   private DistributedStorage storage;
   private JdbcAdminTestUtils jdbcAdminTestUtils;
@@ -109,9 +115,10 @@ class JdbcDatabaseMutationWithArraysIntegrationTest {
   @BeforeAll
   void setUpAll() throws ExecutionException {
     Properties properties = JdbcEnv.getProperties(TEST_NAME);
-    RdbEngineStrategy rdbEngine =
-        RdbEngineFactory.create(new JdbcConfig(new DatabaseConfig(properties)));
-    assumeTrue(rdbEngine.supportsUpdateAndDeleteWithArrays());
+    rdbEngine = RdbEngineFactory.create(new JdbcConfig(new DatabaseConfig(properties)));
+    assumeTrue(
+        rdbEngine.supportsUpdateAndDeleteWithArrays()
+            || rdbEngine.getMaxRowsOfMultiRowUpdateAndDelete(1) > 1);
     StorageFactory factory = StorageFactory.create(properties);
     admin = factory.getStorageAdmin();
     storage = factory.getStorage();
@@ -128,17 +135,30 @@ class JdbcDatabaseMutationWithArraysIntegrationTest {
     }
     admin.createNamespace(NAMESPACE, true);
     admin.createTable(NAMESPACE, TABLE, metadata.build(), true);
+    admin.createTable(
+        NAMESPACE,
+        TABLE_NAMED_T2,
+        TableMetadata.newBuilder()
+            .addColumn("p1", DataType.TEXT)
+            .addColumn("p2", DataType.INT)
+            .addColumn("p3", DataType.INT)
+            .addPartitionKey("p1")
+            .addClusteringKey("p2")
+            .build(),
+        true);
   }
 
   @BeforeEach
   void setUp() throws Exception {
     admin.truncateTable(NAMESPACE, TABLE);
+    admin.truncateTable(NAMESPACE, TABLE_NAMED_T2);
   }
 
   @AfterAll
   void tearDownAll() throws Exception {
     if (admin != null) {
       admin.dropTable(NAMESPACE, TABLE, true);
+      admin.dropTable(NAMESPACE, TABLE_NAMED_T2, true);
       admin.dropNamespace(NAMESPACE, true);
       admin.close();
     }
@@ -177,7 +197,9 @@ class JdbcDatabaseMutationWithArraysIntegrationTest {
           throws ExecutionException, IOException {
     // Arrange
     insertRecords();
-    int notMet = RECORD_COUNT / 2;
+    // MySQL and MariaDB update the records with two statements because of the number of parameters,
+    // so the first one has updated its records when the second one, with the last record, fails
+    int notMet = RECORD_COUNT - 1;
     List<Mutation> puts =
         IntStream.range(0, RECORD_COUNT)
             .mapToObj(
@@ -355,6 +377,28 @@ class JdbcDatabaseMutationWithArraysIntegrationTest {
     updateConcurrently(ids, ConditionBuilder.putIfExists());
   }
 
+  // Each mutation updates one of the first two records with its own statement, and then the last
+  // two records with one statement. A statement that scans the table, which a database prefers for
+  // a small one, also locks the first two records, and causes a deadlock with a mutation that has
+  // locked the other one of them
+  @Test
+  void mutate_ManyPutIfExistsForSmallTableGivenConcurrently_ShouldNotCauseDeadlock()
+      throws Exception {
+    // Arrange
+    for (int i = 0; i < 4; i++) {
+      storage.put(prepareIntPut(i, 0, null));
+    }
+    analyzeTable();
+
+    // Act Assert
+    executeConcurrently(
+        (random, i) ->
+            Arrays.asList(
+                preparePutIfExistsWithoutValues(random.nextInt(2)),
+                prepareIntPut(2, i, ConditionBuilder.putIfExists()),
+                prepareIntPut(3, i, ConditionBuilder.putIfExists())));
+  }
+
   // The statistics are collected before the indexed column of the records becomes null, so that
   // PostgreSQL estimates that few records meet the condition, for which it prefers to read the
   // table through the index. The index has the records in the order in which the table stores them
@@ -381,6 +425,190 @@ class JdbcDatabaseMutationWithArraysIntegrationTest {
     }
   }
 
+  @Test
+  void mutate_ManyPutIfAndDeleteIfForTableNamedT2Given_ShouldUpdateAndDeleteTheirRecords()
+      throws ExecutionException, IOException {
+    // Arrange
+    List<Put> initialPuts =
+        IntStream.range(0, RECORD_COUNT_OF_TABLE_NAMED_T2)
+            .mapToObj(
+                i ->
+                    Put.newBuilder()
+                        .namespace(NAMESPACE)
+                        .table(TABLE_NAMED_T2)
+                        .partitionKey(Key.ofText("p1", "a"))
+                        .clusteringKey(Key.ofInt("p2", i))
+                        .intValue("p3", i)
+                        .build())
+            .collect(Collectors.toList());
+    storage.mutate(initialPuts);
+    List<Put> puts = new ArrayList<>();
+    List<Delete> deletes = new ArrayList<>();
+    for (int i = 0; i < RECORD_COUNT_OF_TABLE_NAMED_T2; i++) {
+      if (i % 2 == 0) {
+        puts.add(
+            Put.newBuilder()
+                .namespace(NAMESPACE)
+                .table(TABLE_NAMED_T2)
+                .partitionKey(Key.ofText("p1", "a"))
+                .clusteringKey(Key.ofInt("p2", i))
+                .intValue("p3", i + RECORD_COUNT_OF_TABLE_NAMED_T2)
+                .condition(
+                    ConditionBuilder.putIf(ConditionBuilder.column("p3").isEqualToInt(i)).build())
+                .build());
+      } else {
+        deletes.add(
+            Delete.newBuilder()
+                .namespace(NAMESPACE)
+                .table(TABLE_NAMED_T2)
+                .partitionKey(Key.ofText("p1", "a"))
+                .clusteringKey(Key.ofInt("p2", i))
+                .condition(
+                    ConditionBuilder.deleteIf(ConditionBuilder.column("p3").isEqualToInt(i))
+                        .build())
+                .build());
+      }
+    }
+
+    // Act
+    // Only consecutive records with the same SQL are updated or deleted with one statement, so the
+    // puts and the deletes, whose records alternate, are executed separately
+    storage.mutate(puts);
+    storage.mutate(deletes);
+
+    // Assert
+    List<Result> results;
+    try (Scanner scanner =
+        storage.scan(
+            Scan.newBuilder()
+                .namespace(NAMESPACE)
+                .table(TABLE_NAMED_T2)
+                .partitionKey(Key.ofText("p1", "a"))
+                .build())) {
+      results = scanner.all();
+    }
+    assertThat(results).hasSize(RECORD_COUNT_OF_TABLE_NAMED_T2 / 2);
+    for (int i = 0; i < RECORD_COUNT_OF_TABLE_NAMED_T2 / 2; i++) {
+      assertThat(results.get(i).getInt("p2")).isEqualTo(i * 2);
+      assertThat(results.get(i).getInt("p3")).isEqualTo(i * 2 + RECORD_COUNT_OF_TABLE_NAMED_T2);
+    }
+  }
+
+  // With this option, MariaDB Connector/J has the server prepare the statements, which then has to
+  // determine the types of the parameters without their values
+  @Test
+  void mutate_ManyPutIfExistsWithServerPreparedStatementsGiven_ShouldUpdateRecordsWithSameValues()
+      throws ExecutionException, IOException {
+    assumeTrue(JdbcTestUtils.isMysql(rdbEngine));
+
+    // Arrange
+    int recordCount = 3;
+    List<List<Column<?>>> values = new ArrayList<>();
+    for (int i = 0; i < recordCount; i++) {
+      storage.put(prepareIntPut(i, 0, null));
+      List<Column<?>> valuesOfRecord = new ArrayList<>();
+      for (int j = 0; j < VALUE_COLUMNS.size(); j++) {
+        String name = VALUE_COLUMNS.get(j);
+        DataType dataType = VALUE_TYPES.get(j);
+        if (i == 1) {
+          valuesOfRecord.add(nullColumn(name, dataType));
+        } else if (i == 2 && dataType == DataType.TEXT) {
+          valuesOfRecord.add(TextColumn.of(name, String.join("", Collections.nCopies(70000, "a"))));
+        } else if (i == 2 && dataType == DataType.BLOB) {
+          valuesOfRecord.add(BlobColumn.of(name, new byte[70000]));
+        } else {
+          valuesOfRecord.add(column(name, dataType, i));
+        }
+      }
+      values.add(valuesOfRecord);
+    }
+    List<Put> puts = new ArrayList<>();
+    for (int i = 0; i < recordCount; i++) {
+      PutBuilder.Buildable builder =
+          Put.newBuilder()
+              .namespace(NAMESPACE)
+              .table(TABLE)
+              .partitionKey(Key.ofInt(PARTITION_KEY, i % 10))
+              .clusteringKey(Key.ofInt(CLUSTERING_KEY, i))
+              .condition(ConditionBuilder.putIfExists());
+      values.get(i).forEach(builder::value);
+      puts.add(builder.build());
+    }
+    Properties properties = JdbcEnv.getProperties(TEST_NAME);
+    String jdbcUrl = properties.getProperty(DatabaseConfig.CONTACT_POINTS);
+    properties.setProperty(
+        DatabaseConfig.CONTACT_POINTS,
+        jdbcUrl + (jdbcUrl.contains("?") ? "&" : "?") + "useServerPrepStmts=true");
+
+    // Act
+    try (DistributedStorage storageWithServerPreparedStatements =
+        StorageFactory.create(properties).getStorage()) {
+      storageWithServerPreparedStatements.mutate(puts);
+    }
+
+    // Assert
+    List<Result> results = scanAll();
+    assertThat(results).hasSize(recordCount);
+    for (int i = 0; i < recordCount; i++) {
+      assertRecord(results.get(i), i, values.get(i));
+    }
+  }
+
+  // MySQL and MariaDB convert a constant to the character set of the column that it is compared
+  // with, but not always a value in a subquery
+  @Test
+  void mutate_ManyPutIfForImportedTableWithLatin1ColumnsGiven_ShouldUpdateTheirRecords()
+      throws Exception {
+    assumeTrue(JdbcTestUtils.isMysql(rdbEngine));
+
+    // Arrange
+    String table = "latin1_table";
+    List<String> keys = Arrays.asList("Anna", "Bob", "Zo\u00e9", "Ren\u00e9");
+    jdbcAdminTestUtils.executeSql(
+        "CREATE TABLE "
+            + rdbEngine.encloseFullTableName(NAMESPACE, table)
+            + " (k VARCHAR(50) PRIMARY KEY, c VARCHAR(50), v INT) CHARACTER SET latin1");
+    admin.importTable(NAMESPACE, table, Collections.emptyMap());
+    try {
+      List<Put> initialPuts = new ArrayList<>();
+      List<Put> puts = new ArrayList<>();
+      for (String key : keys) {
+        PutBuilder.Buildable builder =
+            Put.newBuilder()
+                .namespace(NAMESPACE)
+                .table(table)
+                .partitionKey(Key.ofText("k", key))
+                .textValue("c", key);
+        initialPuts.add(builder.intValue("v", 0).build());
+        puts.add(
+            builder
+                .intValue("v", 1)
+                .condition(
+                    ConditionBuilder.putIf(ConditionBuilder.column("c").isEqualToText(key)).build())
+                .build());
+      }
+      storage.mutate(initialPuts);
+
+      // Act
+      // MariaDB updates the records with a statement for each record if a value has non-ASCII
+      // characters, so the records whose values have only ASCII characters are updated separately
+      storage.mutate(puts.subList(0, 2));
+      storage.mutate(puts.subList(2, 4));
+
+      // Assert
+      try (Scanner scanner =
+          storage.scan(Scan.newBuilder().namespace(NAMESPACE).table(table).all().build())) {
+        List<Result> results = scanner.all();
+        assertThat(results)
+            .extracting(r -> r.getText("k"))
+            .containsExactlyInAnyOrderElementsOf(keys);
+        assertThat(results).extracting(r -> r.getInt("v")).containsOnly(1);
+      }
+    } finally {
+      admin.dropTable(NAMESPACE, table, true);
+    }
+  }
+
   private List<Integer> prepareShuffledIds() {
     List<Integer> ids = IntStream.range(0, 20).boxed().collect(Collectors.toList());
     Collections.shuffle(ids, new Random(1));
@@ -388,11 +616,30 @@ class JdbcDatabaseMutationWithArraysIntegrationTest {
   }
 
   private void analyzeTable() throws Exception {
-    jdbcAdminTestUtils.executeSql("ANALYZE \"" + NAMESPACE + "\".\"" + TABLE + "\"");
+    String table = rdbEngine.encloseFullTableName(NAMESPACE, TABLE);
+    jdbcAdminTestUtils.executeSql(
+        (JdbcTestUtils.isMysql(rdbEngine) ? "ANALYZE TABLE " : "ANALYZE ") + table);
   }
 
   /** Updates random subsets of the records with many threads, and asserts that no update fails. */
   private void updateConcurrently(List<Integer> ids, MutationCondition condition) {
+    executeConcurrently(
+        (random, i) -> {
+          List<Integer> targets = new ArrayList<>(ids);
+          Collections.shuffle(targets, random);
+          List<Put> puts = new ArrayList<>();
+          for (int id : targets.subList(0, 2 + random.nextInt(9))) {
+            puts.add(prepareIntPut(id, i, condition));
+          }
+          return puts;
+        });
+  }
+
+  /**
+   * Executes mutations with many threads, and asserts that none of them fails. The function returns
+   * the puts of a mutation for a random generator and the index of the mutation in its thread.
+   */
+  private void executeConcurrently(BiFunction<Random, Integer, List<Put>> putsFunction) {
     int threadCount = 16;
     ExecutorService executor = Executors.newFixedThreadPool(threadCount);
     List<Future<?>> futures = new ArrayList<>();
@@ -403,13 +650,7 @@ class JdbcDatabaseMutationWithArraysIntegrationTest {
             executor.submit(
                 () -> {
                   for (int j = 0; j < 100; j++) {
-                    List<Integer> targets = new ArrayList<>(ids);
-                    Collections.shuffle(targets, random);
-                    List<Put> puts = new ArrayList<>();
-                    for (int id : targets.subList(0, 2 + random.nextInt(9))) {
-                      puts.add(prepareIntPut(id, j, condition));
-                    }
-                    storage.mutate(puts);
+                    storage.mutate(putsFunction.apply(random, j));
                   }
                   return null;
                 }));
@@ -495,11 +736,16 @@ class JdbcDatabaseMutationWithArraysIntegrationTest {
         .build();
   }
 
-  /** Returns the conditions that each value of the i-th record equals its initial value. */
+  /**
+   * Returns the conditions that each value of the i-th record equals its initial value, except for
+   * the values with which the database would update the records with a statement for each record.
+   */
   private List<ConditionalExpression> equalityConditions(int i) {
     List<ConditionalExpression> conditions = new ArrayList<>();
     for (Column<?> column : prepareValues(i)) {
-      conditions.add(ConditionBuilder.buildConditionalExpression(column, Operator.EQ));
+      if (rdbEngine.supportsComparisonWithValueInSubquery(column)) {
+        conditions.add(ConditionBuilder.buildConditionalExpression(column, Operator.EQ));
+      }
     }
     return conditions;
   }
@@ -512,7 +758,8 @@ class JdbcDatabaseMutationWithArraysIntegrationTest {
     return Arrays.asList(
         ConditionBuilder.column("c_int").isGreaterThanOrEqualToInt(intValue(i)),
         ConditionBuilder.column("c_bigint").isLessThanOrEqualToBigInt(i * 1_000_000_007L),
-        ConditionBuilder.column("c_double").isGreaterThanDouble(i + 0.25 - 1),
+        ConditionBuilder.column("c_timestamp")
+            .isGreaterThanTimestamp(LocalDateTime.of(2020, 1, 1, 0, 0).plusSeconds(i * 101L)),
         ConditionBuilder.column("c_date").isLessThanDate(LocalDate.of(2000, 1, 1).plusDays(i + 1)),
         ConditionBuilder.column("c_text").isNotEqualToText("text" + (i + 1)),
         ConditionBuilder.column("c_blob").isEqualToBlob(new byte[] {(byte) i, 0, (byte) (i >> 8)}));

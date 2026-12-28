@@ -94,7 +94,8 @@ public final class RdbEngineFactory {
             config,
             RdbEngineMysql.supportsInsertRowAlias(metaData),
             RdbEngineMysql.supportsRenameColumn(metaData),
-            RdbEngineMysql.selectMysqlBinaryCollation(productVersion));
+            RdbEngineMysql.selectMysqlBinaryCollation(productVersion),
+            RdbEngineMysql.supportsMultiRowUpdateAndDelete(metaData));
       }
     } catch (SQLException e) {
       // We can't throw a checked exception here because it would break backward compatibility since

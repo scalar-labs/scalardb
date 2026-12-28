@@ -36,7 +36,7 @@ class RdbEngineYugabyte extends RdbEnginePostgresql {
     // YugabyteDB is several times slower with a statement that takes arrays than with a statement
     // for each record when transactions update the same records of a small table concurrently. It
     // can also close the connection with an internal error if the planner settings of
-    // MutationWithArraysQuery are sent together with the statement
+    // MultiRowMutationQuery are sent together with the statement
     return false;
   }
 }

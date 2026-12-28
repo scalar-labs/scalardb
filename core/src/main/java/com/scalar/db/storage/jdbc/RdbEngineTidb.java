@@ -25,7 +25,10 @@ public class RdbEngineTidb extends RdbEngineMysql {
   }
 
   RdbEngineTidb(JdbcConfig config, String binaryCollation) {
-    super(config, false, true, binaryCollation);
+    // Records are updated or deleted with a statement for each record, because TiDB scans the whole
+    // table to join it with a subquery of the values if a TEXT key column has a collation other
+    // than that of the connection, such as utf8mb4_general_ci, which an imported table can have
+    super(config, false, true, binaryCollation, false);
   }
 
   /** Returns the binary utf8mb4 collation to declare on TEXT columns. NO PAD arrives in 7.4. */
