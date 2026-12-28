@@ -110,13 +110,17 @@ public class JdbcDatabaseMultiGetIntegrationTest {
   /** The key types of the parity test: the inexact ones but TEXT, which has its own tests. */
   private boolean isKeyTypeTested(DataType type) {
     switch (type) {
-      case FLOAT:
       case DOUBLE:
       case DATE:
       case TIME:
       case TIMESTAMP:
-      case TIMESTAMPTZ:
         return true;
+      case FLOAT:
+        // FLOAT cannot be a clustering key in Spanner
+        return !JdbcTestUtils.isSpanner(rdbEngine);
+      case TIMESTAMPTZ:
+        // TIMESTAMP WITH TIME ZONE cannot be a primary key in Oracle
+        return !JdbcTestUtils.isOracle(rdbEngine);
       case BLOB:
         return !JdbcTestUtils.isOracle(rdbEngine) && !JdbcTestUtils.isDb2(rdbEngine);
       default:
@@ -124,16 +128,29 @@ public class JdbcDatabaseMultiGetIntegrationTest {
     }
   }
 
+  /** PostgreSQL and AlloyDB, but not YugabyteDB or Spanner, which use the PostgreSQL engine. */
+  private boolean isPostgresqlWithIcuCollations() {
+    return JdbcTestUtils.isPostgresql(rdbEngine)
+        && !JdbcEnv.isYugabyte()
+        && !JdbcTestUtils.isSpanner(rdbEngine);
+  }
+
+  private String caseInsensitiveCollation() {
+    return rdbEngine.enclose(NAMESPACE) + "." + rdbEngine.enclose(CASE_INSENSITIVE_COLLATION);
+  }
+
   /** Gives the TEXT key a case-insensitive collation on the engines where that is easy to set. */
   private void makeTextKeyCaseInsensitive() throws Exception {
     String collation;
-    if (JdbcTestUtils.isPostgresql(rdbEngine) && !JdbcEnv.isYugabyte()) {
+    if (isPostgresqlWithIcuCollations()) {
+      // In the test namespace's schema: the user may not create objects in the public schema
       testUtils.executeSql(
           "CREATE COLLATION IF NOT EXISTS "
-              + CASE_INSENSITIVE_COLLATION
+              + caseInsensitiveCollation()
               + " (provider = icu, locale = 'und-u-ks-level2', deterministic = false)");
-      collation = "COLLATE " + CASE_INSENSITIVE_COLLATION;
-    } else if (JdbcTestUtils.isMysql(rdbEngine)) {
+      collation = "COLLATE " + caseInsensitiveCollation();
+    } else if (JdbcTestUtils.isMysql(rdbEngine) && !JdbcTestUtils.isTidb(rdbEngine)) {
+      // TiDB cannot change the collation of a key column
       collation = "CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci";
     } else {
       return;
@@ -153,10 +170,10 @@ public class JdbcDatabaseMultiGetIntegrationTest {
       admin.dropTable(NAMESPACE, KEY_TABLE_PREFIX + type, true);
     }
     admin.dropTable(NAMESPACE, CHAR_TABLE, true);
-    admin.dropNamespace(NAMESPACE, true);
-    if (JdbcTestUtils.isPostgresql(rdbEngine) && !JdbcEnv.isYugabyte()) {
-      testUtils.executeSql("DROP COLLATION IF EXISTS " + CASE_INSENSITIVE_COLLATION);
+    if (isPostgresqlWithIcuCollations()) {
+      testUtils.executeSql("DROP COLLATION IF EXISTS " + caseInsensitiveCollation());
     }
+    admin.dropNamespace(NAMESPACE, true);
     storage.close();
     admin.close();
     testUtils.close();
@@ -419,7 +436,7 @@ public class JdbcDatabaseMultiGetIntegrationTest {
   @Test
   public void multiGet_ImportedTableWithCharKeyGiven_ShouldRetrieveWhatEachGetRetrievesByItself()
       throws Exception {
-    if (!(JdbcTestUtils.isPostgresql(rdbEngine) && !JdbcEnv.isYugabyte())
+    if (!isPostgresqlWithIcuCollations()
         && !JdbcTestUtils.isMysql(rdbEngine)
         && !JdbcTestUtils.isOracle(rdbEngine)
         && !JdbcTestUtils.isSqlServer(rdbEngine)

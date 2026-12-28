@@ -134,7 +134,8 @@ public class JdbcCrudService {
    * whose SQL equality can differ from the value's (TEXT under a case-insensitive or pad-space
    * collation, FLOAT and DOUBLE, BLOB, and the date and time types), the Gets that match no record
    * are checked with one more IN list of their values alone, and read again one by one only if that
-   * finds records.
+   * finds records. For a CHAR column, the Gets whose key ends with a space are read again one by
+   * one, since whether SQL ignores trailing spaces depends on the collation.
    *
    * @param gets the Gets, whose targets are set
    * @param connection the connection
@@ -201,9 +202,10 @@ public class JdbcCrudService {
             connection);
     Map<Column<?>, List<Integer>> indexesByMatchKey = indexesByLastKey;
     if (rows.blankPadded) {
-      // A CHAR column holds and returns its values padded with spaces to its length, and SQL
-      // compares them ignoring trailing spaces, so match them with trailing spaces removed: two
-      // records cannot differ only in trailing spaces
+      // A CHAR column holds its values padded with spaces to its length, so match them with
+      // trailing spaces removed: two records cannot differ only in trailing spaces. Whether SQL
+      // ignores trailing spaces depends on the collation (MySQL's NO PAD collations do not), so the
+      // Gets whose key ends with a space are read again by themselves below
       indexesByMatchKey = new HashMap<>();
       for (Map.Entry<Column<?>, List<Integer>> entry : indexesByLastKey.entrySet()) {
         indexesByMatchKey
@@ -227,6 +229,16 @@ public class JdbcCrudService {
               CoreError.GET_OPERATION_USED_FOR_NON_EXACT_MATCH_SELECTION.buildMessage(gets.get(i)));
         }
         results[i] = Optional.of(result);
+      }
+    }
+    if (rows.blankPadded) {
+      for (Map.Entry<Column<?>, List<Integer>> entry : indexesByLastKey.entrySet()) {
+        if (withoutTrailingSpaces(entry.getKey()) != entry.getKey()) {
+          Optional<Result> result = get(gets.get(entry.getValue().get(0)), connection);
+          for (int i : entry.getValue()) {
+            results[i] = result;
+          }
+        }
       }
     }
 

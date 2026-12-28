@@ -127,16 +127,20 @@ public class JdbcCrudServiceTest {
   }
 
   @Test
-  public void multiGet_CharKeyColumnGiven_ShouldMatchPaddedValuesWithOneQuery() throws Exception {
+  public void
+      multiGet_CharKeyColumnGiven_ShouldMatchPaddedValuesAndReadKeysEndingWithSpaceByThemselves()
+          throws Exception {
     // Arrange
     when(queryBuilder.select(any())).thenReturn(selectQueryBuilder);
     when(selectQueryBuilder.from(any(), any(), any())).thenReturn(selectQueryBuilder);
     when(selectQueryBuilder.where(anyList(), anyList(), anySet())).thenReturn(selectQueryBuilder);
+    when(selectQueryBuilder.where(any(Key.class), any(), anySet())).thenReturn(selectQueryBuilder);
     when(selectQueryBuilder.build()).thenReturn(selectQuery);
     when(connection.prepareStatement(any())).thenReturn(preparedStatement);
     when(preparedStatement.executeQuery()).thenReturn(resultSet);
-    // A CHAR(5) column returns its values padded with spaces
-    when(resultSet.next()).thenReturn(true, true, false);
+    // A CHAR(5) column returns its values padded with spaces. The IN list returns two records; the
+    // Get of "a " by itself returns none, as under a collation that does not ignore trailing spaces
+    when(resultSet.next()).thenReturn(true, true, false, false);
     when(resultSet.getString("p1")).thenReturn("a    ", "bb   ");
     when(resultSet.getString("v1")).thenReturn("x", "y");
     ResultSetMetaData resultSetMetaData = mock(ResultSetMetaData.class);
@@ -160,8 +164,8 @@ public class JdbcCrudServiceTest {
     assertThat(results).hasSize(3);
     assertThat(results.get(0).map(r -> r.getText("v1"))).hasValue("x");
     assertThat(results.get(1).map(r -> r.getText("v1"))).hasValue("y");
-    assertThat(results.get(2).map(r -> r.getText("v1"))).hasValue("x");
-    verify(connection, times(1)).prepareStatement(any());
+    assertThat(results.get(2)).isEmpty();
+    verify(connection, times(2)).prepareStatement(any());
   }
 
   @Test
