@@ -182,7 +182,11 @@ jobs:
           GROOVY_VERSION: '6.0.1'
           GROOVY_SHA256: 'aa04f3eded7761171c2d4260d352bd72ce742b2b6aa3284e5d531e5355ede881'
         run: |
-          curl -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/groovy.zip" "https://repo1.maven.org/maven2/org/apache/groovy/groovy-binary/${GROOVY_VERSION}/groovy-binary-${GROOVY_VERSION}.zip"
+          # Maven Central rejects requests from some runners, so try Google's mirror of it first. The
+          # mirror can lag behind, so fall back to Maven Central when the mirror fails.
+          groovy_path="org/apache/groovy/groovy-binary/${GROOVY_VERSION}/groovy-binary-${GROOVY_VERSION}.zip"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/groovy.zip" "https://maven-central.storage-download.googleapis.com/maven2/${groovy_path}" ||
+            curl -fsSL --retry 3 --retry-all-errors -o "$RUNNER_TEMP/groovy.zip" "https://repo1.maven.org/maven2/${groovy_path}"
           echo "${GROOVY_SHA256}  $RUNNER_TEMP/groovy.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/groovy.zip" -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/groovy-${GROOVY_VERSION}/bin" >> "$GITHUB_PATH"
