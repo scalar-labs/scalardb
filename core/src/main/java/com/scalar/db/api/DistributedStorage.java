@@ -1,5 +1,6 @@
 package com.scalar.db.api;
 
+import com.scalar.db.common.CoreError;
 import com.scalar.db.exception.storage.ExecutionException;
 import com.scalar.db.exception.storage.NoMutationException;
 import com.scalar.db.exception.storage.RetriableExecutionException;
@@ -144,6 +145,30 @@ public interface DistributedStorage extends AutoCloseable {
    * @throws ExecutionException if the operation fails
    */
   Optional<Result> get(Get get) throws ExecutionException;
+
+  /**
+   * Retrieves the results of the specified {@link Get} or {@link GetWithIndex} commands, each as
+   * {@link #get(Get)} would retrieve it, in the order of the commands.
+   *
+   * <p>Only a storage that can read several records with one request supports this method (see
+   * {@link StorageInfo#isMultiGetSupported()}); check that before calling it. How the commands are
+   * split into requests is up to the storage and may change.
+   *
+   * <p>The commands are not executed atomically: when one of them fails, others may have been
+   * executed. The results are not guaranteed to come from one consistent read across the commands.
+   *
+   * <p>An implementation that wraps another storage should forward this method, so that the
+   * commands are still read with as few requests as the wrapped storage can.
+   *
+   * @param gets a list of {@link Get} or {@link GetWithIndex} commands
+   * @return a list with an {@code Optional} with the returned result for each command, in the order
+   *     of the commands
+   * @throws ExecutionException if the operation fails
+   * @throws UnsupportedOperationException if the storage does not support it
+   */
+  default List<Optional<Result>> get(List<Get> gets) throws ExecutionException {
+    throw new UnsupportedOperationException(CoreError.MULTI_GET_NOT_SUPPORTED.buildMessage());
+  }
 
   /**
    * Retrieves results from the underlying storage with the specified {@link Scan}, {@link ScanAll},

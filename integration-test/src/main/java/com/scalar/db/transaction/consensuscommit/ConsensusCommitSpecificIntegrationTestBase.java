@@ -1394,6 +1394,183 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
         scanAll, true, isolation, readOnly, commitType);
   }
 
+  @ParameterizedTest
+  @MethodSource("snapshotAndSerializableAndCoordinatorState")
+  void batch_GetsGivenWithPreparedRecord_ShouldRecoverItAndReturnTheResultsInOrder(
+      Isolation isolation, TransactionState coordinatorState)
+      throws ExecutionException, CoordinatorException, TransactionException {
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(isolation);
+    populateRecords(manager, namespace1, TABLE_1);
+    populatePreparedRecordAndCoordinatorStateRecord(
+        storage,
+        namespace1,
+        TABLE_1,
+        TransactionState.PREPARED,
+        System.currentTimeMillis(),
+        coordinatorState,
+        CommitType.NORMAL_COMMIT);
+    DistributedTransaction transaction = manager.begin();
+
+    // Act
+    List<CrudOperable.BatchResult> results =
+        transaction.batch(
+            Arrays.asList(
+                prepareGet(0, 1, namespace1, TABLE_1),
+                prepareGet(0, 0, namespace1, TABLE_1), // PREPARED
+                prepareGet(1, 0, namespace1, TABLE_1),
+                prepareGet(0, NUM_TYPES, namespace1, TABLE_1), // Not found
+                prepareGet(0, 2, namespace1, TABLE_1)));
+    transaction.commit();
+
+    // Assert
+    assertThat(results).hasSize(5);
+    assertThat(results.get(0).getGetResult().get().getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
+    assertThat(results.get(1).getGetResult().get().getInt(BALANCE))
+        .isEqualTo(coordinatorState == TransactionState.COMMITTED ? NEW_BALANCE : INITIAL_BALANCE);
+    assertThat(results.get(2).getGetResult().get().getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
+    assertThat(results.get(3).getGetResult()).isEmpty();
+    assertThat(results.get(4).getGetResult().get().getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
+  }
+
+  @ParameterizedTest
+  @MethodSource("snapshotAndSerializableAndCoordinatorState")
+  void batch_GetsWithConditionsGivenWithPreparedRecord_ShouldMatchTheConditionsAfterRecovery(
+      Isolation isolation, TransactionState coordinatorState)
+      throws ExecutionException, CoordinatorException, TransactionException {
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(isolation);
+    populateRecords(manager, namespace1, TABLE_1);
+    // The PREPARED record has NEW_BALANCE, and INITIAL_BALANCE in its before image
+    populatePreparedRecordAndCoordinatorStateRecord(
+        storage,
+        namespace1,
+        TABLE_1,
+        TransactionState.PREPARED,
+        System.currentTimeMillis(),
+        coordinatorState,
+        CommitType.NORMAL_COMMIT);
+    DistributedTransaction transaction = manager.begin();
+    List<Get> gets = new ArrayList<>();
+    for (int type : new int[] {1, 0, NUM_TYPES, 2}) {
+      gets.add(
+          Get.newBuilder(prepareGet(0, type, namespace1, TABLE_1))
+              .where(column(BALANCE).isEqualToInt(INITIAL_BALANCE))
+              .build());
+    }
+
+    // Act
+    // The Gets differ only in the last primary-key column and have the same condition, so a
+    // storage that supports multi-get reads them with one
+    List<CrudOperable.BatchResult> results = transaction.batch(gets);
+    transaction.commit();
+
+    // Assert
+    assertThat(results).hasSize(4);
+    assertThat(results.get(0).getGetResult().get().getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
+    if (coordinatorState == TransactionState.COMMITTED) {
+      // Rolled forward to NEW_BALANCE, which does not match the condition
+      assertThat(results.get(1).getGetResult()).isEmpty();
+    } else {
+      // Rolled back to INITIAL_BALANCE, which matches the condition
+      assertThat(results.get(1).getGetResult().get().getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
+    }
+    assertThat(results.get(2).getGetResult()).isEmpty(); // Not found
+    assertThat(results.get(3).getGetResult().get().getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
+    if (admin.getStorageInfo(namespace1).isMultiGetSupported()) {
+      verify(storage).get(anyList());
+    }
+  }
+
+  @ParameterizedTest
+  @MethodSource("isolationAndReadOnlyMode")
+  void batch_GetsGivenWithPreparedRecordWhenCoordinatorStateCommitted_ShouldBehaveAsGetDoes(
+      Isolation isolation, boolean readOnly)
+      throws ExecutionException, CoordinatorException, TransactionException {
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(isolation);
+    populateRecords(manager, namespace1, TABLE_1);
+    String ongoingTxId =
+        populatePreparedRecordAndCoordinatorStateRecord(
+            storage,
+            namespace1,
+            TABLE_1,
+            TransactionState.PREPARED,
+            System.currentTimeMillis(),
+            TransactionState.COMMITTED,
+            CommitType.NORMAL_COMMIT);
+    DistributedTransaction transaction = begin(manager, readOnly);
+
+    // Act
+    // The Gets differ only in the last primary-key column, so a storage that supports multi-get
+    // reads them with one
+    List<CrudOperable.BatchResult> results =
+        transaction.batch(
+            Arrays.asList(
+                prepareGet(0, 1, namespace1, TABLE_1),
+                prepareGet(0, 0, namespace1, TABLE_1), // PREPARED
+                prepareGet(0, 2, namespace1, TABLE_1)));
+    transaction.commit();
+
+    waitForRecoveryCompletion(transaction);
+
+    // Assert
+    assertThat(results).hasSize(3);
+    assertThat(results.get(0).getGetResult().get().getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
+    assertThat(results.get(2).getGetResult().get().getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
+    TransactionResult result =
+        (TransactionResult)
+            ((FilteredResult) results.get(1).getGetResult().get()).getOriginalResult();
+    if (isolation == Isolation.READ_COMMITTED) {
+      // The committed (before-image) record is returned, and recovered only in read-write mode
+      assertThat(result.getId()).isEqualTo(ANY_ID_1);
+      assertThat(result.getVersion()).isEqualTo(1);
+      if (readOnly) {
+        verify(recovery, never())
+            .tryRecover(any(Selection.class), any(TransactionResult.class), any());
+      } else {
+        verify(recovery).tryRecover(any(Selection.class), any(TransactionResult.class), any());
+      }
+    } else {
+      // The record is rolled forward, and the rolled-forward record is returned
+      assertThat(result.getId()).isEqualTo(ongoingTxId);
+      assertThat(result.getVersion()).isEqualTo(2);
+      verify(recovery).tryRecover(any(Selection.class), any(TransactionResult.class), any());
+    }
+  }
+
+  @ParameterizedTest
+  @EnumSource(
+      value = Isolation.class,
+      names = {"SNAPSHOT", "SERIALIZABLE"})
+  void
+      batch_GetsGivenWithPreparedRecordWhenCoordinatorStateNotExist_ShouldThrowCrudConflictException(
+          Isolation isolation)
+          throws ExecutionException, CoordinatorException, TransactionException {
+    // Arrange
+    ConsensusCommitManager manager = createConsensusCommitManager(isolation);
+    populateRecords(manager, namespace1, TABLE_1);
+    populatePreparedRecordAndCoordinatorStateRecord(
+        storage,
+        namespace1,
+        TABLE_1,
+        TransactionState.PREPARED,
+        System.currentTimeMillis(),
+        null,
+        CommitType.NORMAL_COMMIT);
+    DistributedTransaction transaction = manager.begin();
+
+    // Act Assert
+    assertThatThrownBy(
+            () ->
+                transaction.batch(
+                    Arrays.asList(
+                        prepareGet(0, 1, namespace1, TABLE_1),
+                        prepareGet(0, 0, namespace1, TABLE_1))))
+        .isInstanceOf(CrudConflictException.class);
+    transaction.rollback();
+  }
+
   private void selection_SelectionGivenForPreparedWhenCoordinatorStateAborted_ShouldBehaveCorrectly(
       Selection s, boolean useScanner, Isolation isolation, boolean readOnly, CommitType commitType)
       throws ExecutionException, CoordinatorException, TransactionException {
@@ -12243,7 +12420,8 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
             tableMetadataManager,
             consensusCommitConfig.isIncludeMetadataEnabled(),
             consensusCommitConfig.isIndexEventuallyConsistentReadEnabled(),
-            parallelExecutor);
+            parallelExecutor,
+            new StorageInfoProvider(admin));
     commit = spy(createCommitHandler(tableMetadataManager, groupCommitter, onePhaseCommitEnabled));
     return new ConsensusCommitManager(
         storage,
@@ -12314,6 +12492,14 @@ public abstract class ConsensusCommitSpecificIntegrationTestBase {
 
   private boolean isGroupCommitEnabled() {
     return consensusCommitConfig.isCoordinatorGroupCommitEnabled();
+  }
+
+  static Stream<Arguments> snapshotAndSerializableAndCoordinatorState() {
+    return Stream.of(Isolation.SNAPSHOT, Isolation.SERIALIZABLE)
+        .flatMap(
+            isolation ->
+                Stream.of(TransactionState.COMMITTED, TransactionState.ABORTED)
+                    .map(state -> Arguments.of(isolation, state)));
   }
 
   static Stream<Arguments> isolationAndReadOnlyMode() {
