@@ -19,9 +19,10 @@ public class TransactionContext {
   // Whether the transaction is in read-only mode or not.
   public final boolean readOnly;
 
-  // Whether the transaction is in one-operation mode or not. One-operation mode refers to executing
-  // a CRUD operation directly through `DistributedTransactionManager` without explicitly beginning
-  // a transaction.
+  // Whether the transaction is in one-operation mode or not. A transaction in this mode executes at
+  // most one CRUD operation, so what is needed only between the operations of a transaction, i.e.,
+  // snapshot reads and the verification that a scan does not overlap the preceding writes, is
+  // skipped.
   public final boolean oneOperation;
 
   // Whether a group commit slot was reserved for this transaction at begin time. It is true only

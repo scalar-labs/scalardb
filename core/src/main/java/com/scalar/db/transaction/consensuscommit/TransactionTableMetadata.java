@@ -46,11 +46,13 @@ public class TransactionTableMetadata {
                 .filter(c -> ConsensusCommitUtils.isAfterImageColumn(c, tableMetadata))
                 .collect(Collectors.toList()));
 
-    // Compute which user-visible indexed columns have a corresponding before_* secondary index
+    // Compute which user-visible indexed columns have a corresponding before_* secondary index.
+    // Primary key columns don't have before image columns
     Set<String> secondaryIndexNames = tableMetadata.getSecondaryIndexNames();
     columnsWithBeforeImageSecondaryIndex =
         new ImmutableLinkedHashSet<>(
             secondaryIndexNames.stream()
+                .filter(indexName -> !primaryKeyColumnNames.contains(indexName))
                 .filter(
                     indexName -> secondaryIndexNames.contains(Attribute.BEFORE_PREFIX + indexName))
                 .collect(Collectors.toCollection(LinkedHashSet::new)));

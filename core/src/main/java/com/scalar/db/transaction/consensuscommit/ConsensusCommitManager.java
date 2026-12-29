@@ -337,35 +337,36 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
     return transaction;
   }
 
-  private DistributedTransaction beginOneOperation(
-      boolean readOnly, Map<String, String> attributes) {
+  private DistributedTransaction beginForDirectOperation(
+      boolean readOnly, boolean oneOperation, Map<String, String> attributes) {
     String txId = UUID.randomUUID().toString();
     return begin(
         txId,
         ConsensusCommitOperationAttributes.getTransactionIsolation(attributes).orElse(isolation),
         readOnly,
-        true);
+        oneOperation);
   }
 
   @Override
   public Optional<Result> get(Get get) throws CrudException, UnknownTransactionStatusException {
-    return executeTransaction(t -> t.get(copyAndSetTargetToIfNot(get)), true, get.getAttributes());
+    return executeTransaction(
+        t -> t.get(copyAndSetTargetToIfNot(get)), true, true, get.getAttributes());
   }
 
   @Override
   public List<Result> scan(Scan scan) throws CrudException, UnknownTransactionStatusException {
     return executeTransaction(
-        t -> t.scan(copyAndSetTargetToIfNot(scan)), true, scan.getAttributes());
+        t -> t.scan(copyAndSetTargetToIfNot(scan)), true, true, scan.getAttributes());
   }
 
   @Override
   public Scanner getScanner(Scan scan) throws CrudException {
-    DistributedTransaction transaction = beginOneOperation(true, scan.getAttributes());
+    DistributedTransaction transaction = beginForDirectOperation(true, true, scan.getAttributes());
 
     TransactionCrudOperable.Scanner scanner;
     try {
       scanner = transaction.getScanner(copyAndSetTargetToIfNot(scan));
-    } catch (CrudException e) {
+    } catch (CrudException | RuntimeException e) {
       rollbackTransaction(transaction);
       throw e;
     }
@@ -378,12 +379,12 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
       public Optional<Result> one() throws CrudException {
         try {
           return scanner.one();
-        } catch (CrudException e) {
+        } catch (CrudException | RuntimeException e) {
           closed.set(true);
 
           try {
             scanner.close();
-          } catch (CrudException ex) {
+          } catch (CrudException | RuntimeException ex) {
             e.addSuppressed(ex);
           }
 
@@ -396,12 +397,12 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
       public List<Result> all() throws CrudException {
         try {
           return scanner.all();
-        } catch (CrudException e) {
+        } catch (CrudException | RuntimeException e) {
           closed.set(true);
 
           try {
             scanner.close();
-          } catch (CrudException ex) {
+          } catch (CrudException | RuntimeException ex) {
             e.addSuppressed(ex);
           }
 
@@ -419,7 +420,7 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
 
         try {
           scanner.close();
-        } catch (CrudException e) {
+        } catch (CrudException | RuntimeException e) {
           rollbackTransaction(transaction);
           throw e;
         }
@@ -439,6 +440,7 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
           return null;
         },
         false,
+        true,
         put.getAttributes());
   }
 
@@ -452,6 +454,7 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
           return null;
         },
         false,
+        puts.size() == 1,
         puts.isEmpty() ? Collections.emptyMap() : puts.get(0).getAttributes());
   }
 
@@ -463,6 +466,7 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
           return null;
         },
         false,
+        true,
         insert.getAttributes());
   }
 
@@ -474,6 +478,7 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
           return null;
         },
         false,
+        true,
         upsert.getAttributes());
   }
 
@@ -485,6 +490,7 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
           return null;
         },
         false,
+        true,
         update.getAttributes());
   }
 
@@ -496,6 +502,7 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
           return null;
         },
         false,
+        true,
         delete.getAttributes());
   }
 
@@ -509,6 +516,7 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
           return null;
         },
         false,
+        deletes.size() == 1,
         deletes.isEmpty() ? Collections.emptyMap() : deletes.get(0).getAttributes());
   }
 
@@ -521,6 +529,7 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
           return null;
         },
         false,
+        mutations.size() == 1,
         mutations.isEmpty() ? Collections.emptyMap() : mutations.get(0).getAttributes());
   }
 
@@ -531,20 +540,26 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
     return executeTransaction(
         t -> t.batch(operations),
         readOnly,
+        operations.size() == 1,
         operations.isEmpty() ? Collections.emptyMap() : operations.get(0).getAttributes());
   }
 
   private <R> R executeTransaction(
       ThrowableFunction<DistributedTransaction, R, TransactionException> throwableFunction,
       boolean readOnly,
+      boolean oneOperation,
       Map<String, String> attributes)
       throws CrudException, UnknownTransactionStatusException {
-    DistributedTransaction transaction = beginOneOperation(readOnly, attributes);
+    DistributedTransaction transaction =
+        beginForDirectOperation(readOnly, oneOperation, attributes);
 
     R result;
     try {
       result = throwableFunction.apply(transaction);
-    } catch (CrudException e) {
+    } catch (CrudException | RuntimeException e) {
+      // The caller has no transaction to roll back, so roll it back here for the unchecked
+      // exceptions too. Otherwise, a reserved group commit slot would stay reserved, and the other
+      // transactions in its group would wait for it
       rollbackTransaction(transaction);
       throw e;
     } catch (TransactionException e) {
@@ -572,7 +587,7 @@ public class ConsensusCommitManager extends AbstractDistributedTransactionManage
   private void rollbackTransaction(DistributedTransaction transaction) {
     try {
       transaction.rollback();
-    } catch (RollbackException e) {
+    } catch (RollbackException | RuntimeException e) {
       logger.warn(
           "Rolling back the transaction failed. Transaction ID: {}", transaction.getId(), e);
     }

@@ -8,6 +8,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.scalar.db.api.Consistency;
+import com.scalar.db.api.DistributedStorageAdmin;
 import com.scalar.db.api.Get;
 import com.scalar.db.api.Scan;
 import com.scalar.db.api.ScanAll;
@@ -17,6 +18,11 @@ import com.scalar.db.io.DataType;
 import com.scalar.db.io.IntColumn;
 import com.scalar.db.io.Key;
 import com.scalar.db.io.TextColumn;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -389,6 +395,67 @@ public class ConsensusCommitUtilsTest {
 
   @Test
   public void
+      isTransactionTableMetadata_NonPrimaryKeyColumnNamedBeforePrefixPlusPrimaryKeyColumnWithItsBeforeColumnGiven_shouldReturnTrue() {
+    // Arrange
+    TableMetadata metadata =
+        TableMetadata.newBuilder()
+            .addColumn("pk", DataType.INT)
+            .addColumn("ck", DataType.INT)
+            .addColumn("before_ck", DataType.INT)
+            .addColumn(Attribute.ID, DataType.TEXT)
+            .addColumn(Attribute.STATE, DataType.INT)
+            .addColumn(Attribute.VERSION, DataType.INT)
+            .addColumn(Attribute.PREPARED_AT, DataType.BIGINT)
+            .addColumn(Attribute.COMMITTED_AT, DataType.BIGINT)
+            .addColumn(Attribute.BEFORE_PREFIX + "before_ck", DataType.INT)
+            .addColumn(Attribute.BEFORE_ID, DataType.TEXT)
+            .addColumn(Attribute.BEFORE_STATE, DataType.INT)
+            .addColumn(Attribute.BEFORE_VERSION, DataType.INT)
+            .addColumn(Attribute.BEFORE_PREPARED_AT, DataType.BIGINT)
+            .addColumn(Attribute.BEFORE_COMMITTED_AT, DataType.BIGINT)
+            .addPartitionKey("pk")
+            .addClusteringKey("ck")
+            .build();
+
+    // Act
+    boolean actual = ConsensusCommitUtils.isTransactionTableMetadata(metadata);
+
+    // Assert
+    assertThat(actual).isTrue();
+  }
+
+  @Test
+  public void
+      isTransactionTableMetadata_NonPrimaryKeyColumnNamedBeforePrefixPlusPrimaryKeyColumnWithoutItsBeforeColumnGiven_shouldReturnFalse() {
+    // Arrange
+    TableMetadata metadata =
+        TableMetadata.newBuilder()
+            .addColumn("pk", DataType.INT)
+            .addColumn("ck", DataType.INT)
+            .addColumn("before_ck", DataType.INT)
+            .addColumn(Attribute.ID, DataType.TEXT)
+            .addColumn(Attribute.STATE, DataType.INT)
+            .addColumn(Attribute.VERSION, DataType.INT)
+            .addColumn(Attribute.PREPARED_AT, DataType.BIGINT)
+            .addColumn(Attribute.COMMITTED_AT, DataType.BIGINT)
+            .addColumn(Attribute.BEFORE_ID, DataType.TEXT)
+            .addColumn(Attribute.BEFORE_STATE, DataType.INT)
+            .addColumn(Attribute.BEFORE_VERSION, DataType.INT)
+            .addColumn(Attribute.BEFORE_PREPARED_AT, DataType.BIGINT)
+            .addColumn(Attribute.BEFORE_COMMITTED_AT, DataType.BIGINT)
+            .addPartitionKey("pk")
+            .addClusteringKey("ck")
+            .build();
+
+    // Act
+    boolean actual = ConsensusCommitUtils.isTransactionTableMetadata(metadata);
+
+    // Assert
+    assertThat(actual).isFalse();
+  }
+
+  @Test
+  public void
       removeTransactionMetaColumns_TransactionTableMetadataWithoutProperBeforeColumnGiven_shouldReturnFalse() {
     // Arrange
     final String ACCOUNT_ID = "account_id";
@@ -428,6 +495,59 @@ public class ConsensusCommitUtilsTest {
                 .addPartitionKey(ACCOUNT_ID)
                 .addClusteringKey(ACCOUNT_TYPE)
                 .build());
+  }
+
+  @Test
+  public void
+      removeTransactionMetaColumns_NonPrimaryKeyColumnsNamedBeforePrefixPlusPrimaryKeyColumnGiven_shouldNotRemoveThem() {
+    // Arrange
+    TableMetadata tableMetadata =
+        TableMetadata.newBuilder()
+            .addColumn("partitionKey", DataType.INT)
+            .addColumn("clusteringKey", DataType.INT)
+            .addColumn("before_partitionKey", DataType.INT)
+            .addColumn("before_clusteringKey", DataType.INT)
+            .addColumn("col", DataType.INT)
+            .addPartitionKey("partitionKey")
+            .addClusteringKey("clusteringKey")
+            .addSecondaryIndex("before_clusteringKey")
+            .build();
+    TableMetadata transactionTableMetadata =
+        ConsensusCommitUtils.buildTransactionTableMetadata(tableMetadata);
+
+    // Act
+    TableMetadata actual =
+        ConsensusCommitUtils.removeTransactionMetaColumns(transactionTableMetadata);
+
+    // Assert
+    assertThat(actual).isEqualTo(tableMetadata);
+  }
+
+  @Test
+  public void
+      removeTransactionMetaColumns_PrimaryKeyColumnsNamedBeforePrefixPlusPrimaryKeyColumnGiven_shouldNotRemoveThem() {
+    // Arrange
+    TableMetadata tableMetadata =
+        TableMetadata.newBuilder()
+            .addColumn("partitionKey", DataType.INT)
+            .addColumn("before_partitionKey", DataType.INT)
+            .addColumn("clusteringKey", DataType.INT)
+            .addColumn("before_clusteringKey", DataType.INT)
+            .addColumn("col", DataType.INT)
+            .addPartitionKey("partitionKey")
+            .addPartitionKey("before_partitionKey")
+            .addClusteringKey("clusteringKey")
+            .addClusteringKey("before_clusteringKey")
+            .build();
+    TableMetadata transactionTableMetadata =
+        ConsensusCommitUtils.buildTransactionTableMetadata(tableMetadata);
+
+    // Act
+    TableMetadata actual =
+        ConsensusCommitUtils.removeTransactionMetaColumns(transactionTableMetadata);
+
+    // Assert
+    assertThat(actual).isEqualTo(tableMetadata);
   }
 
   @Test
@@ -643,6 +763,35 @@ public class ConsensusCommitUtilsTest {
     assertThat(ConsensusCommitUtils.isBeforeImageColumn(Attribute.BEFORE_PREPARED_AT, metadata))
         .isTrue();
     assertThat(ConsensusCommitUtils.isBeforeImageColumn(Attribute.BEFORE_COMMITTED_AT, metadata))
+        .isTrue();
+  }
+
+  @Test
+  public void
+      isBeforeImageColumn_NonPrimaryKeyColumnsNamedBeforePrefixPlusPrimaryKeyColumnGiven_shouldReturnProperResult() {
+    // Arrange
+    TableMetadata metadata =
+        ConsensusCommitUtils.buildTransactionTableMetadata(
+            TableMetadata.newBuilder()
+                .addColumn("partitionKey", DataType.INT)
+                .addColumn("clusteringKey", DataType.INT)
+                .addColumn("before_partitionKey", DataType.INT)
+                .addColumn("before_clusteringKey", DataType.INT)
+                .addPartitionKey("partitionKey")
+                .addClusteringKey("clusteringKey")
+                .build());
+
+    // Act Assert
+    assertThat(ConsensusCommitUtils.isBeforeImageColumn("before_partitionKey", metadata)).isFalse();
+    assertThat(ConsensusCommitUtils.isBeforeImageColumn("before_clusteringKey", metadata))
+        .isFalse();
+    assertThat(
+            ConsensusCommitUtils.isBeforeImageColumn(
+                Attribute.BEFORE_PREFIX + "before_partitionKey", metadata))
+        .isTrue();
+    assertThat(
+            ConsensusCommitUtils.isBeforeImageColumn(
+                Attribute.BEFORE_PREFIX + "before_clusteringKey", metadata))
         .isTrue();
   }
 
@@ -1876,5 +2025,50 @@ public class ConsensusCommitUtilsTest {
                 .where(column(Attribute.BEFORE_PREFIX + "col1").isEqualToInt(10))
                 .consistency(Consistency.LINEARIZABLE)
                 .build());
+  }
+
+  @Test
+  public void
+      warnIfBeforeIndexesAreMissing_IndexOnUserColumnWithBeforePrefixGiven_shouldWarnOnlyIfBeforeIndexIsMissing()
+          throws Exception {
+    // Arrange
+    TableMetadata tableMetadata =
+        TableMetadata.newBuilder()
+            .addColumn("pk", DataType.INT)
+            .addColumn("ck", DataType.INT)
+            .addColumn("before_ck", DataType.INT)
+            .addPartitionKey("pk")
+            .addClusteringKey("ck")
+            .addSecondaryIndex("before_ck")
+            .build();
+    TableMetadata metadataWithBeforeIndex =
+        ConsensusCommitUtils.buildTransactionTableMetadata(tableMetadata, false);
+    TableMetadata metadataWithoutBeforeIndex =
+        ConsensusCommitUtils.buildTransactionTableMetadata(tableMetadata, true);
+
+    DistributedStorageAdmin admin = mock(DistributedStorageAdmin.class);
+    when(admin.getNamespaceNames()).thenReturn(Collections.singleton("ns"));
+    when(admin.getNamespaceTableNames("ns"))
+        .thenReturn(new HashSet<>(Arrays.asList("with_index", "without_index")));
+    when(admin.getTableMetadata("ns", "with_index")).thenReturn(metadataWithBeforeIndex);
+    when(admin.getTableMetadata("ns", "without_index")).thenReturn(metadataWithoutBeforeIndex);
+    ConsensusCommitConfig config = mock(ConsensusCommitConfig.class);
+    when(config.getIsolation()).thenReturn(Isolation.SNAPSHOT);
+
+    // The SLF4J binding used in the tests writes logs to the standard error stream
+    ByteArrayOutputStream log = new ByteArrayOutputStream();
+    PrintStream originalErr = System.err;
+    System.setErr(new PrintStream(log, true, StandardCharsets.UTF_8.name()));
+
+    // Act
+    try {
+      ConsensusCommitUtils.warnIfBeforeIndexesAreMissing(admin, config);
+    } finally {
+      System.setErr(originalErr);
+    }
+
+    // Assert
+    assertThat(log.toString(StandardCharsets.UTF_8.name()))
+        .contains("lack before-image indexes: [ns.without_index]");
   }
 }

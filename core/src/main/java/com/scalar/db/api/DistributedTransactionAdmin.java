@@ -115,7 +115,7 @@ public interface DistributedTransactionAdmin
    */
   void repairCoordinatorTables(Map<String, String> options) throws ExecutionException;
 
-  /** Closes connections to the storage. */
+  /** Closes the admin and releases any resources it holds. */
   @Override
   void close();
 }

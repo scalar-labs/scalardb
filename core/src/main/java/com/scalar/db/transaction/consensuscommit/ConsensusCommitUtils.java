@@ -228,15 +228,10 @@ public final class ConsensusCommitUtils {
       if (TRANSACTION_META_COLUMNS.containsKey(nonPrimaryKeyColumn)) {
         continue;
       }
-      // check if a column that has either the following name exists or not:
-      //   - "before_" + the column name
-      //   - the column name without the "before_" prefix
-      // if both columns don't exist, the table metadata is not transactional
+      // every non-primary key column must have the corresponding before image column unless the
+      // column itself is a before image column
       if (!tableMetadata.getColumnNames().contains(Attribute.BEFORE_PREFIX + nonPrimaryKeyColumn)
-          && !(nonPrimaryKeyColumn.startsWith(Attribute.BEFORE_PREFIX)
-              && tableMetadata
-                  .getColumnNames()
-                  .contains(nonPrimaryKeyColumn.substring(Attribute.BEFORE_PREFIX.length())))) {
+          && !isBeforeImageColumn(nonPrimaryKeyColumn, tableMetadata)) {
         return false;
       }
     }
@@ -275,12 +270,7 @@ public final class ConsensusCommitUtils {
     Set<String> transactionMetaColumns = new HashSet<>(TRANSACTION_META_COLUMNS.keySet());
     transactionMetaColumns.addAll(
         tableMetadata.getColumnNames().stream()
-            .filter(c -> c.startsWith(Attribute.BEFORE_PREFIX))
-            .filter(
-                c ->
-                    tableMetadata
-                        .getColumnNames()
-                        .contains(c.substring(Attribute.BEFORE_PREFIX.length())))
+            .filter(c -> isBeforeImageColumn(c, tableMetadata))
             .collect(Collectors.toSet()));
 
     TableMetadata.Builder builder = TableMetadata.newBuilder();
@@ -327,11 +317,12 @@ public final class ConsensusCommitUtils {
       return true;
     }
     if (columnName.startsWith(Attribute.BEFORE_PREFIX)) {
-      // if the column name without the "before_" prefix exists, it's a part of the before image
-      // columns
-      return tableMetadata
-          .getColumnNames()
-          .contains(columnName.substring(Attribute.BEFORE_PREFIX.length()));
+      // if the column name without the "before_" prefix exists as a non-primary key column, it's a
+      // part of the before image columns. Primary key columns don't have before image columns
+      String baseColumnName = columnName.substring(Attribute.BEFORE_PREFIX.length());
+      return tableMetadata.getColumnNames().contains(baseColumnName)
+          && !tableMetadata.getPartitionKeyNames().contains(baseColumnName)
+          && !tableMetadata.getClusteringKeyNames().contains(baseColumnName);
     }
     return false;
   }
@@ -841,7 +832,7 @@ public final class ConsensusCommitUtils {
           Set<String> partitionKeyNames = metadata.getPartitionKeyNames();
           Set<String> clusteringKeyNames = metadata.getClusteringKeyNames();
           for (String indexName : secondaryIndexNames) {
-            if (!indexName.startsWith(Attribute.BEFORE_PREFIX)
+            if (!isBeforeImageColumn(indexName, metadata)
                 && !partitionKeyNames.contains(indexName)
                 && !clusteringKeyNames.contains(indexName)
                 && !secondaryIndexNames.contains(Attribute.BEFORE_PREFIX + indexName)) {
