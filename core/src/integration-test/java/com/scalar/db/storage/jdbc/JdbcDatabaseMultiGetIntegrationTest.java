@@ -479,6 +479,11 @@ public class JdbcDatabaseMultiGetIntegrationTest {
 
     // Assert
     assertSameAsSingleGets(gets, results);
+    if (JdbcTestUtils.isOracle(rdbEngine)) {
+      // Oracle compares a CHAR column with a VARCHAR2 value without padding, so even a single Get
+      // finds none of the records
+      return;
+    }
     assertThat(results.get(0).map(r -> r.getText("v"))).hasValue("v-a");
     assertThat(results.get(1).map(r -> r.getText("v"))).hasValue("v-bb");
     assertThat(results.get(2).map(r -> r.getText("v"))).hasValue("v-ccc");
