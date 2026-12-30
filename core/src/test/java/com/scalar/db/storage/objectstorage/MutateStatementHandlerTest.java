@@ -52,7 +52,7 @@ public class MutateStatementHandlerTest {
   @Mock private TableMetadata metadata;
 
   @Captor private ArgumentCaptor<String> objectKeyCaptor;
-  @Captor private ArgumentCaptor<String> payloadCaptor;
+  @Captor private ArgumentCaptor<byte[]> payloadCaptor;
   @Captor private ArgumentCaptor<String> versionCaptor;
 
   @BeforeEach
@@ -129,7 +129,7 @@ public class MutateStatementHandlerTest {
     Map<String, ObjectStorageRecord> records = new HashMap<>();
     records.put(recordId, prepareExistingRecord());
     ObjectStoragePartition partition = new ObjectStoragePartition(records);
-    String serializedPartition = Serializer.serialize(partition);
+    byte[] serializedPartition = Serializer.serialize(partition);
     ObjectStorageWrapperResponse response =
         new ObjectStorageWrapperResponse(serializedPartition, VERSION);
     when(wrapper.get(anyString())).thenReturn(Optional.of(response));
@@ -143,7 +143,7 @@ public class MutateStatementHandlerTest {
       records.put(additionalRecordId, prepareExistingRecord());
     }
     ObjectStoragePartition partition = new ObjectStoragePartition(records);
-    String serializedPartition = Serializer.serialize(partition);
+    byte[] serializedPartition = Serializer.serialize(partition);
     ObjectStorageWrapperResponse response =
         new ObjectStorageWrapperResponse(serializedPartition, VERSION);
     when(wrapper.get(anyString())).thenReturn(Optional.of(response));
@@ -269,7 +269,7 @@ public class MutateStatementHandlerTest {
     setupNonExistentPartition();
     PreconditionFailedException exception =
         new PreconditionFailedException("Test error", new RuntimeException());
-    doThrow(exception).when(wrapper).insert(anyString(), anyString());
+    doThrow(exception).when(wrapper).insert(anyString(), any(byte[].class));
 
     // Act & Assert
     assertThatThrownBy(() -> handler.handle(put))
@@ -286,7 +286,7 @@ public class MutateStatementHandlerTest {
     setupNonExistentPartition();
     ConflictOccurredException exception =
         new ConflictOccurredException("Test error", new RuntimeException());
-    doThrow(exception).when(wrapper).insert(anyString(), anyString());
+    doThrow(exception).when(wrapper).insert(anyString(), any(byte[].class));
 
     // Act & Assert
     assertThatThrownBy(() -> handler.handle(put))
@@ -303,7 +303,7 @@ public class MutateStatementHandlerTest {
     setupNonExistentPartition();
     ObjectStorageWrapperException exception =
         new ObjectStorageWrapperException("Test error", new RuntimeException());
-    doThrow(exception).when(wrapper).insert(anyString(), anyString());
+    doThrow(exception).when(wrapper).insert(anyString(), any(byte[].class));
 
     // Act & Assert
     assertThatThrownBy(() -> handler.handle(put))
@@ -321,7 +321,7 @@ public class MutateStatementHandlerTest {
     setupPartitionWithRecord(mutation.getRecordId());
     PreconditionFailedException exception =
         new PreconditionFailedException("Test error", new RuntimeException());
-    doThrow(exception).when(wrapper).update(anyString(), anyString(), anyString());
+    doThrow(exception).when(wrapper).update(anyString(), any(byte[].class), anyString());
 
     // Act & Assert
     assertThatThrownBy(() -> handler.handle(put))
@@ -339,7 +339,7 @@ public class MutateStatementHandlerTest {
     setupPartitionWithRecord(mutation.getRecordId());
     ConflictOccurredException exception =
         new ConflictOccurredException("Test error", new RuntimeException());
-    doThrow(exception).when(wrapper).update(anyString(), anyString(), anyString());
+    doThrow(exception).when(wrapper).update(anyString(), any(byte[].class), anyString());
 
     // Act & Assert
     assertThatThrownBy(() -> handler.handle(put))
@@ -357,7 +357,7 @@ public class MutateStatementHandlerTest {
     setupPartitionWithRecord(mutation.getRecordId());
     ObjectStorageWrapperException exception =
         new ObjectStorageWrapperException("Test error", new RuntimeException());
-    doThrow(exception).when(wrapper).update(anyString(), anyString(), anyString());
+    doThrow(exception).when(wrapper).update(anyString(), any(byte[].class), anyString());
 
     // Act & Assert
     assertThatThrownBy(() -> handler.handle(put))

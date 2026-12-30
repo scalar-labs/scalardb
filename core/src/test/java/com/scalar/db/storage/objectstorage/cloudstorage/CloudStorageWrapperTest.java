@@ -29,8 +29,8 @@ import com.scalar.db.storage.objectstorage.ConflictOccurredException;
 import com.scalar.db.storage.objectstorage.ObjectStorageWrapperException;
 import com.scalar.db.storage.objectstorage.ObjectStorageWrapperResponse;
 import com.scalar.db.storage.objectstorage.PreconditionFailedException;
+import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Optional;
@@ -46,10 +46,11 @@ public class CloudStorageWrapperTest {
   private static final String BUCKET = "bucket";
   private static final String ANY_OBJECT_KEY = "any_object_key";
   private static final String ANY_PREFIX = "any_prefix/";
-  private static final String ANY_DATA = "any_data";
+  // Not valid as UTF-8, to verify that the wrapper passes bytes through as they are
+  private static final byte[] ANY_DATA = {0x28, (byte) 0xb5, 0x2f, (byte) 0xfd, 0x00};
   private static final long ANY_GENERATION = 12345L;
   private static final long ANY_UPDATED_GENERATION = 12346L;
-  private static final String ANY_UPDATED_DATA = "any_updated_data";
+  private static final byte[] ANY_UPDATED_DATA = {0x28, (byte) 0xb5, 0x2f, (byte) 0xfd, 0x01};
 
   @Mock private CloudStorageConfig config;
   @Mock private Storage storage;
@@ -75,7 +76,7 @@ public class CloudStorageWrapperTest {
     when(storage.get(blobId)).thenReturn(blob);
     when(blob.getGeneration()).thenReturn(ANY_GENERATION);
     when(storage.readAllBytes(blobId, Storage.BlobSourceOption.generationMatch(ANY_GENERATION)))
-        .thenReturn(ANY_DATA.getBytes(StandardCharsets.UTF_8));
+        .thenReturn(ANY_DATA);
 
     // Act
     Optional<ObjectStorageWrapperResponse> result = wrapper.get(ANY_OBJECT_KEY);
@@ -144,7 +145,7 @@ public class CloudStorageWrapperTest {
                 CloudStorageErrorCode.PRECONDITION_FAILED.get(), "Precondition Failed"));
     when(storage.readAllBytes(
             blobId, Storage.BlobSourceOption.generationMatch(ANY_UPDATED_GENERATION)))
-        .thenReturn(ANY_UPDATED_DATA.getBytes(StandardCharsets.UTF_8));
+        .thenReturn(ANY_UPDATED_DATA);
 
     // Act
     Optional<ObjectStorageWrapperResponse> result = wrapper.get(ANY_OBJECT_KEY);
@@ -242,12 +243,14 @@ public class CloudStorageWrapperTest {
   public void insert_NonExistingObjectKeyGiven_ShouldInsertObject() throws Exception {
     // Arrange
     WriteChannel writeChannel = mock(WriteChannel.class);
+    ByteArrayOutputStream written = new ByteArrayOutputStream();
     doAnswer(
             invocation -> {
               ByteBuffer buffer = invocation.getArgument(0);
-              int remaining = buffer.remaining();
-              buffer.position(buffer.limit());
-              return remaining;
+              byte[] bytes = new byte[buffer.remaining()];
+              buffer.get(bytes);
+              written.write(bytes, 0, bytes.length);
+              return bytes.length;
             })
         .when(writeChannel)
         .write(any(ByteBuffer.class));
@@ -259,6 +262,7 @@ public class CloudStorageWrapperTest {
 
     // Assert
     verify(storage).writer(any(BlobInfo.class), any(Storage.BlobWriteOption.class));
+    assertThat(written.toByteArray()).isEqualTo(ANY_DATA);
   }
 
   @Test
@@ -287,12 +291,14 @@ public class CloudStorageWrapperTest {
   public void update_ExistingObjectKeyGiven_ShouldUpdateObject() throws Exception {
     // Arrange
     WriteChannel writeChannel = mock(WriteChannel.class);
+    ByteArrayOutputStream written = new ByteArrayOutputStream();
     doAnswer(
             invocation -> {
               ByteBuffer buffer = invocation.getArgument(0);
-              int remaining = buffer.remaining();
-              buffer.position(buffer.limit());
-              return remaining;
+              byte[] bytes = new byte[buffer.remaining()];
+              buffer.get(bytes);
+              written.write(bytes, 0, bytes.length);
+              return bytes.length;
             })
         .when(writeChannel)
         .write(any(ByteBuffer.class));
@@ -304,6 +310,7 @@ public class CloudStorageWrapperTest {
 
     // Assert
     verify(storage).writer(any(BlobInfo.class), any(Storage.BlobWriteOption.class));
+    assertThat(written.toByteArray()).isEqualTo(ANY_DATA);
   }
 
   @Test

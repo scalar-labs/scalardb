@@ -39,7 +39,7 @@ public interface ObjectStorageWrapper {
    * @throws ObjectStorageWrapperException if an error occurs, including when the object may have
    *     been inserted, for example because the client resent the request after a lost response
    */
-  void insert(String key, String object) throws ObjectStorageWrapperException;
+  void insert(String key, byte[] object) throws ObjectStorageWrapperException;
 
   /**
    * Update the object in the storage if the version matches.
@@ -54,7 +54,7 @@ public interface ObjectStorageWrapper {
    * @throws ObjectStorageWrapperException if an error occurs, including when the object may have
    *     been updated, for example because the client resent the request after a lost response
    */
-  void update(String key, String object, String version) throws ObjectStorageWrapperException;
+  void update(String key, byte[] object, String version) throws ObjectStorageWrapperException;
 
   /**
    * Delete the object from the storage.

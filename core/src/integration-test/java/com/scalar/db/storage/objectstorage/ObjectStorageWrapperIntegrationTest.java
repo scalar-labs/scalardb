@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 
 import com.scalar.db.config.DatabaseConfig;
+import java.nio.charset.StandardCharsets;
 import java.util.Optional;
 import java.util.Properties;
 import java.util.Set;
@@ -24,9 +25,9 @@ public class ObjectStorageWrapperIntegrationTest {
   private static final String TEST_KEY2 = "test-key2";
   private static final String TEST_KEY3 = "test-key3";
   private static final String TEST_KEY_PREFIX = "test-key";
-  private static final String TEST_OBJECT1 = "test-object1";
-  private static final String TEST_OBJECT2 = "test-object2";
-  private static final String TEST_OBJECT3 = "test-object3";
+  private static final byte[] TEST_OBJECT1 = bytes("test-object1");
+  private static final byte[] TEST_OBJECT2 = bytes("test-object2");
+  private static final byte[] TEST_OBJECT3 = bytes("test-object3");
   private static final int BLOB_STORAGE_LIST_MAX_KEYS = 5000;
   private static final int CLOUD_STORAGE_LIST_MAX_KEYS = 1000;
   private static final int S3_LIST_MAX_KEYS = 1000;
@@ -86,6 +87,18 @@ public class ObjectStorageWrapperIntegrationTest {
     wrapper.delete(TEST_KEY3);
   }
 
+  private static byte[] bytes(String string) {
+    return string.getBytes(StandardCharsets.UTF_8);
+  }
+
+  private static byte[] allByteValues(boolean descending) {
+    byte[] bytes = new byte[256];
+    for (int i = 0; i < bytes.length; i++) {
+      bytes[i] = (byte) (descending ? 255 - i : i);
+    }
+    return bytes;
+  }
+
   @Test
   public void get_ExistingObjectKeyGiven_ShouldReturnCorrectObject() throws Exception {
     // Arrange
@@ -113,7 +126,7 @@ public class ObjectStorageWrapperIntegrationTest {
   public void insert_NewObjectKeyGiven_ShouldInsertObjectSuccessfully() throws Exception {
     // Arrange
     String objectKey = "new-object-key";
-    String object = "new-object";
+    byte[] object = bytes("new-object");
 
     try {
       // Act
@@ -129,18 +142,42 @@ public class ObjectStorageWrapperIntegrationTest {
   }
 
   @Test
+  public void insertAndUpdate_ObjectNotValidAsUtf8Given_ShouldStoreBytesAsTheyAre()
+      throws Exception {
+    // Arrange
+    String objectKey = "binary-object-key";
+    byte[] object = allByteValues(false);
+    byte[] updatedObject = allByteValues(true);
+
+    try {
+      // Act Assert
+      wrapper.insert(objectKey, object);
+      Optional<ObjectStorageWrapperResponse> response1 = wrapper.get(objectKey);
+      assertThat(response1.isPresent()).isTrue();
+      assertThat(response1.get().getPayload()).isEqualTo(object);
+
+      wrapper.update(objectKey, updatedObject, response1.get().getVersion());
+      Optional<ObjectStorageWrapperResponse> response2 = wrapper.get(objectKey);
+      assertThat(response2.isPresent()).isTrue();
+      assertThat(response2.get().getPayload()).isEqualTo(updatedObject);
+    } finally {
+      wrapper.delete(objectKey);
+    }
+  }
+
+  @Test
   public void insert_ExistingObjectKeyGiven_ShouldThrowPreconditionFailedException() {
     // Arrange
 
     // Act Assert
-    assertThatCode(() -> wrapper.insert(TEST_KEY2, "another-object"))
+    assertThatCode(() -> wrapper.insert(TEST_KEY2, bytes("another-object")))
         .isInstanceOf(PreconditionFailedException.class);
   }
 
   @Test
   public void update_ExistingObjectKeyGiven_ShouldUpdateObjectSuccessfully() throws Exception {
     // Arrange
-    String updatedObject = "updated-object2";
+    byte[] updatedObject = bytes("updated-object2");
     Optional<ObjectStorageWrapperResponse> response1 = wrapper.get(TEST_KEY2);
     assertThat(response1.isPresent()).isTrue();
     String version = response1.get().getVersion();
@@ -165,7 +202,7 @@ public class ObjectStorageWrapperIntegrationTest {
     String objectKey = "non-existing-key";
 
     // Act Assert
-    assertThatCode(() -> wrapper.update(objectKey, "some-object", "123456789"))
+    assertThatCode(() -> wrapper.update(objectKey, bytes("some-object"), "123456789"))
         .isInstanceOf(PreconditionFailedException.class);
   }
 
@@ -175,7 +212,7 @@ public class ObjectStorageWrapperIntegrationTest {
     String wrongVersion = "123456789";
 
     // Act Assert
-    assertThatCode(() -> wrapper.update(TEST_KEY2, "another-object", wrongVersion))
+    assertThatCode(() -> wrapper.update(TEST_KEY2, bytes("another-object"), wrongVersion))
         .isInstanceOf(PreconditionFailedException.class);
   }
 
@@ -270,7 +307,7 @@ public class ObjectStorageWrapperIntegrationTest {
     try {
       // Arrange
       for (int i = 0; i < numberOfObjects; i++) {
-        wrapper.insert(prefix + i, "object-" + i);
+        wrapper.insert(prefix + i, bytes("object-" + i));
       }
 
       // Act
@@ -330,7 +367,7 @@ public class ObjectStorageWrapperIntegrationTest {
     try {
       // Arrange
       for (int i = 0; i < numberOfObjects; i++) {
-        wrapper.insert(prefix + i, "object-" + i);
+        wrapper.insert(prefix + i, bytes("object-" + i));
       }
 
       // Act

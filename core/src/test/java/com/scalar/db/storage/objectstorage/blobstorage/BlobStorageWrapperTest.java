@@ -36,6 +36,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.stubbing.Answer;
@@ -44,7 +45,8 @@ import org.mockito.stubbing.Answer;
 public class BlobStorageWrapperTest {
   private static final String ANY_OBJECT_KEY = "any_object_key";
   private static final String ANY_PREFIX = "any_prefix/";
-  private static final String ANY_DATA = "any_data";
+  // Not valid as UTF-8, to verify that the wrapper passes bytes through as they are
+  private static final byte[] ANY_DATA = {0x28, (byte) 0xb5, 0x2f, (byte) 0xfd, 0x00};
   private static final String ANY_ETAG = "any_etag";
 
   @Mock private BlobStorageConfig config;
@@ -95,7 +97,7 @@ public class BlobStorageWrapperTest {
 
     BlobDownloadContentResponse response = mock(BlobDownloadContentResponse.class);
     when(blobClient.downloadContentWithResponse(any(), any(), any(), any())).thenReturn(response);
-    when(response.getValue()).thenReturn(BinaryData.fromString(ANY_DATA));
+    when(response.getValue()).thenReturn(BinaryData.fromBytes(ANY_DATA));
     HttpHeaders headers = new HttpHeaders().set(HttpHeaderName.ETAG, ANY_ETAG);
     when(response.getHeaders()).thenReturn(headers);
 
@@ -199,7 +201,11 @@ public class BlobStorageWrapperTest {
     wrapper.insert(ANY_OBJECT_KEY, ANY_DATA);
 
     // Assert
-    verify(blobClient).uploadWithResponse(any(BlobParallelUploadOptions.class), any(), any());
+    ArgumentCaptor<BlobParallelUploadOptions> optionsCaptor =
+        ArgumentCaptor.forClass(BlobParallelUploadOptions.class);
+    verify(blobClient).uploadWithResponse(optionsCaptor.capture(), any(), any());
+    assertThat(BinaryData.fromFlux(optionsCaptor.getValue().getDataFlux()).block().toBytes())
+        .isEqualTo(ANY_DATA);
   }
 
   @Test
@@ -279,7 +285,11 @@ public class BlobStorageWrapperTest {
     wrapper.update(ANY_OBJECT_KEY, ANY_DATA, ANY_ETAG);
 
     // Assert
-    verify(blobClient).uploadWithResponse(any(BlobParallelUploadOptions.class), any(), any());
+    ArgumentCaptor<BlobParallelUploadOptions> optionsCaptor =
+        ArgumentCaptor.forClass(BlobParallelUploadOptions.class);
+    verify(blobClient).uploadWithResponse(optionsCaptor.capture(), any(), any());
+    assertThat(BinaryData.fromFlux(optionsCaptor.getValue().getDataFlux()).block().toBytes())
+        .isEqualTo(ANY_DATA);
   }
 
   @Test
