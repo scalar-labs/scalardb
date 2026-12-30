@@ -3,6 +3,7 @@ package com.scalar.db.storage.objectstorage;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.catchThrowable;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -33,7 +34,7 @@ public class ObjectStorageAdminTest {
 
   @Mock private ObjectStorageWrapper wrapper;
   @Mock private ObjectStorageConfig config;
-  @Captor private ArgumentCaptor<String> payloadCaptor;
+  @Captor private ArgumentCaptor<byte[]> payloadCaptor;
   private ObjectStorageAdmin admin;
 
   @BeforeEach
@@ -84,7 +85,7 @@ public class ObjectStorageAdminTest {
 
     Map<String, ObjectStorageTableMetadata> metadataTable = new HashMap<>();
     metadataTable.put(tableMetadataKey, objectStorageTableMetadata);
-    String serializedMetadata = Serializer.serialize(metadataTable);
+    byte[] serializedMetadata = Serializer.serialize(metadataTable);
     ObjectStorageWrapperResponse response =
         new ObjectStorageWrapperResponse(serializedMetadata, "version1");
 
@@ -175,7 +176,7 @@ public class ObjectStorageAdminTest {
     Map<String, ObjectStorageNamespaceMetadata> namespaceMetadataTable = new HashMap<>();
     namespaceMetadataTable.put("ns1", new ObjectStorageNamespaceMetadata("ns1"));
     namespaceMetadataTable.put("ns2", new ObjectStorageNamespaceMetadata("ns2"));
-    String serializedMetadata = Serializer.serialize(namespaceMetadataTable);
+    byte[] serializedMetadata = Serializer.serialize(namespaceMetadataTable);
     ObjectStorageWrapperResponse response =
         new ObjectStorageWrapperResponse(serializedMetadata, "version1");
 
@@ -213,7 +214,7 @@ public class ObjectStorageAdminTest {
     String namespace = "ns";
     Map<String, ObjectStorageNamespaceMetadata> metadataTable = new HashMap<>();
     metadataTable.put(namespace, new ObjectStorageNamespaceMetadata(namespace));
-    String serializedMetadata = Serializer.serialize(metadataTable);
+    byte[] serializedMetadata = Serializer.serialize(metadataTable);
     ObjectStorageWrapperResponse response =
         new ObjectStorageWrapperResponse(serializedMetadata, "version1");
 
@@ -319,7 +320,7 @@ public class ObjectStorageAdminTest {
     String namespace = "ns";
     Map<String, ObjectStorageNamespaceMetadata> metadataTable = new HashMap<>();
     metadataTable.put(namespace, new ObjectStorageNamespaceMetadata(namespace));
-    String serializedMetadata = Serializer.serialize(metadataTable);
+    byte[] serializedMetadata = Serializer.serialize(metadataTable);
     ObjectStorageWrapperResponse response =
         new ObjectStorageWrapperResponse(serializedMetadata, "version1");
     String expectedObjectKey =
@@ -344,7 +345,7 @@ public class ObjectStorageAdminTest {
     Map<String, ObjectStorageNamespaceMetadata> metadataTable = new HashMap<>();
     metadataTable.put(namespace, new ObjectStorageNamespaceMetadata(namespace));
     metadataTable.put(anotherNamespace, new ObjectStorageNamespaceMetadata(anotherNamespace));
-    String serializedMetadata = Serializer.serialize(metadataTable);
+    byte[] serializedMetadata = Serializer.serialize(metadataTable);
     ObjectStorageWrapperResponse response =
         new ObjectStorageWrapperResponse(serializedMetadata, "version1");
     String expectedObjectKey =
@@ -375,7 +376,7 @@ public class ObjectStorageAdminTest {
 
     Map<String, ObjectStorageTableMetadata> metadataTable = new HashMap<>();
     metadataTable.put(tableMetadataKey, ObjectStorageTableMetadata.newBuilder().build());
-    String serializedMetadata = Serializer.serialize(metadataTable);
+    byte[] serializedMetadata = Serializer.serialize(metadataTable);
     ObjectStorageWrapperResponse response =
         new ObjectStorageWrapperResponse(serializedMetadata, "version1");
     String expectedObjectKey =
@@ -405,7 +406,7 @@ public class ObjectStorageAdminTest {
     Map<String, ObjectStorageTableMetadata> metadataTable = new HashMap<>();
     metadataTable.put(tableMetadataKey, ObjectStorageTableMetadata.newBuilder().build());
     metadataTable.put(anotherTableMetadataKey, ObjectStorageTableMetadata.newBuilder().build());
-    String serializedMetadata = Serializer.serialize(metadataTable);
+    byte[] serializedMetadata = Serializer.serialize(metadataTable);
     ObjectStorageWrapperResponse response =
         new ObjectStorageWrapperResponse(serializedMetadata, "version1");
     String expectedObjectKey =
@@ -474,13 +475,13 @@ public class ObjectStorageAdminTest {
     metadataTable.put(tableMetadataKey2, ObjectStorageTableMetadata.newBuilder().build());
     metadataTable.put(tableMetadataKey3, ObjectStorageTableMetadata.newBuilder().build());
 
-    String serializedTableMetadata = Serializer.serialize(metadataTable);
+    byte[] serializedTableMetadata = Serializer.serialize(metadataTable);
     ObjectStorageWrapperResponse tableMetadataResponse =
         new ObjectStorageWrapperResponse(serializedTableMetadata, "version1");
 
     Map<String, ObjectStorageNamespaceMetadata> namespaceMetadata = new HashMap<>();
     namespaceMetadata.put(namespace, new ObjectStorageNamespaceMetadata(namespace));
-    String serializedNamespaceMetadata = Serializer.serialize(namespaceMetadata);
+    byte[] serializedNamespaceMetadata = Serializer.serialize(namespaceMetadata);
     ObjectStorageWrapperResponse namespaceResponse =
         new ObjectStorageWrapperResponse(serializedNamespaceMetadata, "version1");
 
@@ -521,7 +522,7 @@ public class ObjectStorageAdminTest {
 
     Map<String, ObjectStorageTableMetadata> metadataTable = new HashMap<>();
     metadataTable.put(tableMetadataKey, existingTableMetadata);
-    String serializedMetadata = Serializer.serialize(metadataTable);
+    byte[] serializedMetadata = Serializer.serialize(metadataTable);
     ObjectStorageWrapperResponse response =
         new ObjectStorageWrapperResponse(serializedMetadata, "version1");
     String expectedObjectKey =
@@ -553,7 +554,7 @@ public class ObjectStorageAdminTest {
     // Arrange
     String namespace = "ns";
     Map<String, ObjectStorageNamespaceMetadata> metadataTable = new HashMap<>();
-    String serializedMetadata = Serializer.serialize(metadataTable);
+    byte[] serializedMetadata = Serializer.serialize(metadataTable);
     ObjectStorageWrapperResponse response =
         new ObjectStorageWrapperResponse(serializedMetadata, "version1");
     String expectedObjectKey =
@@ -590,7 +591,7 @@ public class ObjectStorageAdminTest {
             .build();
 
     Map<String, ObjectStorageTableMetadata> metadataTable = new HashMap<>();
-    String serializedMetadata = Serializer.serialize(metadataTable);
+    byte[] serializedMetadata = Serializer.serialize(metadataTable);
     ObjectStorageWrapperResponse response =
         new ObjectStorageWrapperResponse(serializedMetadata, "version1");
     String expectedObjectKey =
@@ -650,8 +651,8 @@ public class ObjectStorageAdminTest {
     admin.repairTable(namespace, table, tableMetadata, Collections.emptyMap());
 
     // Assert: no metadata write is issued
-    verify(wrapper, never()).insert(anyString(), anyString());
-    verify(wrapper, never()).update(anyString(), anyString(), anyString());
+    verify(wrapper, never()).insert(anyString(), any(byte[].class));
+    verify(wrapper, never()).update(anyString(), any(byte[].class), anyString());
   }
 
   @Test
@@ -689,7 +690,7 @@ public class ObjectStorageAdminTest {
     admin.repairTable(namespace, table, tableMetadata, Collections.emptyMap());
 
     // Assert
-    verify(wrapper).update(eq(expectedObjectKey), anyString(), eq("version1"));
+    verify(wrapper).update(eq(expectedObjectKey), any(byte[].class), eq("version1"));
   }
 
   @Test

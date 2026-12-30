@@ -18,6 +18,7 @@ import com.scalar.db.storage.objectstorage.ObjectStorageWrapperException;
 import com.scalar.db.storage.objectstorage.ObjectStorageWrapperResponse;
 import com.scalar.db.storage.objectstorage.PreconditionFailedException;
 import com.sun.net.httpserver.HttpServer;
+import java.io.ByteArrayOutputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.time.Duration;
@@ -40,6 +41,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import reactor.core.publisher.Flux;
 import software.amazon.awssdk.core.ResponseBytes;
 import software.amazon.awssdk.core.async.AsyncRequestBody;
 import software.amazon.awssdk.core.async.AsyncResponseTransformer;
@@ -67,7 +69,8 @@ public class S3WrapperTest {
   private static final String BUCKET = "bucket";
   private static final String ANY_OBJECT_KEY = "any_object_key";
   private static final String ANY_PREFIX = "any_prefix/";
-  private static final String ANY_DATA = "any_data";
+  // Not valid as UTF-8, to verify that the wrapper passes bytes through as they are
+  private static final byte[] ANY_DATA = {0x28, (byte) 0xb5, 0x2f, (byte) 0xfd, 0x00};
   private static final String ANY_ETAG = "any_etag";
 
   @Mock private S3Config config;
@@ -84,6 +87,19 @@ public class S3WrapperTest {
     wrapper = new S3Wrapper(config, client);
   }
 
+  private static byte[] readRequestBody(AsyncRequestBody requestBody) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    Flux.from(requestBody)
+        .doOnNext(
+            buffer -> {
+              byte[] bytes = new byte[buffer.remaining()];
+              buffer.get(bytes);
+              out.write(bytes, 0, bytes.length);
+            })
+        .blockLast();
+    return out.toByteArray();
+  }
+
   @Test
   @SuppressWarnings("unchecked")
   public void get_ExistingObjectKeyGiven_ShouldCallClientGetObjectAsBytes() throws Exception {
@@ -96,7 +112,7 @@ public class S3WrapperTest {
 
     when(client.getObject(any(GetObjectRequest.class), any(AsyncResponseTransformer.class)))
         .thenReturn(CompletableFuture.completedFuture(responseBytes));
-    when(responseBytes.asUtf8String()).thenReturn(ANY_DATA);
+    when(responseBytes.asByteArray()).thenReturn(ANY_DATA);
     when(responseBytes.response()).thenReturn(getObjectResponse);
     when(getObjectResponse.eTag()).thenReturn(ANY_ETAG);
 
@@ -247,7 +263,7 @@ public class S3WrapperTest {
     ArgumentCaptor<AsyncRequestBody> requestBodyCaptor =
         ArgumentCaptor.forClass(AsyncRequestBody.class);
     verify(client).putObject(eq(request), requestBodyCaptor.capture());
-    assertThat(requestBodyCaptor.getValue()).isNotNull();
+    assertThat(readRequestBody(requestBodyCaptor.getValue())).isEqualTo(ANY_DATA);
   }
 
   @Test
@@ -306,7 +322,7 @@ public class S3WrapperTest {
     ArgumentCaptor<AsyncRequestBody> requestBodyCaptor =
         ArgumentCaptor.forClass(AsyncRequestBody.class);
     verify(client).putObject(eq(request), requestBodyCaptor.capture());
-    assertThat(requestBodyCaptor.getValue()).isNotNull();
+    assertThat(readRequestBody(requestBodyCaptor.getValue())).isEqualTo(ANY_DATA);
   }
 
   @Test

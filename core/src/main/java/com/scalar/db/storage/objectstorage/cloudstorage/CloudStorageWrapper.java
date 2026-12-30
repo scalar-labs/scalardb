@@ -19,7 +19,6 @@ import com.scalar.db.storage.objectstorage.PreconditionFailedException;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -94,9 +93,7 @@ public class CloudStorageWrapper implements ObjectStorageWrapper {
         byte[] payload =
             storage.readAllBytes(
                 BlobId.of(bucket, key), Storage.BlobSourceOption.generationMatch(generation));
-        return Optional.of(
-            new ObjectStorageWrapperResponse(
-                new String(payload, StandardCharsets.UTF_8), String.valueOf(generation)));
+        return Optional.of(new ObjectStorageWrapperResponse(payload, String.valueOf(generation)));
       } catch (StorageException e) {
         if (e.getCode() == CloudStorageErrorCode.NOT_FOUND.get()) {
           // The object was deleted after the metadata was retrieved, so it is regarded as absent
@@ -136,7 +133,7 @@ public class CloudStorageWrapper implements ObjectStorageWrapper {
   }
 
   @Override
-  public void insert(String key, String object) throws ObjectStorageWrapperException {
+  public void insert(String key, byte[] object) throws ObjectStorageWrapperException {
     try {
       Storage.BlobWriteOption precondition = Storage.BlobWriteOption.doesNotExist();
       writeData(key, object, precondition);
@@ -156,7 +153,7 @@ public class CloudStorageWrapper implements ObjectStorageWrapper {
   }
 
   @Override
-  public void update(String key, String object, String version)
+  public void update(String key, byte[] object, String version)
       throws ObjectStorageWrapperException {
     try {
       Storage.BlobWriteOption precondition =
@@ -306,9 +303,8 @@ public class CloudStorageWrapper implements ObjectStorageWrapper {
     }
   }
 
-  private void writeData(String key, String object, Storage.BlobWriteOption precondition)
+  private void writeData(String key, byte[] object, Storage.BlobWriteOption precondition)
       throws IOException {
-    byte[] data = object.getBytes(StandardCharsets.UTF_8);
     BlobInfo blobInfo = BlobInfo.newBuilder(BlobId.of(bucket, key)).build();
 
     // Unlike a deletion with a precondition, this write can use the client that resends requests.
@@ -320,7 +316,7 @@ public class CloudStorageWrapper implements ObjectStorageWrapper {
       if (uploadChunkSizeBytes != null) {
         writer.setChunkSize(uploadChunkSizeBytes);
       }
-      ByteBuffer buffer = ByteBuffer.wrap(data);
+      ByteBuffer buffer = ByteBuffer.wrap(object);
       while (buffer.hasRemaining()) {
         writer.write(buffer);
       }
