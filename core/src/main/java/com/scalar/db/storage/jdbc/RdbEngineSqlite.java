@@ -16,9 +16,13 @@ import com.scalar.db.util.TimeRelatedColumnEncodingUtils;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.sql.Connection;
 import java.sql.JDBCType;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.sql.Types;
+import java.util.Collections;
+import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
@@ -64,18 +68,6 @@ class RdbEngineSqlite extends AbstractRdbEngine {
 
     return ((SQLiteException) e).getResultCode() == SQLiteErrorCode.SQLITE_CONSTRAINT_PRIMARYKEY
         || ((SQLiteException) e).getResultCode() == SQLiteErrorCode.SQLITE_CONSTRAINT_UNIQUE;
-  }
-
-  @Override
-  public boolean isUndefinedTableError(SQLException e) {
-    // Error code: SQLITE_ERROR (1)
-    // Message: SQL error or missing database (no such table: XXX)
-
-    // Error code: SQLITE_SCHEMA (17)
-    // Message: The database schema changed (no such table: XXX)
-
-    return (e.getErrorCode() == 1 || e.getErrorCode() == 17)
-        && e.getMessage().contains("no such table:");
   }
 
   @Override
@@ -163,6 +155,29 @@ class RdbEngineSqlite extends AbstractRdbEngine {
   }
 
   @Override
+  public String getBinaryTextCollationClause() {
+    return "COLLATE BINARY";
+  }
+
+  @SuppressFBWarnings("OBL_UNSATISFIED_OBLIGATION")
+  @Override
+  public List<DatabaseTextIssue> getDatabaseTextIssues(Connection connection) throws SQLException {
+    try (Statement stmt = connection.createStatement();
+        ResultSet rs = stmt.executeQuery("PRAGMA encoding")) {
+      if (rs.next()) {
+        String encoding = rs.getString(1);
+        // The only other encodings are UTF-16LE and UTF-16BE, and the BINARY collation compares
+        // their bytes with memcmp
+        return "UTF-8".equalsIgnoreCase(encoding)
+            ? Collections.emptyList()
+            : Collections.singletonList(
+                new DatabaseTextIssue(encoding, DatabaseTextIssue.Kind.ENCODING_BYTE_ORDER));
+      }
+      return Collections.emptyList();
+    }
+  }
+
+  @Override
   public String getTextType(int charLength, boolean isKey) {
     return "TEXT";
   }
@@ -202,8 +217,7 @@ class RdbEngineSqlite extends AbstractRdbEngine {
   @Override
   public String[] createSchemaSqls(String fullSchema) {
     // Do nothing, In SQLite storage, namespace will be added to table names as prefix along with
-    // underscore
-    // separator.
+    // underscore separator.
     return new String[0];
   }
 
@@ -244,7 +258,7 @@ class RdbEngineSqlite extends AbstractRdbEngine {
   }
 
   @Override
-  public boolean isCreateMetadataSchemaDuplicateSchemaError(SQLException e) {
+  public boolean isDuplicateSchemaError(SQLException e) {
     // Namespace is never created
     return false;
   }
@@ -269,11 +283,6 @@ class RdbEngineSqlite extends AbstractRdbEngine {
   }
 
   @Override
-  public void dropNamespaceTranslateSQLException(SQLException e, String namespace) {
-    throw new AssertionError("DropNamespace never happen in SQLite implementation");
-  }
-
-  @Override
   public String renameTableSql(String namespace, String oldTableName, String newTableName) {
     return "ALTER TABLE "
         + encloseFullTableName(namespace, oldTableName)
@@ -283,14 +292,20 @@ class RdbEngineSqlite extends AbstractRdbEngine {
 
   @Override
   public String[] alterColumnTypeSql(
-      String namespace, String table, String columnName, String columnType) {
+      String namespace, String table, String columnName, String columnDefinition) {
     throw new AssertionError(
         "SQLite does not require changes in column data types when making indices");
   }
 
   @Override
-  public String internalTableExistsCheckSql(String fullTableName) {
-    return "SELECT 1 FROM " + fullTableName + " LIMIT 1";
+  public String internalTableExistsCheckSql() {
+    return "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?";
+  }
+
+  @Override
+  public void bindInternalTableExistsCheckParams(
+      PreparedStatement preparedStatement, String schema, String table) throws SQLException {
+    preparedStatement.setString(1, schema + NAMESPACE_SEPARATOR + table);
   }
 
   @Override

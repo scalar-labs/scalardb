@@ -1,6 +1,8 @@
 package com.scalar.db.api;
 
 import com.scalar.db.exception.storage.ExecutionException;
+import com.scalar.db.exception.storage.NoMutationException;
+import com.scalar.db.exception.storage.RetriableExecutionException;
 import java.util.List;
 import java.util.Optional;
 
@@ -24,6 +26,19 @@ import java.util.Optional;
  * located with the partition key and the clustering key, which we call it primary key. Both a
  * partition key and a clustering key also comprise a list of values. Having clustering key is
  * optional, so in that case, primary key is composed of only partition key.
+ *
+ * <h3>Outcome of a failed mutation</h3>
+ *
+ * When {@link #put(Put)}, {@link #put(List)}, {@link #delete(Delete)}, {@link #delete(List)}, or
+ * {@link #mutate(List)} throws an exception, its type tells whether the mutations were applied:
+ *
+ * <ul>
+ *   <li>{@link NoMutationException}: none of the mutations was applied because a condition was not
+ *       satisfied.
+ *   <li>{@link RetriableExecutionException}: none of the mutations was applied, and the operation
+ *       can be retried.
+ *   <li>Any other {@link ExecutionException}: the mutations may or may not have been applied.
+ * </ul>
  *
  * <h3>Usage Examples</h3>
  *
@@ -73,7 +88,7 @@ public interface DistributedStorage extends AutoCloseable {
    *
    * @param namespace default namespace to operate for
    * @param tableName default table name to operate for
-   * @deprecated As of release 3.6.0. Will be removed in release 5.0.0
+   * @deprecated As of release 3.6.0. Will be removed in release 4.0.0
    */
   @Deprecated
   void with(String namespace, String tableName);
@@ -82,7 +97,7 @@ public interface DistributedStorage extends AutoCloseable {
    * Sets the specified namespace as a default value in the instance.
    *
    * @param namespace default namespace to operate for
-   * @deprecated As of release 3.6.0. Will be removed in release 5.0.0
+   * @deprecated As of release 3.6.0. Will be removed in release 4.0.0
    */
   @Deprecated
   void withNamespace(String namespace);
@@ -91,7 +106,7 @@ public interface DistributedStorage extends AutoCloseable {
    * Returns the namespace.
    *
    * @return an {@code Optional} with the namespace
-   * @deprecated As of release 3.6.0. Will be removed in release 5.0.0
+   * @deprecated As of release 3.6.0. Will be removed in release 4.0.0
    */
   @Deprecated
   Optional<String> getNamespace();
@@ -100,7 +115,7 @@ public interface DistributedStorage extends AutoCloseable {
    * Sets the specified table name as a default value in the instance.
    *
    * @param tableName default table name to operate for
-   * @deprecated As of release 3.6.0. Will be removed in release 5.0.0
+   * @deprecated As of release 3.6.0. Will be removed in release 4.0.0
    */
   @Deprecated
   void withTable(String tableName);
@@ -109,7 +124,7 @@ public interface DistributedStorage extends AutoCloseable {
    * Returns the table name.
    *
    * @return an {@code Optional} with the table name
-   * @deprecated As of release 3.6.0. Will be removed in release 5.0.0
+   * @deprecated As of release 3.6.0. Will be removed in release 4.0.0
    */
   @Deprecated
   Optional<String> getTable();
@@ -201,10 +216,7 @@ public interface DistributedStorage extends AutoCloseable {
    */
   void mutate(List<? extends Mutation> mutations) throws ExecutionException;
 
-  /**
-   * Closes connections to the cluster. The connections are shared among multiple services such as
-   * StorageService and TransactionService, thus this should only be used when closing applications.
-   */
+  /** Closes the storage and releases any resources it holds. */
   @Override
   void close();
 }

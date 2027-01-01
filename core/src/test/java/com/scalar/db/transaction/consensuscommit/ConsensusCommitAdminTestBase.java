@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -22,6 +23,7 @@ import com.scalar.db.api.VirtualTableJoinType;
 import com.scalar.db.common.StorageInfoImpl;
 import com.scalar.db.exception.storage.ExecutionException;
 import com.scalar.db.io.DataType;
+import com.scalar.db.storage.jdbc.JdbcAdmin;
 import java.util.Collections;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -29,6 +31,7 @@ import java.util.Optional;
 import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
@@ -52,7 +55,8 @@ public abstract class ConsensusCommitAdminTestBase {
     MockitoAnnotations.openMocks(this).close();
     when(config.getCoordinatorNamespace()).thenReturn(getCoordinatorNamespaceConfig());
     admin = new ConsensusCommitAdmin(distributedStorageAdmin, config, false);
-    coordinatorNamespaceName = getCoordinatorNamespaceConfig().orElse(Coordinator.NAMESPACE);
+    coordinatorNamespaceName =
+        getCoordinatorNamespaceConfig().orElse(CoordinatorStateAccessor.NAMESPACE);
   }
 
   protected abstract Optional<String> getCoordinatorNamespaceConfig();
@@ -71,8 +75,8 @@ public abstract class ConsensusCommitAdminTestBase {
     verify(distributedStorageAdmin)
         .createTable(
             coordinatorNamespaceName,
-            Coordinator.TABLE,
-            Coordinator.TABLE_METADATA,
+            CoordinatorStateAccessor.TABLE,
+            CoordinatorStateAccessor.TABLE_METADATA,
             Collections.emptyMap());
   }
 
@@ -81,7 +85,8 @@ public abstract class ConsensusCommitAdminTestBase {
       createCoordinatorTables_CoordinatorTablesAlreadyExist_shouldThrowIllegalArgumentException()
           throws ExecutionException {
     // Arrange
-    when(distributedStorageAdmin.tableExists(coordinatorNamespaceName, Coordinator.TABLE))
+    when(distributedStorageAdmin.tableExists(
+            coordinatorNamespaceName, CoordinatorStateAccessor.TABLE))
         .thenReturn(true);
 
     // Act Assert
@@ -102,21 +107,26 @@ public abstract class ConsensusCommitAdminTestBase {
     verify(distributedStorageAdmin).createNamespace(coordinatorNamespaceName, options);
     verify(distributedStorageAdmin)
         .createTable(
-            coordinatorNamespaceName, Coordinator.TABLE, Coordinator.TABLE_METADATA, options);
+            coordinatorNamespaceName,
+            CoordinatorStateAccessor.TABLE,
+            CoordinatorStateAccessor.TABLE_METADATA,
+            options);
   }
 
   @Test
   public void truncateCoordinatorTables_shouldTruncateCoordinatorTableProperly()
       throws ExecutionException {
     // Arrange
-    when(distributedStorageAdmin.tableExists(coordinatorNamespaceName, Coordinator.TABLE))
+    when(distributedStorageAdmin.tableExists(
+            coordinatorNamespaceName, CoordinatorStateAccessor.TABLE))
         .thenReturn(true);
 
     // Act
     admin.truncateCoordinatorTables();
 
     // Assert
-    verify(distributedStorageAdmin).truncateTable(coordinatorNamespaceName, Coordinator.TABLE);
+    verify(distributedStorageAdmin)
+        .truncateTable(coordinatorNamespaceName, CoordinatorStateAccessor.TABLE);
   }
 
   @Test
@@ -124,7 +134,8 @@ public abstract class ConsensusCommitAdminTestBase {
       truncateCoordinatorTables_CoordinatorTablesNotExist_shouldThrowIllegalArgumentException()
           throws ExecutionException {
     // Arrange
-    when(distributedStorageAdmin.tableExists(coordinatorNamespaceName, Coordinator.TABLE))
+    when(distributedStorageAdmin.tableExists(
+            coordinatorNamespaceName, CoordinatorStateAccessor.TABLE))
         .thenReturn(false);
 
     // Act Assert
@@ -135,14 +146,16 @@ public abstract class ConsensusCommitAdminTestBase {
   @Test
   public void dropCoordinatorTables_shouldDropCoordinatorTableProperly() throws ExecutionException {
     // Arrange
-    when(distributedStorageAdmin.tableExists(coordinatorNamespaceName, Coordinator.TABLE))
+    when(distributedStorageAdmin.tableExists(
+            coordinatorNamespaceName, CoordinatorStateAccessor.TABLE))
         .thenReturn(true);
 
     // Act
     admin.dropCoordinatorTables();
 
     // Assert
-    verify(distributedStorageAdmin).dropTable(coordinatorNamespaceName, Coordinator.TABLE);
+    verify(distributedStorageAdmin)
+        .dropTable(coordinatorNamespaceName, CoordinatorStateAccessor.TABLE);
     verify(distributedStorageAdmin).dropNamespace(coordinatorNamespaceName);
   }
 
@@ -150,7 +163,8 @@ public abstract class ConsensusCommitAdminTestBase {
   public void dropCoordinatorTables_CoordinatorTablesNotExist_shouldThrowIllegalArgumentException()
       throws ExecutionException {
     // Arrange
-    when(distributedStorageAdmin.tableExists(coordinatorNamespaceName, Coordinator.TABLE))
+    when(distributedStorageAdmin.tableExists(
+            coordinatorNamespaceName, CoordinatorStateAccessor.TABLE))
         .thenReturn(false);
 
     // Act Assert
@@ -168,7 +182,8 @@ public abstract class ConsensusCommitAdminTestBase {
     boolean actual = admin.coordinatorTablesExist();
 
     // Assert
-    verify(distributedStorageAdmin).tableExists(coordinatorNamespaceName, Coordinator.TABLE);
+    verify(distributedStorageAdmin)
+        .tableExists(coordinatorNamespaceName, CoordinatorStateAccessor.TABLE);
     assertThat(actual).isFalse();
   }
 
@@ -182,7 +197,8 @@ public abstract class ConsensusCommitAdminTestBase {
     boolean actual = admin.coordinatorTablesExist();
 
     // Assert
-    verify(distributedStorageAdmin).tableExists(coordinatorNamespaceName, Coordinator.TABLE);
+    verify(distributedStorageAdmin)
+        .tableExists(coordinatorNamespaceName, CoordinatorStateAccessor.TABLE);
     assertThat(actual).isTrue();
   }
 
@@ -403,6 +419,30 @@ public abstract class ConsensusCommitAdminTestBase {
   }
 
   @Test
+  public void createIndex_PrimaryKeyColumnGiven_ShouldNotCreateIndexOnUserColumnWithBeforePrefix()
+      throws ExecutionException {
+    // Arrange
+    TableMetadata tableMetadata =
+        ConsensusCommitUtils.buildTransactionTableMetadata(
+            TableMetadata.newBuilder()
+                .addColumn("pk", DataType.INT)
+                .addColumn("ck", DataType.INT)
+                .addColumn("before_ck", DataType.INT)
+                .addPartitionKey("pk")
+                .addClusteringKey("ck")
+                .build());
+    when(distributedStorageAdmin.getTableMetadata("ns", "tbl")).thenReturn(tableMetadata);
+
+    // Act
+    admin.createIndex("ns", "tbl", "ck", Collections.emptyMap());
+
+    // Assert
+    verify(distributedStorageAdmin).createIndex("ns", "tbl", "ck", Collections.emptyMap());
+    verify(distributedStorageAdmin, never())
+        .createIndex("ns", "tbl", "before_ck", Collections.emptyMap());
+  }
+
+  @Test
   public void createIndex_WithIndexEventuallyConsistentReadEnabled_ShouldNotCreateBeforeIndex()
       throws ExecutionException {
     // Arrange
@@ -447,6 +487,29 @@ public abstract class ConsensusCommitAdminTestBase {
     // Assert
     verify(distributedStorageAdmin).dropIndex("ns", "tbl", "col");
     verify(distributedStorageAdmin).dropIndex("ns", "tbl", Attribute.BEFORE_PREFIX + "col", true);
+  }
+
+  @Test
+  public void dropIndex_PrimaryKeyColumnGiven_ShouldNotDropIndexOnUserColumnWithBeforePrefix()
+      throws ExecutionException {
+    // Arrange
+    TableMetadata tableMetadata =
+        ConsensusCommitUtils.buildTransactionTableMetadata(
+            TableMetadata.newBuilder()
+                .addColumn("pk", DataType.INT)
+                .addColumn("ck", DataType.INT)
+                .addColumn("before_ck", DataType.INT)
+                .addPartitionKey("pk")
+                .addClusteringKey("ck")
+                .build());
+    when(distributedStorageAdmin.getTableMetadata("ns", "tbl")).thenReturn(tableMetadata);
+
+    // Act
+    admin.dropIndex("ns", "tbl", "ck");
+
+    // Assert
+    verify(distributedStorageAdmin).dropIndex("ns", "tbl", "ck");
+    verify(distributedStorageAdmin, never()).dropIndex("ns", "tbl", "before_ck", true);
   }
 
   @Test
@@ -762,7 +825,10 @@ public abstract class ConsensusCommitAdminTestBase {
     verify(distributedStorageAdmin).repairNamespace(coordinatorNamespaceName, options);
     verify(distributedStorageAdmin)
         .repairTable(
-            coordinatorNamespaceName, Coordinator.TABLE, Coordinator.TABLE_METADATA, options);
+            coordinatorNamespaceName,
+            CoordinatorStateAccessor.TABLE,
+            CoordinatorStateAccessor.TABLE_METADATA,
+            options);
   }
 
   @Test
@@ -886,6 +952,165 @@ public abstract class ConsensusCommitAdminTestBase {
   }
 
   @Test
+  public void tableExists_ForTransactionTable_ShouldReturnTrue() throws ExecutionException {
+    // Arrange
+    TableMetadata tableMetadata =
+        TableMetadata.newBuilder().addColumn("col1", DataType.INT).addPartitionKey("col1").build();
+    when(distributedStorageAdmin.getTableMetadata(NAMESPACE, TABLE))
+        .thenReturn(ConsensusCommitUtils.buildTransactionTableMetadata(tableMetadata));
+
+    // Act
+    boolean actual = admin.tableExists(NAMESPACE, TABLE);
+
+    // Assert
+    assertThat(actual).isTrue();
+    verify(distributedStorageAdmin, never()).getNamespaceTableNames(anyString());
+  }
+
+  @Test
+  public void tableExists_ForNonTransactionTable_ShouldReturnFalse() throws ExecutionException {
+    // Arrange
+    TableMetadata tableMetadata =
+        TableMetadata.newBuilder()
+            .addColumn("col1", DataType.INT)
+            .addColumn("col2", DataType.INT)
+            .addPartitionKey("col1")
+            .build();
+    when(distributedStorageAdmin.getTableMetadata(NAMESPACE, TABLE)).thenReturn(tableMetadata);
+
+    // Act
+    boolean actual = admin.tableExists(NAMESPACE, TABLE);
+
+    // Assert
+    assertThat(actual).isFalse();
+    verify(distributedStorageAdmin, never()).getNamespaceTableNames(anyString());
+  }
+
+  @Test
+  public void tableExists_ForNonExistingTable_ShouldReturnFalse() throws ExecutionException {
+    // Arrange
+    when(distributedStorageAdmin.getTableMetadata(NAMESPACE, TABLE)).thenReturn(null);
+
+    // Act
+    boolean actual = admin.tableExists(NAMESPACE, TABLE);
+
+    // Assert
+    assertThat(actual).isFalse();
+    verify(distributedStorageAdmin, never()).getNamespaceTableNames(anyString());
+  }
+
+  @Test
+  public void tableExists_ForCoordinatorTable_ShouldReturnFalse() throws ExecutionException {
+    // Act
+    boolean actual = admin.tableExists(coordinatorNamespaceName, CoordinatorStateAccessor.TABLE);
+
+    // Assert
+    assertThat(actual).isFalse();
+    verify(distributedStorageAdmin, never())
+        .getTableMetadata(coordinatorNamespaceName, CoordinatorStateAccessor.TABLE);
+  }
+
+  @Test
+  public void repairTable_ForNonVirtualTable_ShouldNotCheckTableExistenceOrReadTableMetadata()
+      throws ExecutionException {
+    // Arrange
+    TableMetadata tableMetadata =
+        TableMetadata.newBuilder().addColumn("col1", DataType.INT).addPartitionKey("col1").build();
+
+    // Act
+    admin.repairTable(NAMESPACE, TABLE, tableMetadata, Collections.emptyMap());
+
+    // Assert
+    verify(distributedStorageAdmin).getVirtualTableInfo(NAMESPACE, TABLE);
+    verify(distributedStorageAdmin, never()).tableExists(NAMESPACE, TABLE);
+    verify(distributedStorageAdmin, never()).getTableMetadata(NAMESPACE, TABLE);
+    verify(distributedStorageAdmin, never()).getNamespaceTableNames(NAMESPACE);
+    verify(distributedStorageAdmin)
+        .repairTable(eq(NAMESPACE), eq(TABLE), any(TableMetadata.class), anyMap());
+  }
+
+  @Test
+  public void repairTable_ForVirtualTable_ShouldThrowUnsupportedOperationException()
+      throws ExecutionException {
+    // Arrange
+    givenVirtualTable(TABLE);
+    TableMetadata tableMetadata =
+        TableMetadata.newBuilder().addColumn("col1", DataType.INT).addPartitionKey("col1").build();
+
+    // Act Assert
+    assertThatThrownBy(
+            () -> admin.repairTable(NAMESPACE, TABLE, tableMetadata, Collections.emptyMap()))
+        .isInstanceOf(UnsupportedOperationException.class);
+    verify(distributedStorageAdmin, never()).tableExists(NAMESPACE, TABLE);
+    verify(distributedStorageAdmin, never())
+        .repairTable(anyString(), anyString(), any(TableMetadata.class), anyMap());
+  }
+
+  @Test
+  public void addNewColumnToTable_ForVirtualTable_ShouldThrowUnsupportedOperationException()
+      throws ExecutionException {
+    // Arrange
+    givenVirtualTable(TABLE);
+
+    // Act Assert
+    assertThatThrownBy(() -> admin.addNewColumnToTable(NAMESPACE, TABLE, "c2", DataType.TEXT))
+        .isInstanceOf(UnsupportedOperationException.class);
+    verify(distributedStorageAdmin, never())
+        .addNewColumnToTable(anyString(), anyString(), anyString(), any(DataType.class));
+  }
+
+  @Test
+  public void dropColumnFromTable_ForVirtualTable_ShouldThrowUnsupportedOperationException()
+      throws ExecutionException {
+    // Arrange
+    givenVirtualTable(TABLE);
+
+    // Act Assert
+    assertThatThrownBy(() -> admin.dropColumnFromTable(NAMESPACE, TABLE, "col2"))
+        .isInstanceOf(UnsupportedOperationException.class);
+    verify(distributedStorageAdmin, never())
+        .dropColumnFromTable(anyString(), anyString(), anyString());
+  }
+
+  @Test
+  public void renameColumn_ForVirtualTable_ShouldThrowUnsupportedOperationException()
+      throws ExecutionException {
+    // Arrange
+    givenVirtualTable(TABLE);
+
+    // Act Assert
+    assertThatThrownBy(() -> admin.renameColumn(NAMESPACE, TABLE, "col2", "col3"))
+        .isInstanceOf(UnsupportedOperationException.class);
+    verify(distributedStorageAdmin, never())
+        .renameColumn(anyString(), anyString(), anyString(), anyString());
+  }
+
+  @Test
+  public void alterColumnType_ForVirtualTable_ShouldThrowUnsupportedOperationException()
+      throws ExecutionException {
+    // Arrange
+    givenVirtualTable(TABLE);
+
+    // Act Assert
+    assertThatThrownBy(() -> admin.alterColumnType(NAMESPACE, TABLE, "col2", DataType.BIGINT))
+        .isInstanceOf(UnsupportedOperationException.class);
+    verify(distributedStorageAdmin, never())
+        .alterColumnType(anyString(), anyString(), anyString(), any(DataType.class));
+  }
+
+  @Test
+  public void renameTable_ForVirtualTable_ShouldThrowUnsupportedOperationException()
+      throws ExecutionException {
+    // Arrange
+    givenVirtualTable(TABLE);
+
+    // Act Assert
+    assertThatThrownBy(() -> admin.renameTable(NAMESPACE, TABLE, "new_table"))
+        .isInstanceOf(UnsupportedOperationException.class);
+    verify(distributedStorageAdmin, never()).renameTable(anyString(), anyString(), anyString());
+  }
+
+  @Test
   public void importTable_ShouldCallStorageAdminProperly() throws ExecutionException {
     // Arrange
     Map<String, String> options = ImmutableMap.of("foo", "bar");
@@ -968,7 +1193,8 @@ public abstract class ConsensusCommitAdminTestBase {
       throws ExecutionException {
     // Arrange
     Map<String, String> options = Collections.emptyMap();
-    when(distributedStorageAdmin.getTableMetadata(coordinatorNamespaceName, Coordinator.TABLE))
+    when(distributedStorageAdmin.getTableMetadata(
+            coordinatorNamespaceName, CoordinatorStateAccessor.TABLE))
         .thenReturn(null);
 
     // Act
@@ -985,8 +1211,9 @@ public abstract class ConsensusCommitAdminTestBase {
       throws ExecutionException {
     // Arrange
     Map<String, String> options = Collections.emptyMap();
-    when(distributedStorageAdmin.getTableMetadata(coordinatorNamespaceName, Coordinator.TABLE))
-        .thenReturn(Coordinator.TABLE_METADATA);
+    when(distributedStorageAdmin.getTableMetadata(
+            coordinatorNamespaceName, CoordinatorStateAccessor.TABLE))
+        .thenReturn(CoordinatorStateAccessor.TABLE_METADATA);
 
     // Act
     admin.upgrade(options);
@@ -998,8 +1225,9 @@ public abstract class ConsensusCommitAdminTestBase {
   }
 
   @Test
-  public void upgrade_CoordinatorTableExistsButMissingChildIdsColumn_ShouldAddChildIdsColumn()
-      throws ExecutionException {
+  public void
+      upgrade_CoordinatorTableExistsButMissingChildIdsAndWriteSetColumns_ShouldAddMissingColumns()
+          throws ExecutionException {
     // Arrange
     Map<String, String> options = Collections.emptyMap();
     TableMetadata oldCoordinatorMetadata =
@@ -1009,7 +1237,8 @@ public abstract class ConsensusCommitAdminTestBase {
             .addColumn(Attribute.CREATED_AT, DataType.BIGINT)
             .addPartitionKey(Attribute.ID)
             .build();
-    when(distributedStorageAdmin.getTableMetadata(coordinatorNamespaceName, Coordinator.TABLE))
+    when(distributedStorageAdmin.getTableMetadata(
+            coordinatorNamespaceName, CoordinatorStateAccessor.TABLE))
         .thenReturn(oldCoordinatorMetadata);
 
     // Act
@@ -1019,7 +1248,16 @@ public abstract class ConsensusCommitAdminTestBase {
     verify(distributedStorageAdmin).upgrade(options);
     verify(distributedStorageAdmin)
         .addNewColumnToTable(
-            coordinatorNamespaceName, Coordinator.TABLE, Attribute.CHILD_IDS, DataType.TEXT);
+            coordinatorNamespaceName,
+            CoordinatorStateAccessor.TABLE,
+            Attribute.CHILD_IDS,
+            DataType.TEXT);
+    verify(distributedStorageAdmin)
+        .addNewColumnToTable(
+            coordinatorNamespaceName,
+            CoordinatorStateAccessor.TABLE,
+            Attribute.WRITE_SET,
+            DataType.BLOB);
   }
 
   @Test
@@ -1296,6 +1534,20 @@ public abstract class ConsensusCommitAdminTestBase {
     verify(distributedStorageAdmin).dropTable(NAMESPACE, TABLE + "_tx_metadata");
   }
 
+  private void givenVirtualTable(String table) throws ExecutionException {
+    VirtualTableInfo virtualTableInfo =
+        createVirtualTableInfo(
+            NAMESPACE,
+            table,
+            NAMESPACE,
+            table + "_data",
+            NAMESPACE,
+            table + "_tx_metadata",
+            VirtualTableJoinType.INNER);
+    when(distributedStorageAdmin.getVirtualTableInfo(NAMESPACE, table))
+        .thenReturn(Optional.of(virtualTableInfo));
+  }
+
   private VirtualTableInfo createVirtualTableInfo(
       String namespace,
       String table,
@@ -1391,7 +1643,14 @@ public abstract class ConsensusCommitAdminTestBase {
     verify(distributedStorageAdmin).importTable(NAMESPACE, TABLE, options, overrideColumnsType);
     verify(distributedStorageAdmin).getTableMetadata(NAMESPACE, TABLE);
     verify(distributedStorageAdmin)
-        .createTable(NAMESPACE, TABLE + "_tx_metadata", expectedTxMetadataTableMetadata, options);
+        .createTable(
+            NAMESPACE,
+            TABLE + "_tx_metadata",
+            expectedTxMetadataTableMetadata,
+            ImmutableMap.<String, String>builder()
+                .putAll(options)
+                .put(JdbcAdmin.COLLATION_SOURCE_TABLE, TABLE)
+                .build());
     verify(distributedStorageAdmin)
         .createVirtualTable(
             NAMESPACE,
@@ -1402,6 +1661,68 @@ public abstract class ConsensusCommitAdminTestBase {
             TABLE + "_tx_metadata",
             VirtualTableJoinType.LEFT_OUTER,
             options);
+  }
+
+  @Test
+  public void importTable_WithDecoupling_ShouldPassKeyCollationSourceTableToMetadataTableCreation()
+      throws ExecutionException {
+    // Arrange
+    TableMetadata dataTableMetadata =
+        TableMetadata.newBuilder()
+            .addColumn("pk", DataType.TEXT)
+            .addColumn("col", DataType.INT)
+            .addPartitionKey("pk")
+            .build();
+    Map<String, String> options =
+        ImmutableMap.of(ConsensusCommitAdmin.TRANSACTION_METADATA_DECOUPLING, "true");
+    StorageInfo storageInfo =
+        new StorageInfoImpl("jdbc", MutationAtomicityUnit.STORAGE, Integer.MAX_VALUE, true);
+    when(distributedStorageAdmin.getStorageInfo(NAMESPACE)).thenReturn(storageInfo);
+    when(distributedStorageAdmin.getTableMetadata(NAMESPACE, TABLE)).thenReturn(dataTableMetadata);
+
+    // Act
+    admin.importTable(NAMESPACE, TABLE, options, Collections.emptyMap());
+
+    // Assert
+    @SuppressWarnings("unchecked")
+    ArgumentCaptor<Map<String, String>> optionsCaptor = ArgumentCaptor.forClass(Map.class);
+    verify(distributedStorageAdmin)
+        .createTable(
+            eq(NAMESPACE),
+            eq(TABLE + "_tx_metadata"),
+            any(TableMetadata.class),
+            optionsCaptor.capture());
+    assertThat(optionsCaptor.getValue())
+        .containsEntry(JdbcAdmin.COLLATION_SOURCE_TABLE, TABLE)
+        .containsEntry(ConsensusCommitAdmin.TRANSACTION_METADATA_DECOUPLING, "true");
+    assertThat(options).doesNotContainKey(JdbcAdmin.COLLATION_SOURCE_TABLE);
+  }
+
+  @Test
+  public void createTable_WithDecoupling_ShouldNotPassKeyCollationSourceTable()
+      throws ExecutionException {
+    // Arrange
+    TableMetadata tableMetadata =
+        TableMetadata.newBuilder()
+            .addColumn("pk", DataType.TEXT)
+            .addColumn("col", DataType.INT)
+            .addPartitionKey("pk")
+            .build();
+    Map<String, String> options =
+        ImmutableMap.of(ConsensusCommitAdmin.TRANSACTION_METADATA_DECOUPLING, "true");
+    StorageInfo storageInfo =
+        new StorageInfoImpl("jdbc", MutationAtomicityUnit.STORAGE, Integer.MAX_VALUE, true);
+    when(distributedStorageAdmin.getStorageInfo(NAMESPACE)).thenReturn(storageInfo);
+
+    // Act
+    admin.createTable(NAMESPACE, TABLE, tableMetadata, options);
+
+    // Assert
+    verify(distributedStorageAdmin)
+        .createTable(eq(NAMESPACE), eq(TABLE + "_data"), any(TableMetadata.class), eq(options));
+    verify(distributedStorageAdmin)
+        .createTable(
+            eq(NAMESPACE), eq(TABLE + "_tx_metadata"), any(TableMetadata.class), eq(options));
   }
 
   @Test

@@ -70,15 +70,6 @@ public class SingleCrudOperationTransactionManagerTest {
   }
 
   @Test
-  public void resume_ShouldThrowUnsupportedOperationException() {
-    // Arrange
-
-    // Act Assert
-    assertThatThrownBy(() -> transactionManager.resume("id"))
-        .isInstanceOf(UnsupportedOperationException.class);
-  }
-
-  @Test
   public void get_ShouldReturnResult() throws ExecutionException, TransactionException {
     // Arrange
     Get get =
@@ -1112,5 +1103,24 @@ public class SingleCrudOperationTransactionManagerTest {
     // Act Assert
     assertThatThrownBy(() -> transactionManager.batch(Arrays.asList(get1, get2)))
         .isInstanceOf(UnsupportedOperationException.class);
+  }
+
+  @Test
+  public void finishTransaction_ShouldThrowUnsupportedOperationException() {
+    // Act + Assert
+    assertThatThrownBy(() -> transactionManager.finishTransaction("any-id"))
+        .isInstanceOf(UnsupportedOperationException.class)
+        .hasMessageStartingWith("DB-CORE-10290:");
+  }
+
+  @Test
+  public void recoverRecord_ShouldThrowUnsupportedOperationException() {
+    // Act + Assert
+    assertThatThrownBy(
+            () ->
+                transactionManager.recoverRecord(
+                    "ns", "tbl", Key.ofText("pk", "pv"), Key.ofText("ck", "cv")))
+        .isInstanceOf(UnsupportedOperationException.class)
+        .hasMessageStartingWith("DB-CORE-10292:");
   }
 }

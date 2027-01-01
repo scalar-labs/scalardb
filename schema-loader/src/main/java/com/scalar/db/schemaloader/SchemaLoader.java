@@ -48,7 +48,7 @@ public class SchemaLoader {
         if (STORAGE_SPECIFIC_OPTION_LIST.contains(arg)) {
           logger.warn(
               "Storage-specific options (--cassandra, --cosmos, --dynamo, --jdbc) "
-                  + "are deprecated and will be removed in 5.0.0. Please use "
+                  + "are deprecated and will be removed in 4.0.0. Please use "
                   + "the --config option along with your config file instead");
           // Remove the storage specific option from args
           commandArgs = Arrays.stream(args).filter(a -> !a.equals(arg)).toArray(String[]::new);
@@ -334,7 +334,7 @@ public class SchemaLoader {
    */
   public static void repairAll(
       Properties configProperties,
-      String serializedSchemaJson,
+      @Nullable String serializedSchemaJson,
       Map<String, String> options,
       boolean repairCoordinatorTable,
       boolean repairReplicationTable)
@@ -359,7 +359,7 @@ public class SchemaLoader {
    */
   public static void repairAll(
       Properties configProperties,
-      Path schemaPath,
+      @Nullable Path schemaPath,
       Map<String, String> options,
       boolean repairCoordinatorTable,
       boolean repairReplicationTable)
@@ -384,7 +384,7 @@ public class SchemaLoader {
    */
   public static void repairAll(
       Path configPath,
-      String serializedSchemaJson,
+      @Nullable String serializedSchemaJson,
       Map<String, String> options,
       boolean repairCoordinatorTable,
       boolean repairReplicationTable)
@@ -409,7 +409,7 @@ public class SchemaLoader {
    */
   public static void repairAll(
       Path configPath,
-      Path schemaPath,
+      @Nullable Path schemaPath,
       Map<String, String> options,
       boolean repairCoordinatorTable,
       boolean repairReplicationTable)
@@ -602,7 +602,7 @@ public class SchemaLoader {
    */
   public static void repairAll(
       Properties configProperties,
-      String serializedSchemaJson,
+      @Nullable String serializedSchemaJson,
       Map<String, String> options,
       boolean repairCoordinatorTable)
       throws SchemaLoaderException {
@@ -621,7 +621,7 @@ public class SchemaLoader {
    */
   public static void repairAll(
       Properties configProperties,
-      Path schemaPath,
+      @Nullable Path schemaPath,
       Map<String, String> options,
       boolean repairCoordinatorTable)
       throws SchemaLoaderException {
@@ -640,7 +640,7 @@ public class SchemaLoader {
    */
   public static void repairAll(
       Path configPath,
-      String serializedSchemaJson,
+      @Nullable String serializedSchemaJson,
       Map<String, String> options,
       boolean repairCoordinatorTable)
       throws SchemaLoaderException {
@@ -658,7 +658,10 @@ public class SchemaLoader {
    * @throws SchemaLoaderException thrown when repairing fails.
    */
   public static void repairAll(
-      Path configPath, Path schemaPath, Map<String, String> options, boolean repairCoordinatorTable)
+      Path configPath,
+      @Nullable Path schemaPath,
+      Map<String, String> options,
+      boolean repairCoordinatorTable)
       throws SchemaLoaderException {
     repairAll(configPath, schemaPath, options, repairCoordinatorTable, false);
   }

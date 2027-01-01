@@ -4,22 +4,32 @@ import com.google.common.collect.ImmutableMap;
 import com.scalar.db.api.LikeExpression;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.common.CoreError;
-import com.scalar.db.exception.storage.ExecutionException;
 import com.scalar.db.io.DataType;
+import com.scalar.db.io.TimestampTZColumn;
 import com.scalar.db.storage.jdbc.query.MergeQuery;
 import com.scalar.db.storage.jdbc.query.SelectQuery;
 import com.scalar.db.storage.jdbc.query.SelectWithTop;
 import com.scalar.db.storage.jdbc.query.UpsertQuery;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.sql.Connection;
 import java.sql.JDBCType;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.sql.Types;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
+import java.time.ZoneOffset;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nullable;
-import microsoft.sql.DateTimeOffset;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -80,7 +90,7 @@ class RdbEngineSqlServer extends AbstractRdbEngine {
   }
 
   @Override
-  public boolean isCreateMetadataSchemaDuplicateSchemaError(SQLException e) {
+  public boolean isDuplicateSchemaError(SQLException e) {
     // 2714: There is already an object named '%.*ls' in the database.
     return e.getErrorCode() == 2714;
   }
@@ -96,18 +106,12 @@ class RdbEngineSqlServer extends AbstractRdbEngine {
   }
 
   @Override
-  public void dropNamespaceTranslateSQLException(SQLException e, String namespace)
-      throws ExecutionException {
-    throw new ExecutionException("Dropping the schema failed: " + namespace, e);
-  }
-
-  @Override
   public String renameColumnSql(
       String namespace,
       String table,
       String oldColumnName,
       String newColumnName,
-      String columnType) {
+      String columnDefinition) {
     return "EXEC sp_rename '"
         + encloseFullTableName(namespace, table)
         + "."
@@ -128,20 +132,20 @@ class RdbEngineSqlServer extends AbstractRdbEngine {
 
   @Override
   public String[] alterColumnTypeSql(
-      String namespace, String table, String columnName, String columnType) {
+      String namespace, String table, String columnName, String columnDefinition) {
     return new String[] {
       "ALTER TABLE "
           + encloseFullTableName(namespace, table)
           + " ALTER COLUMN "
           + enclose(columnName)
           + " "
-          + columnType
+          + columnDefinition
     };
   }
 
   @Override
-  public String internalTableExistsCheckSql(String fullTableName) {
-    return "SELECT TOP 1 1 FROM " + fullTableName;
+  public String internalTableExistsCheckSql() {
+    return "SELECT 1 FROM INFORMATION_SCHEMA.TABLES" + " WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?";
   }
 
   @Override
@@ -184,13 +188,6 @@ class RdbEngineSqlServer extends AbstractRdbEngine {
     // SQL state: 23000
     // Message: Integrity constraint violation
     return e.getSQLState().equals("23000");
-  }
-
-  @Override
-  public boolean isUndefinedTableError(SQLException e) {
-    // Error code: 208
-    // Message: Invalid object name '%.*ls'.
-    return e.getErrorCode() == 208;
   }
 
   @Override
@@ -310,10 +307,14 @@ class RdbEngineSqlServer extends AbstractRdbEngine {
         return DataType.FLOAT;
       case DOUBLE:
         return DataType.DOUBLE;
-      case CHAR:
       case NCHAR:
-      case VARCHAR:
       case NVARCHAR:
+        // Ordered by UTF-16 code unit, which breaks the code point order of TEXT
+        throw new IllegalArgumentException(
+            CoreError.JDBC_IMPORT_DATA_TYPE_NOT_SUPPORTED.buildMessage(
+                typeName, columnDescription));
+      case CHAR:
+      case VARCHAR:
         if (typeName.equalsIgnoreCase("uniqueidentifier")) {
           throw new IllegalArgumentException(
               CoreError.JDBC_IMPORT_DATA_TYPE_NOT_SUPPORTED.buildMessage(
@@ -326,12 +327,10 @@ class RdbEngineSqlServer extends AbstractRdbEngine {
         return DataType.TEXT;
       case LONGVARCHAR:
       case LONGNVARCHAR:
-        if (typeName.equalsIgnoreCase("xml")) {
-          throw new IllegalArgumentException(
-              CoreError.JDBC_IMPORT_DATA_TYPE_NOT_SUPPORTED.buildMessage(
-                  typeName, columnDescription));
-        }
-        return DataType.TEXT;
+        // text and ntext cannot use a UTF-8 collation, and xml is not a text type
+        throw new IllegalArgumentException(
+            CoreError.JDBC_IMPORT_DATA_TYPE_NOT_SUPPORTED.buildMessage(
+                typeName, columnDescription));
       case BINARY:
       case VARBINARY:
         if (!typeName.equalsIgnoreCase("binary") && !typeName.equalsIgnoreCase("varbinary")) {
@@ -399,6 +398,90 @@ class RdbEngineSqlServer extends AbstractRdbEngine {
   }
 
   @Override
+  public String getBinaryTextCollationClause() {
+    return "COLLATE Latin1_General_100_BIN2_UTF8";
+  }
+
+  @SuppressFBWarnings("OBL_UNSATISFIED_OBLIGATION")
+  @Override
+  public Map<String, TextColumnCollation> getTextColumnCollations(
+      Connection connection, String namespace, String table) throws SQLException {
+    String sql =
+        "SELECT c.name, c.collation_name, TYPE_NAME(c.user_type_id),"
+            + " COLLATIONPROPERTY(c.collation_name, 'CodePage')"
+            + " FROM sys.columns c"
+            + " JOIN sys.objects o ON c.object_id = o.object_id"
+            + " JOIN sys.schemas s ON o.schema_id = s.schema_id"
+            + " WHERE s.name = ? AND o.name = ? AND c.collation_name IS NOT NULL";
+    try (PreparedStatement ps = connection.prepareStatement(sql)) {
+      ps.setString(1, namespace);
+      ps.setString(2, table);
+      try (ResultSet rs = ps.executeQuery()) {
+        Map<String, TextColumnCollation> collations = new LinkedHashMap<>();
+        while (rs.next()) {
+          String type = rs.getString(3);
+          int codePage = rs.getInt(4);
+          String charset;
+          if (type.equals("nchar") || type.equals("nvarchar") || type.equals("ntext")) {
+            charset = "UTF-16";
+          } else {
+            charset = codePage == 65001 ? "UTF-8" : "CP" + codePage;
+          }
+          collations.put(rs.getString(1), new TextColumnCollation(rs.getString(2), charset));
+        }
+        return collations;
+      }
+    }
+  }
+
+  @SuppressFBWarnings("OBL_UNSATISFIED_OBLIGATION")
+  @Override
+  public List<DatabaseTextIssue> getDatabaseTextIssues(Connection connection) throws SQLException {
+    String sql =
+        "SELECT COLLATIONPROPERTY(CONVERT(NVARCHAR(128),"
+            + " DATABASEPROPERTYEX(DB_NAME(), 'Collation')), 'CodePage')";
+    try (Statement stmt = connection.createStatement();
+        ResultSet rs = stmt.executeQuery(sql)) {
+      if (rs.next()) {
+        int codePage = rs.getInt(1);
+        return codePage == 65001
+            ? Collections.emptyList()
+            : Collections.singletonList(
+                new DatabaseTextIssue(
+                    "CP" + codePage, DatabaseTextIssue.Kind.PARTIAL_CHARACTER_SET));
+      }
+      return Collections.emptyList();
+    }
+  }
+
+  @Override
+  public String getCollationClause(TextColumnCollation collation) {
+    return "COLLATE " + collation.getCollation();
+  }
+
+  @Override
+  public TextColumnCollationKind classify(TextColumnCollation collation) {
+    return TextColumnCollationKind.of(
+        isFullUnicodeCharset(collation), isBinaryCollation(collation));
+  }
+
+  private boolean isBinaryCollation(TextColumnCollation collation) {
+    return collation.getCollation().toUpperCase(Locale.ROOT).contains("_BIN2");
+  }
+
+  private boolean isFullUnicodeCharset(TextColumnCollation collation) {
+    return "UTF-8".equals(collation.getCharset());
+  }
+
+  // With sendStringParametersAsUnicode set to false, the driver encodes String parameters in the
+  // code page of the database default collation, so an imported column with a UTF-8 collation
+  // still receives values through that code page
+  @Override
+  public boolean checksDatabaseEncodingOnImport() {
+    return true;
+  }
+
+  @Override
   public String getTextType(int charLength, boolean isKey) {
     return String.format("VARCHAR(%s)", charLength);
   }
@@ -446,13 +529,68 @@ class RdbEngineSqlServer extends AbstractRdbEngine {
   public Map<String, String> getConnectionProperties(JdbcConfig config) {
     // Needed to keep the microsecond precision when sending the value of ScalarDB TIME type.
     // It is being considered setting to it to false by default in a future driver release.
-    return ImmutableMap.of("sendTimeAsDatetime", "false");
+    return ImmutableMap.of(
+        "sendTimeAsDatetime",
+        "false",
+        // The driver sends String parameters as NVARCHAR by default, and SQL Server then compares
+        // a VARCHAR column against them in UTF-16 code unit order, which breaks range scans.
+        "sendStringParametersAsUnicode",
+        "false");
   }
 
   @Override
-  public RdbEngineTimeTypeStrategy<String, LocalTime, String, DateTimeOffset>
-      getTimeTypeStrategy() {
+  public RdbEngineTimeTypeStrategy<String, LocalTime, String, String> getTimeTypeStrategy() {
     return timeTypeEngine;
+  }
+
+  @Override
+  public String getProjectionsSqlForSelectQuery(
+      TableMetadata metadata, List<String> originalProjections) {
+    // When selecting a TIMESTAMPTZ column, special handling is required. See
+    // RdbEngineSqlServer#getProjection().
+    if (originalProjections.isEmpty()
+        && !metadata.getColumnDataTypes().containsValue(DataType.TIMESTAMPTZ)) {
+      return "*";
+    }
+    Collection<String> projections =
+        originalProjections.isEmpty() ? metadata.getColumnNames() : originalProjections;
+
+    return projections.stream()
+        .map(columnName -> getProjection(columnName, metadata.getColumnDataType(columnName)))
+        .collect(Collectors.joining(","));
+  }
+
+  private String getProjection(String columnName, DataType dataType) {
+    if (dataType == DataType.TIMESTAMPTZ) {
+      // The driver decodes DATETIMEOFFSET values with a Julian-Gregorian hybrid calendar, which
+      // shifts the dates between October 5, 1582, and October 14, 1582, by 10 days. DATETIME2
+      // values are decoded with the proleptic Gregorian calendar, so we read the value as a UTC
+      // DATETIME2. An imported DATETIMEOFFSET column can have up to 7 fractional digits, and a
+      // narrower DATETIME2 would round them.
+      return "CAST(SWITCHOFFSET("
+          + enclose(columnName)
+          + ", '+00:00') AS DATETIME2(7)) AS "
+          + enclose(columnName);
+    }
+    return enclose(columnName);
+  }
+
+  @Override
+  public String getOrderingColumnSql(String schema, String table, String columnName) {
+    // ORDER BY resolves an unqualified name to the select list alias, which is a cast expression
+    // for TIMESTAMPTZ columns (see getProjection()). Ordering by the expression prevents using the
+    // index order, so qualify the name to bind it to the table column.
+    return enclose(table) + "." + enclose(columnName);
+  }
+
+  @Override
+  public TimestampTZColumn parseTimestampTZColumn(ResultSet resultSet, String columnName)
+      throws SQLException {
+    LocalDateTime utcDateTime = resultSet.getObject(columnName, LocalDateTime.class);
+    if (utcDateTime == null) {
+      return TimestampTZColumn.ofNull(columnName);
+    }
+    return TimestampTZColumn.ofStrict(columnName, utcDateTime.toInstant(ZoneOffset.UTC));
   }
 
   @Override

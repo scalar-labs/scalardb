@@ -10,7 +10,6 @@ import com.scalar.db.api.Scan.Ordering;
 import com.scalar.db.api.ScanAll;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.common.CoreError;
-import com.scalar.db.exception.storage.ExecutionException;
 import com.scalar.db.io.DataType;
 import com.scalar.db.io.DateColumn;
 import com.scalar.db.io.TimeColumn;
@@ -20,11 +19,14 @@ import com.scalar.db.storage.jdbc.query.MergeQuery;
 import com.scalar.db.storage.jdbc.query.SelectQuery;
 import com.scalar.db.storage.jdbc.query.SelectWithLimitQuery;
 import com.scalar.db.storage.jdbc.query.UpsertQuery;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.sql.Connection;
 import java.sql.JDBCType;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLWarning;
+import java.sql.Statement;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
@@ -32,6 +34,8 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -45,6 +49,8 @@ class RdbEngineDb2 extends AbstractRdbEngine {
   private static final Logger logger = LoggerFactory.getLogger(RdbEngineDb2.class);
   private static final String CLUSTERING_ORDER_INDEX_NAME_PREFIX = "index_clustering_order_";
   private final RdbEngineTimeTypeDb2 timeTypeEngine;
+  // Db2 fixes both settings at CREATE DATABASE, so one read serves the engine's lifetime
+  @Nullable private volatile Map<String, String> databaseSettings;
   private final String keyColumnSize;
 
   public RdbEngineDb2(JdbcConfig config) {
@@ -121,6 +127,15 @@ class RdbEngineDb2 extends AbstractRdbEngine {
       case CHAR:
       case VARCHAR:
       case CLOB:
+        // GRAPHIC, VARGRAPHIC and DBCLOB are ordered by UTF-16 code unit, which breaks the code
+        // point order of TEXT
+        if (typeName.equalsIgnoreCase("GRAPHIC")
+            || typeName.equalsIgnoreCase("VARGRAPHIC")
+            || typeName.equalsIgnoreCase("DBCLOB")) {
+          throw new IllegalArgumentException(
+              CoreError.JDBC_IMPORT_DATA_TYPE_NOT_SUPPORTED.buildMessage(
+                  typeName, columnDescription));
+        }
         return DataType.TEXT;
       case BINARY:
       case VARBINARY:
@@ -232,7 +247,7 @@ class RdbEngineDb2 extends AbstractRdbEngine {
   }
 
   @Override
-  public boolean isCreateMetadataSchemaDuplicateSchemaError(SQLException e) {
+  public boolean isDuplicateSchemaError(SQLException e) {
     // SQL error code -601: Name already used
     return e.getErrorCode() == -601;
   }
@@ -245,12 +260,6 @@ class RdbEngineDb2 extends AbstractRdbEngine {
   @Override
   public String dropNamespaceSql(String namespace) {
     return "DROP SCHEMA " + enclose(namespace) + " RESTRICT";
-  }
-
-  @Override
-  public void dropNamespaceTranslateSQLException(SQLException e, String namespace)
-      throws ExecutionException {
-    throw new ExecutionException("Dropping the schema failed: " + namespace, e);
   }
 
   @Override
@@ -274,21 +283,21 @@ class RdbEngineDb2 extends AbstractRdbEngine {
 
   @Override
   public String[] alterColumnTypeSql(
-      String namespace, String table, String columnName, String columnType) {
+      String namespace, String table, String columnName, String columnDefinition) {
     return new String[] {
       "ALTER TABLE "
           + encloseFullTableName(namespace, table)
           + " ALTER COLUMN "
           + enclose(columnName)
           + " SET DATA TYPE "
-          + columnType,
+          + columnDefinition,
       "CALL SYSPROC.ADMIN_CMD('REORG TABLE " + encloseFullTableName(namespace, table) + "')"
     };
   }
 
   @Override
-  public String internalTableExistsCheckSql(String fullTableName) {
-    return "SELECT 1 FROM " + fullTableName + " LIMIT 1";
+  public String internalTableExistsCheckSql() {
+    return "SELECT 1 FROM SYSCAT.TABLES" + " WHERE TABSCHEMA = ? AND TABNAME = ? AND TYPE = 'T'";
   }
 
   @Override
@@ -383,12 +392,6 @@ class RdbEngineDb2 extends AbstractRdbEngine {
   }
 
   @Override
-  public boolean isUndefinedTableError(SQLException e) {
-    // SQL error code -204: name IS AN UNDEFINED NAME
-    return e.getErrorCode() == -204;
-  }
-
-  @Override
   public boolean isConflict(SQLException e) {
     // Sql error code -911: THE CURRENT UNIT OF WORK HAS BEEN ROLLED BACK DUE TO DEADLOCK OR TIMEOUT
     return e.getErrorCode() == -911;
@@ -427,6 +430,84 @@ class RdbEngineDb2 extends AbstractRdbEngine {
     }
   }
 
+  @SuppressFBWarnings("OBL_UNSATISFIED_OBLIGATION")
+  @Override
+  public Map<String, TextColumnCollation> getTextColumnCollations(
+      Connection connection, String namespace, String table) throws SQLException {
+    Map<String, String> settings = readDatabaseSettings(connection);
+    // A missing value is deliberately non-binary, so the import warns rather than stays silent
+    String collation = settings.getOrDefault("db_collname", "UNKNOWN");
+    String charset = settings.get("codeset");
+    String sql =
+        "SELECT COLNAME FROM SYSCAT.COLUMNS WHERE TABSCHEMA = ? AND TABNAME = ?"
+            + " AND TYPESCHEMA = 'SYSIBM'"
+            + " AND TYPENAME IN ('VARCHAR', 'CHARACTER', 'LONG VARCHAR', 'CLOB')"
+            + " AND CODEPAGE <> 0";
+    try (PreparedStatement ps = connection.prepareStatement(sql)) {
+      ps.setString(1, namespace);
+      ps.setString(2, table);
+      try (ResultSet rs = ps.executeQuery()) {
+        Map<String, TextColumnCollation> collations = new LinkedHashMap<>();
+        while (rs.next()) {
+          collations.put(rs.getString(1), new TextColumnCollation(collation, charset));
+        }
+        return collations;
+      }
+    }
+  }
+
+  private Map<String, String> readDatabaseSettings(Connection connection) throws SQLException {
+    Map<String, String> settings = databaseSettings;
+    if (settings == null) {
+      settings = queryDatabaseSettings(connection);
+      databaseSettings = settings;
+    }
+    return settings;
+  }
+
+  @SuppressFBWarnings("OBL_UNSATISFIED_OBLIGATION")
+  private static Map<String, String> queryDatabaseSettings(Connection connection)
+      throws SQLException {
+    String sql = "SELECT NAME, VALUE FROM SYSIBMADM.DBCFG WHERE NAME IN ('codeset', 'db_collname')";
+    try (Statement stmt = connection.createStatement();
+        ResultSet rs = stmt.executeQuery(sql)) {
+      Map<String, String> settings = new HashMap<>();
+      while (rs.next()) {
+        settings.put(rs.getString(1), rs.getString(2));
+      }
+      return settings;
+    }
+  }
+
+  @Override
+  public TextColumnCollationKind classify(TextColumnCollation collation) {
+    return TextColumnCollationKind.of(
+        isFullUnicodeCharset(collation), isBinaryCollation(collation));
+  }
+
+  private boolean isBinaryCollation(TextColumnCollation collation) {
+    return "IDENTITY".equals(collation.getCollation());
+  }
+
+  private boolean isFullUnicodeCharset(TextColumnCollation collation) {
+    return "UTF-8".equalsIgnoreCase(collation.getCharset());
+  }
+
+  @Override
+  public List<DatabaseTextIssue> getDatabaseTextIssues(Connection connection) throws SQLException {
+    Map<String, String> settings = readDatabaseSettings(connection);
+    List<DatabaseTextIssue> issues = new ArrayList<>();
+    String codeset = settings.get("codeset");
+    if (codeset != null && !"UTF-8".equalsIgnoreCase(codeset)) {
+      issues.add(new DatabaseTextIssue(codeset, DatabaseTextIssue.Kind.PARTIAL_CHARACTER_SET));
+    }
+    String collation = settings.get("db_collname");
+    if (collation != null && !"IDENTITY".equals(collation)) {
+      issues.add(new DatabaseTextIssue(collation, DatabaseTextIssue.Kind.NON_BINARY_COLLATION));
+    }
+    return issues;
+  }
+
   @Override
   public String getTextType(int charLength, boolean isKey) {
     String ret = "VARCHAR(" + charLength + ")";
@@ -443,6 +524,9 @@ class RdbEngineDb2 extends AbstractRdbEngine {
 
   @Override
   public DateColumn parseDateColumn(ResultSet resultSet, String columnName) throws SQLException {
+    // Reading the column directly as a `LocalDate` returns a value offset by 10 days for dates
+    // around the Julian-to-Gregorian calendar transition (October 1582). Read it as a String and
+    // parse manually to preserve the original date.
     String dateStr = resultSet.getString(columnName);
     if (dateStr == null) {
       return DateColumn.ofNull(columnName);

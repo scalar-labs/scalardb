@@ -50,6 +50,7 @@ public class JdbcConfigTest {
     props.setProperty(JdbcConfig.DB2_VARIABLE_KEY_COLUMN_SIZE, "64");
     props.setProperty(JdbcConfig.ORACLE_TIME_COLUMN_DEFAULT_DATE_COMPONENT, "2020-01-01");
     props.setProperty(JdbcConfig.DB2_TIME_COLUMN_DEFAULT_DATE_COMPONENT, "2022-01-01");
+    props.setProperty(JdbcConfig.SPANNER_TIME_COLUMN_DEFAULT_DATE_COMPONENT, "2024-01-01");
 
     // Act
     JdbcConfig config = new JdbcConfig(new DatabaseConfig(props));
@@ -88,6 +89,8 @@ public class JdbcConfigTest {
         .isEqualTo(LocalDate.parse("2020-01-01", DateTimeFormatter.ISO_LOCAL_DATE));
     assertThat(config.getDb2TimeColumnDefaultDateComponent())
         .isEqualTo(LocalDate.parse("2022-01-01", DateTimeFormatter.ISO_LOCAL_DATE));
+    assertThat(config.getSpannerTimeColumnDefaultDateComponent())
+        .isEqualTo(LocalDate.parse("2024-01-01", DateTimeFormatter.ISO_LOCAL_DATE));
   }
 
   @Test
@@ -145,6 +148,8 @@ public class JdbcConfigTest {
         .isEqualTo(JdbcConfig.DEFAULT_ORACLE_TIME_COLUMN_DEFAULT_DATE_COMPONENT);
     assertThat(config.getDb2TimeColumnDefaultDateComponent())
         .isEqualTo(JdbcConfig.DEFAULT_DB2_TIME_COLUMN_DEFAULT_DATE_COMPONENT);
+    assertThat(config.getSpannerTimeColumnDefaultDateComponent())
+        .isEqualTo(JdbcConfig.DEFAULT_SPANNER_TIME_COLUMN_DEFAULT_DATE_COMPONENT);
   }
 
   @Test
@@ -294,5 +299,34 @@ public class JdbcConfigTest {
         .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> new JdbcConfig(new DatabaseConfig(props3)))
         .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  public void constructor_ColumnCollationEnabledNotSet_ShouldDefaultToTrue() {
+    // Arrange
+    Properties props = new Properties();
+    props.setProperty(DatabaseConfig.CONTACT_POINTS, ANY_JDBC_URL);
+    props.setProperty(DatabaseConfig.STORAGE, JDBC_STORAGE);
+
+    // Act
+    JdbcConfig config = new JdbcConfig(new DatabaseConfig(props));
+
+    // Assert
+    assertThat(config.isColumnCollationEnabled()).isTrue();
+  }
+
+  @Test
+  public void constructor_ColumnCollationEnabledFalse_ShouldReturnFalse() {
+    // Arrange
+    Properties props = new Properties();
+    props.setProperty(DatabaseConfig.CONTACT_POINTS, ANY_JDBC_URL);
+    props.setProperty(DatabaseConfig.STORAGE, JDBC_STORAGE);
+    props.setProperty(JdbcConfig.COLUMN_COLLATION_ENABLED, "false");
+
+    // Act
+    JdbcConfig config = new JdbcConfig(new DatabaseConfig(props));
+
+    // Assert
+    assertThat(config.isColumnCollationEnabled()).isFalse();
   }
 }

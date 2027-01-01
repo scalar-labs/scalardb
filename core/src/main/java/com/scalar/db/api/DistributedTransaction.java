@@ -25,7 +25,7 @@ public interface DistributedTransaction extends TransactionCrudOperable {
    *
    * @param namespace default namespace to operate for
    * @param tableName default table name to operate for
-   * @deprecated As of release 3.6.0. Will be removed in release 5.0.0
+   * @deprecated As of release 3.6.0. Will be removed in release 4.0.0
    */
   @Deprecated
   void with(String namespace, String tableName);
@@ -34,7 +34,7 @@ public interface DistributedTransaction extends TransactionCrudOperable {
    * Sets the specified namespace as a default value in the instance.
    *
    * @param namespace default namespace to operate for
-   * @deprecated As of release 3.6.0. Will be removed in release 5.0.0
+   * @deprecated As of release 3.6.0. Will be removed in release 4.0.0
    */
   @Deprecated
   void withNamespace(String namespace);
@@ -43,7 +43,7 @@ public interface DistributedTransaction extends TransactionCrudOperable {
    * Returns the namespace.
    *
    * @return an {@code Optional} with the namespace
-   * @deprecated As of release 3.6.0. Will be removed in release 5.0.0
+   * @deprecated As of release 3.6.0. Will be removed in release 4.0.0
    */
   @Deprecated
   Optional<String> getNamespace();
@@ -52,7 +52,7 @@ public interface DistributedTransaction extends TransactionCrudOperable {
    * Sets the specified table name as a default value in the instance.
    *
    * @param tableName default table name to operate for
-   * @deprecated As of release 3.6.0. Will be removed in release 5.0.0
+   * @deprecated As of release 3.6.0. Will be removed in release 4.0.0
    */
   @Deprecated
   void withTable(String tableName);
@@ -61,7 +61,7 @@ public interface DistributedTransaction extends TransactionCrudOperable {
    * Returns the table name.
    *
    * @return an {@code Optional} with the table name
-   * @deprecated As of release 3.6.0. Will be removed in release 5.0.0
+   * @deprecated As of release 3.6.0. Will be removed in release 4.0.0
    */
   @Deprecated
   Optional<String> getTable();
@@ -69,17 +69,27 @@ public interface DistributedTransaction extends TransactionCrudOperable {
   /**
    * Commits a transaction.
    *
+   * <p>A commit ends the transaction whatever its outcome, including when it throws an exception.
+   * You do not need to roll the transaction back after a failed commit, and a {@link #rollback()}
+   * or {@link #abort()} after a commit does nothing.
+   *
+   * <p>A commit is rejected with an {@link IllegalStateException} when an operation of the
+   * transaction has thrown an exception that leaves the transaction only able to be rolled back, as
+   * described in {@link TransactionCrudOperable}.
+   *
    * @throws CommitConflictException if the transaction fails to commit due to transient faults
    *     (e.g., a conflict error). You can retry the transaction from the beginning
    * @throws CommitException if the transaction fails to commit due to transient or nontransient
    *     faults. You can try retrying the transaction from the beginning, but the transaction may
    *     still fail if the cause is nontransient
-   * @throws UnknownTransactionStatusException if the status of the commit is unknown
+   * @throws UnknownTransactionStatusException if the status of the commit is unknown. The
+   *     transaction has still ended; determine the outcome before deciding how to proceed
    */
   void commit() throws CommitConflictException, CommitException, UnknownTransactionStatusException;
 
   /**
-   * Rolls back a transaction.
+   * Rolls back a transaction. Rolling back a transaction that has already ended, by a commit
+   * whether or not it succeeded, or by a rollback, does nothing.
    *
    * @throws RollbackException if the transaction fails to roll back due to transient or
    *     nontransient faults

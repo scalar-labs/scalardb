@@ -124,6 +124,10 @@ public abstract class DistributedStorageColumnValueIntegrationTestBase {
 
   @BeforeEach
   public void setUp() throws Exception {
+    truncateTable();
+  }
+
+  protected void truncateTable() throws ExecutionException {
     admin.truncateTable(namespace, TABLE);
   }
 
@@ -613,9 +617,8 @@ public abstract class DistributedStorageColumnValueIntegrationTestBase {
       // likely running on the Japan timezone (UTC+9), UTC or a US mainland timezone(UTC-8 to
       // UTC-5).
       // So we use UTC-2 or UTC+11 timezones for the client, that corresponds respectively to
-      // timezone
-      // in the middle of the Atlantic Ocean and the Pacific Ocean, which should never align on the
-      // server timezone.
+      // timezone in the middle of the Atlantic Ocean and the Pacific Ocean, which should never
+      // align on the server timezone.
 
       // Arrange
       // Set JVM default time zone for inserting

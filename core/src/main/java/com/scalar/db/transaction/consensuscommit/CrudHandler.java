@@ -2,14 +2,13 @@ package com.scalar.db.transaction.consensuscommit;
 
 import static com.google.common.base.Preconditions.checkNotNull;
 import static com.scalar.db.transaction.consensuscommit.ConsensusCommitOperationAttributes.isImplicitPreReadEnabled;
+import static com.scalar.db.transaction.consensuscommit.ConsensusCommitUtils.createGet;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.scalar.db.api.ConditionalExpression;
-import com.scalar.db.api.Consistency;
 import com.scalar.db.api.Delete;
 import com.scalar.db.api.DistributedStorage;
 import com.scalar.db.api.Get;
-import com.scalar.db.api.GetBuilder;
 import com.scalar.db.api.Operation;
 import com.scalar.db.api.Put;
 import com.scalar.db.api.Result;
@@ -22,6 +21,7 @@ import com.scalar.db.api.TransactionCrudOperable;
 import com.scalar.db.common.AbstractTransactionCrudOperableScanner;
 import com.scalar.db.common.CoreError;
 import com.scalar.db.exception.storage.ExecutionException;
+import com.scalar.db.exception.storage.RetriableExecutionException;
 import com.scalar.db.exception.transaction.CrudConflictException;
 import com.scalar.db.exception.transaction.CrudException;
 import com.scalar.db.io.Column;
@@ -29,11 +29,15 @@ import com.scalar.db.util.ScalarDbUtils;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
@@ -119,6 +123,82 @@ public class CrudHandler {
     }
   }
 
+  /**
+   * Executes the Gets as {@link #get(Get, TransactionContext)} would one by one, but runs the Gets
+   * on distinct records in parallel. Gets of the same transaction can run concurrently because they
+   * only add to the read set and the get set, which are concurrent maps, and to the recovery
+   * results, a concurrent list, while the write set and the delete set stay unchanged. Two Gets on
+   * the same record, however, would race on the read set, so a Get on a record that another Get of
+   * the list already reads, and a Get with index, whose record is unknown until it is read, run one
+   * by one after the others. When parallel batch Gets are disabled, the Gets on distinct records
+   * run one by one on the calling thread instead, still before the others.
+   *
+   * <p>When some of the parallel Gets fail, the ones that have not started yet are skipped, and
+   * this waits for the running ones to finish, so that none of them is left running on the
+   * transaction. It then throws the failure of the first failed Get in the order of the Gets.
+   * Unlike in a serial run, Gets after it in the order may have run as well, and the failure thrown
+   * may not be the one a serial run would hit first.
+   *
+   * @param gets the Gets
+   * @param context the transaction context
+   * @return the results of the Gets, in the order of the Gets
+   * @throws CrudException if any of the Gets fails
+   */
+  public List<Optional<Result>> batchGet(List<Get> gets, TransactionContext context)
+      throws CrudException {
+    @SuppressWarnings("unchecked")
+    Optional<Result>[] results = new Optional[gets.size()];
+    if (gets.size() < 2) {
+      for (int i = 0; i < gets.size(); i++) {
+        results[i] = get(gets.get(i), context);
+      }
+      return Arrays.asList(results);
+    }
+
+    CrudException[] failures = new CrudException[gets.size()];
+    AtomicBoolean failed = new AtomicBoolean();
+    List<ParallelExecutor.ParallelExecutorTask> tasks = new ArrayList<>();
+    List<Integer> serial = new ArrayList<>();
+    Set<Snapshot.Key> keys = new HashSet<>();
+    for (int i = 0; i < gets.size(); i++) {
+      Get get = gets.get(i);
+      TableMetadata metadata =
+          getTransactionTableMetadata(get, context.transactionId).getTableMetadata();
+      if (!ScalarDbUtils.isSecondaryIndexSpecified(get, metadata)
+          && keys.add(new Snapshot.Key(get))) {
+        int index = i;
+        tasks.add(
+            () -> {
+              // Once a Get fails, the Gets that have not started yet are skipped
+              if (failed.get()) {
+                return;
+              }
+              try {
+                results[index] = get(get, context);
+              } catch (CrudException e) {
+                failures[index] = e;
+                failed.set(true);
+              }
+            });
+      } else {
+        serial.add(i);
+      }
+    }
+
+    if (!tasks.isEmpty()) {
+      parallelExecutor.executeBatchGets(tasks, context.transactionId);
+    }
+    for (CrudException failure : failures) {
+      if (failure != null) {
+        throw failure;
+      }
+    }
+    for (int i : serial) {
+      results[i] = get(gets.get(i), context);
+    }
+    return Arrays.asList(results);
+  }
+
   // Only for a Get with index, the argument `key` is null
   @VisibleForTesting
   void readUnread(
@@ -144,42 +224,32 @@ public class CrudHandler {
 
     for (int i = 0; ; i++) {
       @Nullable Snapshot.Key key = originalKey;
-      boolean indexKeyFilteredOut = false;
+      Optional<TransactionResult> result;
+      boolean indexKeyFilteredOut;
 
-      Optional<TransactionResult> result = getFromStorage(get, metadata, context.transactionId);
-      if (result.isPresent() && !result.get().isCommitted()) {
-        // Lazy recovery
-
-        if (key == null) {
-          // Only for a Get with index, the argument `key` is null. In that case, create a key from
-          // the result
-          key = new Snapshot.Key(get, result.get(), metadata);
-        }
-
-        RecoveryExecutor.Result recoveryResult = executeRecovery(key, get, result.get(), context);
-        context.recoveryResults.add(recoveryResult);
-
-        // After recovery (e.g., rollback), the index column value may have changed back to its
-        // original value, which might not match the queried index key. Filter out such results.
-        if (recoveryResult.rolledBack && ScalarDbUtils.isSecondaryIndexSpecified(get, metadata)) {
-          Optional<TransactionResult> unfiltered = recoveryResult.recoveredResult;
-          result = unfiltered.filter(r -> resultMatchesIndexKey(get, r));
-          if (unfiltered.isPresent() && !result.isPresent()) {
-            indexKeyFilteredOut = true;
-          }
+      if (ScalarDbUtils.isSecondaryIndexSpecified(get, metadata)) {
+        // For a Get with index, we read with a Scan with index instead of a single-row Get. A
+        // delete + insert on two records that have different primary keys but the same index value
+        // can momentarily leave two physical rows (a DELETED record and a PREPARED record). A
+        // single-row storage Get rejects that with GET_OPERATION_USED_FOR_NON_EXACT_MATCH_SELECTION
+        // before lazy recovery can resolve the transient state. Reading with a Scan lets us run
+        // lazy recovery per row and then assert that at most one record survives.
+        IndexGetResolution resolution = resolveIndexGet(get, context, metadata);
+        result = resolution.result;
+        key = resolution.key;
+        indexKeyFilteredOut = resolution.indexKeyFilteredOut;
+      } else {
+        Optional<TransactionResult> fromStorage =
+            getFromStorage(get, metadata, context.transactionId);
+        if (fromStorage.isPresent()) {
+          RecoveredResult recovered =
+              recoverAndFilter(key, get, fromStorage.get(), context, metadata);
+          result = recovered.result;
+          indexKeyFilteredOut = recovered.indexKeyFilteredOut;
         } else {
-          result = recoveryResult.recoveredResult;
+          result = Optional.empty();
+          indexKeyFilteredOut = false;
         }
-      }
-
-      // Because we also get records whose before images match the conjunctions, we need to check if
-      // the current status of the records actually match the conjunctions.
-      if (!get.getConjunctions().isEmpty()) {
-        result =
-            result.filter(
-                r ->
-                    ScalarDbUtils.columnsMatchAnyOfConjunctions(
-                        r.getColumns(), get.getConjunctions()));
       }
 
       // Check if there are PREPARED/DELETED records whose committed (before-image) values match
@@ -232,6 +302,163 @@ public class CrudHandler {
     }
   }
 
+  /**
+   * Reads a Get with index by issuing a Scan with index and resolving each matched row through lazy
+   * recovery, then asserts that at most one record survives. This is necessary because a single-row
+   * storage Get throws {@code GET_OPERATION_USED_FOR_NON_EXACT_MATCH_SELECTION} as soon as the
+   * index matches more than one physical row, which happens transiently while a delete + insert
+   * that share the index value are mid-commit (a DELETED and a PREPARED record coexist). Running
+   * recovery per row resolves the transient duplicate; if more than one genuinely committed record
+   * still matches, the same exact-match error is raised here so callers are still told to use a
+   * Scan.
+   *
+   * <p>Unlike {@link #scan}, this does not apply {@code verifyNoOverlap}, so a same-transaction
+   * write followed by an index Get behaves exactly as a non-index {@link #read} does.
+   *
+   * @param get the Get with index to resolve
+   * @param context the current transaction context
+   * @param metadata the table metadata
+   * @return the single surviving record (if any), its resolved snapshot key, and whether a result
+   *     was dropped by the post-rollback index-key filter
+   * @throws CrudException if scanning or recovery fails
+   * @throws IllegalArgumentException if more than one genuinely committed record matches the index
+   *     value (the Get-with-index exact-match contract cannot be satisfied)
+   */
+  private IndexGetResolution resolveIndexGet(
+      Get get, TransactionContext context, TableMetadata metadata) throws CrudException {
+    Scan indexScan = ConsensusCommitUtils.createScanWithIndexFromGet(get);
+
+    Optional<TransactionResult> survivor = Optional.empty();
+    @Nullable Snapshot.Key survivorKey = null;
+    boolean indexKeyFilteredOut = false;
+
+    try (Scanner scanner = scanFromStorage(indexScan, metadata, context.transactionId)) {
+      for (Result r : scanner) {
+        TransactionResult result = new TransactionResult(r);
+        Snapshot.Key key = new Snapshot.Key(get, r, metadata);
+        RecoveredResult recovered = recoverAndFilter(key, get, result, context, metadata);
+        if (recovered.indexKeyFilteredOut) {
+          indexKeyFilteredOut = true;
+        }
+        if (recovered.result.isPresent()) {
+          if (survivor.isPresent()) {
+            // More than one record survives recovery for this index value, so the Get-with-index
+            // exact-match contract cannot be satisfied. Raise the same error the storage layer
+            // raises for a single-row Get matching multiple rows, but only after lazy recovery has
+            // resolved any transient duplicates.
+            throw new IllegalArgumentException(
+                CoreError.GET_OPERATION_USED_FOR_NON_EXACT_MATCH_SELECTION.buildMessage(get));
+          }
+          survivor = recovered.result;
+          survivorKey = key;
+        }
+      }
+    } catch (IllegalArgumentException e) {
+      // The >1-survivor exact-match contract violation thrown above is a RuntimeException too;
+      // rethrow it explicitly so it is not handled by the ExecutionException-unwrapping branch
+      // below.
+      throw e;
+    } catch (RuntimeException e) {
+      if (e.getCause() instanceof ExecutionException) {
+        ExecutionException cause = (ExecutionException) e.getCause();
+        throw new CrudException(
+            CoreError.CONSENSUS_COMMIT_SCANNING_RECORDS_FROM_STORAGE_FAILED.buildMessage(
+                cause.getMessage()),
+            cause,
+            context.transactionId);
+      }
+      throw e;
+    } catch (IOException e) {
+      logger.warn("Failed to close the scanner. Transaction ID: {}", context.transactionId, e);
+    }
+
+    return new IndexGetResolution(survivor, survivorKey, indexKeyFilteredOut);
+  }
+
+  /**
+   * Runs lazy recovery on a single uncommitted storage result and applies the post-rollback
+   * index-key filter and conjunction filter, without caching anything into the snapshot. A
+   * committed result is returned as-is (still subject to conjunction filtering). Shared by the
+   * single-row read path ({@link #read}), the index-Get resolution ({@link #resolveIndexGet}), and
+   * the scan paths ({@link #scanInternal}, {@link ConsensusCommitStorageScanner#one}); each caller
+   * is responsible for its own snapshot caching.
+   *
+   * <p>Only the Get paths use {@code indexKeyFilteredOut}, where it guards caching {@code
+   * Optional.empty()} for a single key. The scan paths ignore it: a scan returns each surviving row
+   * independently and never caches an absent result.
+   *
+   * @param key the snapshot key of the record
+   * @param selection the original selection (Get or Scan); used to choose the recovery type, to
+   *     decide whether the post-rollback index-key filter applies, and to read the conjunctions
+   * @param result the storage result to recover and filter
+   * @param context the current transaction context
+   * @param metadata the table metadata
+   * @return the recovered and filtered result, together with whether a present result was dropped
+   *     by the post-rollback index-key filter
+   * @throws CrudException if recovery fails
+   */
+  private RecoveredResult recoverAndFilter(
+      Snapshot.Key key,
+      Selection selection,
+      TransactionResult result,
+      TransactionContext context,
+      TableMetadata metadata)
+      throws CrudException {
+    Optional<TransactionResult> ret;
+    boolean indexKeyFilteredOut = false;
+    if (!result.isCommitted()) {
+      // Lazy recovery
+      RecoveryExecutor.Result recoveryResult = executeRecovery(key, selection, result, context);
+
+      // After recovery (e.g., rollback), the index column value may have changed back to its
+      // original value, which might not match the queried index key. Filter out such results.
+      if (recoveryResult.rolledBack
+          && ScalarDbUtils.isSecondaryIndexSpecified(selection, metadata)) {
+        Optional<TransactionResult> unfiltered = recoveryResult.recoveredResult;
+        ret = unfiltered.filter(r -> resultMatchesIndexKey(selection, r));
+        if (unfiltered.isPresent() && !ret.isPresent()) {
+          indexKeyFilteredOut = true;
+        }
+      } else {
+        ret = recoveryResult.recoveredResult;
+      }
+    } else {
+      ret = Optional.of(result);
+    }
+
+    // Because we also get records whose before images match the conjunctions, we need to check if
+    // the current status of the records actually match the conjunctions.
+    if (!selection.getConjunctions().isEmpty()) {
+      ret =
+          ret.filter(
+              r ->
+                  ScalarDbUtils.columnsMatchAnyOfConjunctions(
+                      r.getColumns(), selection.getConjunctions()));
+    }
+
+    return new RecoveredResult(ret, indexKeyFilteredOut);
+  }
+
+  /**
+   * Executes lazy recovery for a single uncommitted record and registers the recovery's future in
+   * the transaction context so its completion can be awaited later. The future is registered
+   * unconditionally, regardless of whether the record was rolled back or forward. The recovery type
+   * is chosen from the isolation level and read-only mode: in READ_COMMITTED the committed
+   * (before-image) result is returned (and recovered too, unless the transaction is read-only),
+   * while in SNAPSHOT and SERIALIZABLE the record is recovered and the latest result is returned.
+   *
+   * <p>The before-index recovery path ({@link #checkAndRecoverBeforeIndexRecords}) deliberately
+   * does not use this method: it must force {@code RETURN_LATEST_RESULT_AND_RECOVER} regardless of
+   * isolation and must distinguish rolled-back records (which trigger a retry) from rolled-forward
+   * ones (which are registered for async completion).
+   *
+   * @param key the snapshot key of the record
+   * @param selection the original selection (Get or Scan) that read the record
+   * @param result the uncommitted storage result to recover
+   * @param context the current transaction context
+   * @return the recovery result (the recovered record and whether it was rolled back)
+   * @throws CrudException if recovery fails
+   */
   private RecoveryExecutor.Result executeRecovery(
       Snapshot.Key key, Selection selection, TransactionResult result, TransactionContext context)
       throws CrudException {
@@ -253,7 +480,10 @@ public class CrudHandler {
       recoveryType = RecoveryExecutor.RecoveryType.RETURN_LATEST_RESULT_AND_RECOVER;
     }
 
-    return recoveryExecutor.execute(key, selection, result, context.transactionId, recoveryType);
+    RecoveryExecutor.Result recoveryResult =
+        recoveryExecutor.execute(key, selection, result, context.transactionId, recoveryType);
+    context.recoveryResults.add(recoveryResult);
+    return recoveryResult;
   }
 
   public List<Result> scan(Scan scan, TransactionContext context) throws CrudException {
@@ -261,7 +491,9 @@ public class CrudHandler {
     TableMetadata metadata = txMetadata.getTableMetadata();
     LinkedHashMap<Snapshot.Key, TransactionResult> results =
         scanInternal(scan, context, txMetadata);
-    verifyNoOverlap(scan, results, context);
+    // The batch scan path exempts nothing: no write can be interleaved with it, so a key found in
+    // the write set here was necessarily written before the scan ran.
+    verifyNoOverlap(scan, results, Collections.emptySet(), context);
     return results.values().stream()
         .map(r -> new FilteredResult(r, scan.getProjections(), metadata, isIncludeMetadataEnabled))
         .collect(Collectors.toList());
@@ -287,8 +519,9 @@ public class CrudHandler {
         for (Result r : scanner) {
           TransactionResult result = new TransactionResult(r);
           Snapshot.Key key = new Snapshot.Key(scan, r, metadata);
+          // Not put into the read set yet: this attempt may be discarded below.
           Optional<TransactionResult> processedScanResult =
-              processScanResult(key, scan, result, context, metadata);
+              recoverAndFilter(key, scan, result, context, metadata).result;
           processedScanResult.ifPresent(res -> results.put(key, res));
 
           if (scan.getLimit() > 0 && results.size() >= scan.getLimit()) {
@@ -324,51 +557,13 @@ public class CrudHandler {
         continue;
       }
 
-      // Put the results in the snapshot
+      // Put the results in the snapshot. Only an accepted attempt's rows go into the read set, so a
+      // discarded attempt leaves no stale version there.
+      results.forEach((key, res) -> putIntoReadSetInSnapshot(key, Optional.of(res), context));
       putIntoScanSetInSnapshot(scan, results, context);
 
       return results;
     }
-  }
-
-  private Optional<TransactionResult> processScanResult(
-      Snapshot.Key key,
-      Scan scan,
-      TransactionResult result,
-      TransactionContext context,
-      TableMetadata metadata)
-      throws CrudException {
-    Optional<TransactionResult> ret;
-    if (!result.isCommitted()) {
-      // Lazy recovery
-      RecoveryExecutor.Result recoveryResult = executeRecovery(key, scan, result, context);
-      context.recoveryResults.add(recoveryResult);
-
-      // After recovery (e.g., rollback), the index column value may have changed back to its
-      // original value, which might not match the queried index key. Filter out such results.
-      if (recoveryResult.rolledBack && ScalarDbUtils.isSecondaryIndexSpecified(scan, metadata)) {
-        ret = recoveryResult.recoveredResult.filter(r -> resultMatchesIndexKey(scan, r));
-      } else {
-        ret = recoveryResult.recoveredResult;
-      }
-    } else {
-      ret = Optional.of(result);
-    }
-
-    // Because we also get records whose before images match the conjunctions, we need to check if
-    // the current status of the records actually match the conjunctions.
-    if (!scan.getConjunctions().isEmpty()) {
-      ret =
-          ret.filter(
-              r ->
-                  ScalarDbUtils.columnsMatchAnyOfConjunctions(
-                      r.getColumns(), scan.getConjunctions()));
-    }
-    if (ret.isPresent()) {
-      putIntoReadSetInSnapshot(key, ret, context);
-    }
-
-    return ret;
   }
 
   public TransactionCrudOperable.Scanner getScanner(Scan scan, TransactionContext context)
@@ -437,10 +632,35 @@ public class CrudHandler {
   }
 
   private void verifyNoOverlap(
-      Scan scan, Map<Snapshot.Key, TransactionResult> results, TransactionContext context) {
+      Scan scan,
+      Map<Snapshot.Key, TransactionResult> results,
+      @Nullable Set<Snapshot.Key> exemptKeys,
+      TransactionContext context) {
     if (isOverlapVerificationRequired(context)) {
-      context.snapshot.verifyNoOverlap(scan, results);
+      // Reaching here guarantees exemptKeys was allocated: both scanners allocate it under exactly
+      // this condition, and the flags it reads are final on the context, so the condition cannot
+      // have differed at construction time. A scanner that skips the allocation therefore never
+      // gets here. The batch scan path passes an empty set explicitly.
+      assert exemptKeys != null;
+
+      context.snapshot.verifyNoOverlap(scan, results, exemptKeys);
     }
+  }
+
+  /**
+   * Returns whether this transaction has not yet written or deleted the given key.
+   *
+   * <p>A scanner calls this at the moment it produces a record. If the key is still absent from
+   * both the write set and the delete set, any later write to it necessarily happened after the
+   * caller had already seen the record, which is safe and makes the key exempt from the overlap
+   * check at close time. A key that is already written or deleted here is never exempt, so the scan
+   * is still rejected for it. Union membership is monotonic (see {@link Snapshot#putIntoWriteSet}),
+   * which is what makes this membership test equivalent to comparing the order of the two
+   * operations.
+   */
+  private boolean isNotYetWrittenOrDeleted(Snapshot.Key key, TransactionContext context) {
+    return !context.snapshot.containsKeyInWriteSet(key)
+        && !context.snapshot.containsKeyInDeleteSet(key);
   }
 
   private boolean isOverlapVerificationRequired(TransactionContext context) {
@@ -505,7 +725,9 @@ public class CrudHandler {
       }
     }
 
-    // For each delete in the write set, if the record is not read yet, read the record
+    // For each delete in the write set, if the record is not read yet, read the record. This is
+    // unconditional, unlike the puts above, and ParticipantCommitHandler relies on it to leave the
+    // deletes out of the recovery of the records blocking the writes of a transaction
     for (Map.Entry<Snapshot.Key, Delete> entry : context.snapshot.getDeleteSet()) {
       Snapshot.Key key = entry.getKey();
       if (!context.snapshot.containsKeyInReadSet(key)) {
@@ -519,16 +741,6 @@ public class CrudHandler {
     if (!tasks.isEmpty()) {
       parallelExecutor.executeImplicitPreRead(tasks, context.transactionId);
     }
-  }
-
-  private Get createGet(Snapshot.Key key) {
-    GetBuilder.BuildableGet buildableGet =
-        Get.newBuilder()
-            .namespace(key.getNamespace())
-            .table(key.getTable())
-            .partitionKey(key.getPartitionKey());
-    key.getClusteringKey().ifPresent(buildableGet::clusteringKey);
-    return buildableGet.consistency(Consistency.LINEARIZABLE).build();
   }
 
   /**
@@ -587,6 +799,16 @@ public class CrudHandler {
       Throwable cause = e.getCause();
       if (cause instanceof CrudException) {
         throw (CrudException) cause;
+      }
+      if (cause instanceof RetriableExecutionException) {
+        // The recovery mutation faced a conflict that outlived the retries in RecoveryHandler. The
+        // record is left unrecovered, and a subsequent read recovers it, so the caller can resolve
+        // this by retrying the transaction. Report it as a conflict to say so.
+        throw new CrudConflictException(
+            CoreError.CONSENSUS_COMMIT_CONFLICT_OCCURRED_WHEN_RECOVERING_RECORDS.buildMessage(
+                cause.getMessage()),
+            cause,
+            transactionId);
       }
 
       throw new CrudException(
@@ -752,9 +974,11 @@ public class CrudHandler {
         TransactionResult result = new TransactionResult(r);
         if (!result.isCommitted()) {
           Snapshot.Key key = new Snapshot.Key(beforeIndexScan, r, metadata.getTableMetadata());
-          // Always use RETURN_LATEST_RESULT_AND_RECOVER regardless of isolation level because
-          // recovery must actually execute; otherwise, the PREPARED/DELETED record remains in
-          // storage and retrying would be useless
+          // This intentionally bypasses executeRecovery(): it always uses
+          // RETURN_LATEST_RESULT_AND_RECOVER regardless of isolation level (recovery must actually
+          // execute; otherwise the PREPARED/DELETED record remains in storage and retrying would be
+          // useless) and registers only rolled-forward futures below, treating rolled-back records
+          // as a retry signal instead.
           RecoveryExecutor.Result recoveryResult =
               recoveryExecutor.execute(
                   key,
@@ -810,6 +1034,12 @@ public class CrudHandler {
     private final Scanner scanner;
 
     @Nullable private final LinkedHashMap<Snapshot.Key, TransactionResult> results;
+
+    // The keys this scanner produced while they were still absent from the write set and the
+    // delete set. Writes to them happened after the caller saw the record, so they are exempt from
+    // the overlap check at close time.
+    @Nullable private final Set<Snapshot.Key> exemptKeys;
+
     private final AtomicInteger scanCount = new AtomicInteger();
     private final AtomicBoolean fullyScanned = new AtomicBoolean();
     private final AtomicBoolean closed = new AtomicBoolean();
@@ -831,6 +1061,11 @@ public class CrudHandler {
         // into the scan set
         results = null;
       }
+
+      // This gate is narrower than the one for `results` above, which also fires for validation and
+      // snapshot reads. Read-only and one-operation transactions never verify overlap, so they
+      // track nothing here.
+      exemptKeys = isOverlapVerificationRequired(context) ? new HashSet<>() : null;
     }
 
     @Override
@@ -852,9 +1087,20 @@ public class CrudHandler {
           TransactionResult result = new TransactionResult(r.get());
 
           Optional<TransactionResult> processedScanResult =
-              processScanResult(key, scan, result, context, metadata);
+              recoverAndFilter(key, scan, result, context, metadata).result;
           if (!processedScanResult.isPresent()) {
             continue;
+          }
+
+          // Put into the read set right away. Unlike scanInternal(), the scanner never retries, so
+          // every row put here is delivered to the caller.
+          putIntoReadSetInSnapshot(key, processedScanResult, context);
+
+          // Recorded only for rows that are actually delivered. Rows dropped by the conjunction
+          // filter or by lazy recovery above never reach the caller, so exempting them would let a
+          // later write to such a key escape the overlap check.
+          if (exemptKeys != null && isNotYetWrittenOrDeleted(key, context)) {
+            exemptKeys.add(key);
           }
 
           if (results != null) {
@@ -931,7 +1177,20 @@ public class CrudHandler {
         putIntoScannerSetInSnapshot(scan, results, context);
       }
 
-      verifyNoOverlap(scan, results, context);
+      verifyNoOverlap(scan, results, exemptKeys, context);
+    }
+
+    @Override
+    public void discard() {
+      if (closed.get()) {
+        return;
+      }
+
+      try {
+        closeScanner();
+      } catch (Exception e) {
+        logger.warn("Failed to discard the scanner. Transaction ID: {}", context.transactionId, e);
+      }
     }
 
     @Override
@@ -959,6 +1218,10 @@ public class CrudHandler {
     private final Iterator<Map.Entry<Snapshot.Key, TransactionResult>> resultsIterator;
 
     private final LinkedHashMap<Snapshot.Key, TransactionResult> results = new LinkedHashMap<>();
+
+    // See ConsensusCommitStorageScanner#exemptKeys
+    @Nullable private final Set<Snapshot.Key> exemptKeys;
+
     private boolean closed;
 
     public ConsensusCommitSnapshotScanner(
@@ -970,6 +1233,7 @@ public class CrudHandler {
       this.context = context;
       this.metadata = metadata;
       resultsIterator = resultsInSnapshot.entrySet().iterator();
+      exemptKeys = isOverlapVerificationRequired(context) ? new HashSet<>() : null;
     }
 
     @Override
@@ -979,6 +1243,11 @@ public class CrudHandler {
       }
 
       Map.Entry<Snapshot.Key, TransactionResult> entry = resultsIterator.next();
+
+      if (exemptKeys != null && isNotYetWrittenOrDeleted(entry.getKey(), context)) {
+        exemptKeys.add(entry.getKey());
+      }
+
       results.put(entry.getKey(), entry.getValue());
 
       return Optional.of(
@@ -1003,13 +1272,47 @@ public class CrudHandler {
 
     @Override
     public void close() {
+      if (closed) {
+        return;
+      }
+
       closed = true;
-      verifyNoOverlap(scan, results, context);
+      verifyNoOverlap(scan, results, exemptKeys, context);
+    }
+
+    @Override
+    public void discard() {
+      closed = true;
     }
 
     @Override
     public boolean isClosed() {
       return closed;
+    }
+  }
+
+  private static final class RecoveredResult {
+    final Optional<TransactionResult> result;
+    final boolean indexKeyFilteredOut;
+
+    RecoveredResult(Optional<TransactionResult> result, boolean indexKeyFilteredOut) {
+      this.result = result;
+      this.indexKeyFilteredOut = indexKeyFilteredOut;
+    }
+  }
+
+  private static final class IndexGetResolution {
+    final Optional<TransactionResult> result;
+    @Nullable final Snapshot.Key key;
+    final boolean indexKeyFilteredOut;
+
+    IndexGetResolution(
+        Optional<TransactionResult> result,
+        @Nullable Snapshot.Key key,
+        boolean indexKeyFilteredOut) {
+      this.result = result;
+      this.key = key;
+      this.indexKeyFilteredOut = indexKeyFilteredOut;
     }
   }
 }

@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -14,7 +15,6 @@ import static org.mockito.Mockito.when;
 import com.scalar.db.api.CrudOperable;
 import com.scalar.db.api.Delete;
 import com.scalar.db.api.DistributedTransaction;
-import com.scalar.db.api.DistributedTransactionManager;
 import com.scalar.db.api.Get;
 import com.scalar.db.api.Insert;
 import com.scalar.db.api.Mutation;
@@ -26,7 +26,6 @@ import com.scalar.db.api.TransactionCrudOperable;
 import com.scalar.db.api.TransactionManagerCrudOperable;
 import com.scalar.db.api.Update;
 import com.scalar.db.api.Upsert;
-import com.scalar.db.common.ActiveTransactionManagedDistributedTransactionManager;
 import com.scalar.db.common.ReadOnlyDistributedTransaction;
 import com.scalar.db.config.DatabaseConfig;
 import com.scalar.db.exception.storage.ExecutionException;
@@ -570,7 +569,200 @@ public class JdbcTransactionManagerTest {
 
   @Test
   public void
-      getScannerAndScannerClose_CommitConflictExceptionThrownByTransactionCommit_ShouldRollbackTransactionAndThrowCrudConflictException()
+      getScanner_IllegalArgumentExceptionThrownByTransactionGetScanner_ShouldRollbackTransactionAndThrowSameException()
+          throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    JdbcTransactionManager spied = spy(manager);
+    doReturn(transaction).when(spied).beginReadOnly();
+
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(NAMESPACE)
+            .table(TABLE)
+            .partitionKey(Key.ofText("p1", "val"))
+            .build();
+
+    IllegalArgumentException exception = new IllegalArgumentException("error");
+    when(transaction.getScanner(scan)).thenThrow(exception);
+
+    // Act Assert
+    assertThatThrownBy(() -> spied.getScanner(scan)).isSameAs(exception);
+
+    verify(transaction).rollback();
+    verify(transaction, never()).commit();
+  }
+
+  @Test
+  public void
+      getScannerAndScannerOne_RuntimeExceptionThrownByScannerOne_ShouldRollbackTransactionAndThrowSameException()
+          throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    JdbcTransactionManager spied = spy(manager);
+    doReturn(transaction).when(spied).beginReadOnly();
+
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(NAMESPACE)
+            .table(TABLE)
+            .partitionKey(Key.ofText("p1", "val"))
+            .build();
+
+    TransactionCrudOperable.Scanner scanner = mock(TransactionCrudOperable.Scanner.class);
+    when(transaction.getScanner(scan)).thenReturn(scanner);
+
+    RuntimeException exception = new RuntimeException("error");
+    when(scanner.one()).thenThrow(exception);
+
+    // Act Assert
+    TransactionManagerCrudOperable.Scanner actual = spied.getScanner(scan);
+    assertThatThrownBy(actual::one).isSameAs(exception);
+    actual.close();
+
+    verify(scanner).close();
+    verify(transaction).rollback();
+    verify(transaction, never()).commit();
+  }
+
+  @Test
+  public void
+      getScannerAndScannerAll_RuntimeExceptionThrownByScannerAll_ShouldRollbackTransactionAndThrowSameException()
+          throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    JdbcTransactionManager spied = spy(manager);
+    doReturn(transaction).when(spied).beginReadOnly();
+
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(NAMESPACE)
+            .table(TABLE)
+            .partitionKey(Key.ofText("p1", "val"))
+            .build();
+
+    TransactionCrudOperable.Scanner scanner = mock(TransactionCrudOperable.Scanner.class);
+    when(transaction.getScanner(scan)).thenReturn(scanner);
+
+    RuntimeException exception = new RuntimeException("error");
+    when(scanner.all()).thenThrow(exception);
+
+    // Act Assert
+    TransactionManagerCrudOperable.Scanner actual = spied.getScanner(scan);
+    assertThatThrownBy(actual::all).isSameAs(exception);
+    actual.close();
+
+    verify(scanner).close();
+    verify(transaction).rollback();
+    verify(transaction, never()).commit();
+  }
+
+  @Test
+  public void
+      getScannerAndScannerOne_RuntimeExceptionThrownByScannerOneAndScannerClose_ShouldRollbackTransactionAndThrowExceptionOfScannerOne()
+          throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    JdbcTransactionManager spied = spy(manager);
+    doReturn(transaction).when(spied).beginReadOnly();
+
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(NAMESPACE)
+            .table(TABLE)
+            .partitionKey(Key.ofText("p1", "val"))
+            .build();
+
+    TransactionCrudOperable.Scanner scanner = mock(TransactionCrudOperable.Scanner.class);
+    when(transaction.getScanner(scan)).thenReturn(scanner);
+
+    RuntimeException exception = new RuntimeException("error");
+    RuntimeException closeException = new RuntimeException("close error");
+    when(scanner.one()).thenThrow(exception);
+    doThrow(closeException).when(scanner).close();
+
+    // Act Assert
+    TransactionManagerCrudOperable.Scanner actual = spied.getScanner(scan);
+    assertThatThrownBy(actual::one).isSameAs(exception).hasSuppressedException(closeException);
+
+    verify(scanner).close();
+    verify(transaction).rollback();
+    verify(transaction, never()).commit();
+  }
+
+  @Test
+  public void
+      getScannerAndScannerAll_RuntimeExceptionThrownByScannerAllAndScannerClose_ShouldRollbackTransactionAndThrowExceptionOfScannerAll()
+          throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    JdbcTransactionManager spied = spy(manager);
+    doReturn(transaction).when(spied).beginReadOnly();
+
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(NAMESPACE)
+            .table(TABLE)
+            .partitionKey(Key.ofText("p1", "val"))
+            .build();
+
+    TransactionCrudOperable.Scanner scanner = mock(TransactionCrudOperable.Scanner.class);
+    when(transaction.getScanner(scan)).thenReturn(scanner);
+
+    RuntimeException exception = new RuntimeException("error");
+    RuntimeException closeException = new RuntimeException("close error");
+    when(scanner.all()).thenThrow(exception);
+    doThrow(closeException).when(scanner).close();
+
+    // Act Assert
+    TransactionManagerCrudOperable.Scanner actual = spied.getScanner(scan);
+    assertThatThrownBy(actual::all).isSameAs(exception).hasSuppressedException(closeException);
+
+    verify(scanner).close();
+    verify(transaction).rollback();
+    verify(transaction, never()).commit();
+  }
+
+  @Test
+  public void
+      getScannerAndScannerClose_RuntimeExceptionThrownByScannerClose_ShouldRollbackTransactionAndThrowSameException()
+          throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = mock(DistributedTransaction.class);
+
+    JdbcTransactionManager spied = spy(manager);
+    doReturn(transaction).when(spied).beginReadOnly();
+
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(NAMESPACE)
+            .table(TABLE)
+            .partitionKey(Key.ofText("p1", "val"))
+            .build();
+
+    TransactionCrudOperable.Scanner scanner = mock(TransactionCrudOperable.Scanner.class);
+    when(transaction.getScanner(scan)).thenReturn(scanner);
+
+    RuntimeException exception = new RuntimeException("error");
+    doThrow(exception).when(scanner).close();
+
+    // Act Assert
+    TransactionManagerCrudOperable.Scanner actual = spied.getScanner(scan);
+    assertThatThrownBy(actual::close).isSameAs(exception);
+
+    verify(scanner).close();
+    verify(transaction).rollback();
+    verify(transaction, never()).commit();
+  }
+
+  @Test
+  public void
+      getScannerAndScannerClose_CommitConflictExceptionThrownByTransactionCommit_ShouldThrowCrudConflictExceptionWithoutRollingBack()
           throws TransactionException {
     // Arrange
     DistributedTransaction transaction = mock(DistributedTransaction.class);
@@ -595,7 +787,7 @@ public class JdbcTransactionManagerTest {
 
     verify(spied).beginReadOnly();
     verify(scanner).close();
-    verify(transaction).rollback();
+    verify(transaction, never()).rollback();
   }
 
   @Test
@@ -629,7 +821,7 @@ public class JdbcTransactionManagerTest {
 
   @Test
   public void
-      getScannerAndScannerClose_CommitExceptionThrownByTransactionCommit_ShouldRollbackTransactionAndThrowCrudException()
+      getScannerAndScannerClose_CommitExceptionThrownByTransactionCommit_ShouldThrowCrudExceptionWithoutRollingBack()
           throws TransactionException {
     // Arrange
     DistributedTransaction transaction = mock(DistributedTransaction.class);
@@ -654,7 +846,7 @@ public class JdbcTransactionManagerTest {
 
     verify(spied).beginReadOnly();
     verify(scanner).close();
-    verify(transaction).rollback();
+    verify(transaction, never()).rollback();
   }
 
   @Test
@@ -933,228 +1125,6 @@ public class JdbcTransactionManagerTest {
   }
 
   @Test
-  public void begin_CalledTwiceWithSameTxId_ThrowTransactionException()
-      throws TransactionException {
-    // Arrange
-    DistributedTransactionManager manager =
-        new ActiveTransactionManagedDistributedTransactionManager(this.manager, -1);
-
-    // Act Assert
-    manager.begin(ANY_ID);
-    assertThatThrownBy(() -> manager.begin(ANY_ID)).isInstanceOf(TransactionException.class);
-  }
-
-  @Test
-  public void start_CalledTwiceWithSameTxId_ThrowTransactionException()
-      throws TransactionException {
-    // Arrange
-    DistributedTransactionManager manager =
-        new ActiveTransactionManagedDistributedTransactionManager(this.manager, -1);
-
-    // Act Assert
-    manager.start(ANY_ID);
-    assertThatThrownBy(() -> manager.start(ANY_ID)).isInstanceOf(TransactionException.class);
-  }
-
-  @Test
-  public void resume_CalledWithBegin_ReturnSameTransactionObject() throws TransactionException {
-    // Arrange
-    DistributedTransactionManager manager =
-        new ActiveTransactionManagedDistributedTransactionManager(this.manager, -1);
-
-    DistributedTransaction transaction1 = manager.begin(ANY_ID);
-
-    // Act
-    DistributedTransaction transaction2 = manager.resume(ANY_ID);
-
-    // Assert
-    assertThat(transaction1).isEqualTo(transaction2);
-  }
-
-  @Test
-  public void resume_CalledWithoutBegin_ThrowTransactionNotFoundException() {
-    // Arrange
-    DistributedTransactionManager manager =
-        new ActiveTransactionManagedDistributedTransactionManager(this.manager, -1);
-
-    // Act Assert
-    assertThatThrownBy(() -> manager.resume(ANY_ID))
-        .isInstanceOf(TransactionNotFoundException.class);
-  }
-
-  @Test
-  public void resume_CalledWithBeginAndCommit_ThrowTransactionNotFoundException()
-      throws TransactionException {
-    // Arrange
-    DistributedTransactionManager manager =
-        new ActiveTransactionManagedDistributedTransactionManager(this.manager, -1);
-
-    DistributedTransaction transaction = manager.begin(ANY_ID);
-    transaction.commit();
-
-    // Act Assert
-    assertThatThrownBy(() -> manager.resume(ANY_ID))
-        .isInstanceOf(TransactionNotFoundException.class);
-  }
-
-  @Test
-  public void resume_CalledWithBeginAndCommit_CommitExceptionThrown_ReturnSameTransactionObject()
-      throws TransactionException, SQLException {
-    // Arrange
-    DistributedTransactionManager manager =
-        new ActiveTransactionManagedDistributedTransactionManager(this.manager, -1);
-
-    doThrow(SQLException.class).when(connection).commit();
-
-    DistributedTransaction transaction1 = manager.begin(ANY_ID);
-    try {
-      transaction1.commit();
-    } catch (CommitException ignored) {
-      // expected
-    }
-
-    // Act
-    DistributedTransaction transaction2 = manager.resume(ANY_ID);
-
-    // Assert
-    assertThat(transaction1).isEqualTo(transaction2);
-  }
-
-  @Test
-  public void resume_CalledWithBeginAndRollback_ThrowTransactionNotFoundException()
-      throws TransactionException {
-    // Arrange
-    DistributedTransactionManager manager =
-        new ActiveTransactionManagedDistributedTransactionManager(this.manager, -1);
-
-    DistributedTransaction transaction = manager.begin(ANY_ID);
-    transaction.rollback();
-
-    // Act Assert
-    assertThatThrownBy(() -> manager.resume(ANY_ID))
-        .isInstanceOf(TransactionNotFoundException.class);
-  }
-
-  @Test
-  public void
-      resume_CalledWithBeginAndRollback_RollbackExceptionThrown_ThrowTransactionNotFoundException()
-          throws TransactionException, SQLException {
-    // Arrange
-    DistributedTransactionManager manager =
-        new ActiveTransactionManagedDistributedTransactionManager(this.manager, -1);
-
-    doThrow(SQLException.class).when(connection).rollback();
-
-    DistributedTransaction transaction1 = manager.begin(ANY_ID);
-    try {
-      transaction1.rollback();
-    } catch (RollbackException ignored) {
-      // expected
-    }
-
-    // Act Assert
-    assertThatThrownBy(() -> manager.resume(ANY_ID))
-        .isInstanceOf(TransactionNotFoundException.class);
-  }
-
-  @Test
-  public void join_CalledWithBegin_ReturnSameTransactionObject() throws TransactionException {
-    // Arrange
-    DistributedTransactionManager manager =
-        new ActiveTransactionManagedDistributedTransactionManager(this.manager, -1);
-
-    DistributedTransaction transaction1 = manager.begin(ANY_ID);
-
-    // Act
-    DistributedTransaction transaction2 = manager.join(ANY_ID);
-
-    // Assert
-    assertThat(transaction1).isEqualTo(transaction2);
-  }
-
-  @Test
-  public void join_CalledWithoutBegin_ThrowTransactionNotFoundException() {
-    // Arrange
-    DistributedTransactionManager manager =
-        new ActiveTransactionManagedDistributedTransactionManager(this.manager, -1);
-
-    // Act Assert
-    assertThatThrownBy(() -> manager.join(ANY_ID)).isInstanceOf(TransactionNotFoundException.class);
-  }
-
-  @Test
-  public void join_CalledWithBeginAndCommit_ThrowTransactionNotFoundException()
-      throws TransactionException {
-    // Arrange
-    DistributedTransactionManager manager =
-        new ActiveTransactionManagedDistributedTransactionManager(this.manager, -1);
-
-    DistributedTransaction transaction = manager.begin(ANY_ID);
-    transaction.commit();
-
-    // Act Assert
-    assertThatThrownBy(() -> manager.join(ANY_ID)).isInstanceOf(TransactionNotFoundException.class);
-  }
-
-  @Test
-  public void join_CalledWithBeginAndCommit_CommitExceptionThrown_ReturnSameTransactionObject()
-      throws TransactionException, SQLException {
-    // Arrange
-    DistributedTransactionManager manager =
-        new ActiveTransactionManagedDistributedTransactionManager(this.manager, -1);
-
-    doThrow(SQLException.class).when(connection).commit();
-
-    DistributedTransaction transaction1 = manager.begin(ANY_ID);
-    try {
-      transaction1.commit();
-    } catch (CommitException ignored) {
-      // expected
-    }
-
-    // Act
-    DistributedTransaction transaction2 = manager.join(ANY_ID);
-
-    // Assert
-    assertThat(transaction1).isEqualTo(transaction2);
-  }
-
-  @Test
-  public void join_CalledWithBeginAndRollback_ThrowTransactionNotFoundException()
-      throws TransactionException {
-    // Arrange
-    DistributedTransactionManager manager =
-        new ActiveTransactionManagedDistributedTransactionManager(this.manager, -1);
-
-    DistributedTransaction transaction = manager.begin(ANY_ID);
-    transaction.rollback();
-
-    // Act Assert
-    assertThatThrownBy(() -> manager.join(ANY_ID)).isInstanceOf(TransactionNotFoundException.class);
-  }
-
-  @Test
-  public void
-      join_CalledWithBeginAndRollback_RollbackExceptionThrown_ThrowTransactionNotFoundException()
-          throws TransactionException, SQLException {
-    // Arrange
-    DistributedTransactionManager manager =
-        new ActiveTransactionManagedDistributedTransactionManager(this.manager, -1);
-
-    doThrow(SQLException.class).when(connection).rollback();
-
-    DistributedTransaction transaction1 = manager.begin(ANY_ID);
-    try {
-      transaction1.rollback();
-    } catch (RollbackException ignored) {
-      // expected
-    }
-
-    // Act Assert
-    assertThatThrownBy(() -> manager.join(ANY_ID)).isInstanceOf(TransactionNotFoundException.class);
-  }
-
-  @Test
   public void get_ShouldGet() throws TransactionException {
     // Arrange
     DistributedTransaction transaction = mock(DistributedTransaction.class);
@@ -1234,6 +1204,48 @@ public class JdbcTransactionManagerTest {
 
   @Test
   public void
+      get_IllegalArgumentExceptionThrownByJdbcCrudServiceGet_ShouldRollbackAndCloseConnectionAndThrowSameException()
+          throws Exception {
+    // Arrange
+    Get get =
+        Get.newBuilder().namespace("ns").table("tbl").partitionKey(Key.ofInt("pk", 0)).build();
+    IllegalArgumentException exception = new IllegalArgumentException("error");
+    when(jdbcCrudService.get(any(), any())).thenThrow(exception);
+
+    // Act Assert
+    assertThatThrownBy(() -> manager.get(get)).isSameAs(exception);
+
+    verify(connection).rollback();
+    verify(connection).close();
+    verify(connection, never()).commit();
+  }
+
+  @Test
+  public void
+      mutate_IllegalArgumentExceptionThrownByJdbcCrudServicePut_ShouldRollbackAndCloseConnectionAndThrowSameException()
+          throws Exception {
+    // Arrange
+    Insert insert =
+        Insert.newBuilder()
+            .namespace("ns")
+            .table("tbl")
+            .partitionKey(Key.ofInt("pk", 0))
+            .intValue("col", 0)
+            .build();
+    IllegalArgumentException exception = new IllegalArgumentException("error");
+    when(jdbcCrudService.put(any(), any())).thenReturn(true).thenThrow(exception);
+
+    // Act Assert
+    assertThatThrownBy(() -> manager.mutate(Arrays.asList(insert, insert))).isSameAs(exception);
+
+    verify(jdbcCrudService, times(2)).put(any(), any());
+    verify(connection).rollback();
+    verify(connection).close();
+    verify(connection, never()).commit();
+  }
+
+  @Test
+  public void
       get_CommitConflictExceptionThrownByTransactionCommit_ShouldThrowCrudConflictException()
           throws TransactionException {
     // Arrange
@@ -1251,7 +1263,7 @@ public class JdbcTransactionManagerTest {
 
     verify(spied).beginReadOnly();
     verify(transaction).get(get);
-    verify(transaction).rollback();
+    verify(transaction, never()).rollback();
   }
 
   @Test
@@ -1274,6 +1286,7 @@ public class JdbcTransactionManagerTest {
     verify(spied).beginReadOnly();
     verify(transaction).get(get);
     verify(transaction).commit();
+    verify(transaction, never()).rollback();
   }
 
   @Test
@@ -1295,6 +1308,7 @@ public class JdbcTransactionManagerTest {
     verify(spied).beginReadOnly();
     verify(transaction).get(get);
     verify(transaction).commit();
+    verify(transaction, never()).rollback();
   }
 
   @Test
@@ -1588,5 +1602,23 @@ public class JdbcTransactionManagerTest {
     verify(transaction).batch(operations);
     verify(transaction).commit();
     assertThat(actual).isEqualTo(batchResults);
+  }
+
+  @Test
+  public void finishTransaction_ShouldThrowUnsupportedOperationException() {
+    // Act + Assert
+    assertThatThrownBy(() -> manager.finishTransaction(ANY_ID))
+        .isInstanceOf(UnsupportedOperationException.class)
+        .hasMessageStartingWith("DB-CORE-10289:");
+  }
+
+  @Test
+  public void recoverRecord_ShouldThrowUnsupportedOperationException() {
+    // Act + Assert
+    assertThatThrownBy(
+            () ->
+                manager.recoverRecord("ns", "tbl", Key.ofText("pk", "pv"), Key.ofText("ck", "cv")))
+        .isInstanceOf(UnsupportedOperationException.class)
+        .hasMessageStartingWith("DB-CORE-10291:");
   }
 }

@@ -30,6 +30,7 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterAll;
@@ -80,16 +81,24 @@ public abstract class DistributedStorageMultipleClusteringKeyScanIntegrationTest
   public void beforeAll() throws Exception {
     initialize(TEST_NAME);
     StorageFactory factory = StorageFactory.create(getProperties(TEST_NAME));
-    admin = factory.getStorageAdmin();
+    admin = createStorageAdmin(factory);
     namespaceBaseName = getNamespaceBaseName();
     clusteringKeyTypes = getClusteringKeyTypes();
     executorService = Executors.newFixedThreadPool(getThreadNum());
     createTables();
-    storage = factory.getStorage();
+    storage = createStorage(factory);
     seed = System.currentTimeMillis();
     System.out.println(
         "The seed used in the multiple clustering key scan integration test is " + seed);
     random = ThreadLocal.withInitial(Random::new);
+  }
+
+  protected DistributedStorageAdmin createStorageAdmin(StorageFactory factory) {
+    return factory.getStorageAdmin();
+  }
+
+  protected DistributedStorage createStorage(StorageFactory factory) {
+    return factory.getStorage();
   }
 
   protected void initialize(String testName) throws Exception {}
@@ -248,7 +257,7 @@ public abstract class DistributedStorageMultipleClusteringKeyScanIntegrationTest
     executeDdls(testCallables.subList(testCallables.size() - 1, testCallables.size()));
   }
 
-  private void truncateTable(
+  protected void truncateTable(
       DataType firstClusteringKeyType,
       Order firstClusteringOrder,
       DataType secondClusteringKeyType,
@@ -1650,24 +1659,25 @@ public abstract class DistributedStorageMultipleClusteringKeyScanIntegrationTest
     } else {
       Set<Column<?>> valueSet = new HashSet<>();
 
-      // Add min and max first clustering key values
-      Arrays.asList(
-              getColumnWithMinValue(FIRST_CLUSTERING_KEY, firstClusteringKeyType),
-              getColumnWithMaxValue(FIRST_CLUSTERING_KEY, firstClusteringKeyType))
-          .forEach(
-              firstClusteringKeyValue -> {
-                valueSet.add(firstClusteringKeyValue);
-                prepareRecords(
-                    firstClusteringKeyType,
-                    firstClusteringOrder,
-                    firstClusteringKeyValue,
-                    secondClusteringKeyType,
-                    secondClusteringOrder,
-                    puts,
-                    ret);
-              });
+      List<Column<?>> fixedValues = new ArrayList<>();
+      fixedValues.add(getColumnWithMinValue(FIRST_CLUSTERING_KEY, firstClusteringKeyType));
+      fixedValues.add(getColumnWithMaxValue(FIRST_CLUSTERING_KEY, firstClusteringKeyType));
+      fixedValues.addAll(
+          getColumnsDistinguishingCodePointOrder(FIRST_CLUSTERING_KEY, firstClusteringKeyType));
+      fixedValues.forEach(
+          firstClusteringKeyValue -> {
+            valueSet.add(firstClusteringKeyValue);
+            prepareRecords(
+                firstClusteringKeyType,
+                firstClusteringOrder,
+                firstClusteringKeyValue,
+                secondClusteringKeyType,
+                secondClusteringOrder,
+                puts,
+                ret);
+          });
 
-      IntStream.range(0, FIRST_CLUSTERING_KEY_NUM - 2)
+      IntStream.range(0, FIRST_CLUSTERING_KEY_NUM - fixedValues.size())
           .forEach(
               i -> {
                 Column<?> firstClusteringKeyValue;
@@ -1691,17 +1701,7 @@ public abstract class DistributedStorageMultipleClusteringKeyScanIntegrationTest
               });
     }
     try {
-      List<Put> buffer = new ArrayList<>();
-      for (Put put : puts) {
-        buffer.add(put);
-        if (buffer.size() == 20) {
-          storage.mutate(buffer);
-          buffer.clear();
-        }
-      }
-      if (!buffer.isEmpty()) {
-        storage.mutate(buffer);
-      }
+      storage.mutate(puts);
     } catch (ExecutionException e) {
       throw new ExecutionException("Put data to database failed", e);
     }
@@ -1734,25 +1734,26 @@ public abstract class DistributedStorageMultipleClusteringKeyScanIntegrationTest
     } else {
       Set<Column<?>> valueSet = new HashSet<>();
 
-      // min and max second clustering key values
-      Arrays.asList(
-              getColumnWithMinValue(SECOND_CLUSTERING_KEY, secondClusteringKeyType),
-              getColumnWithMaxValue(SECOND_CLUSTERING_KEY, secondClusteringKeyType))
-          .forEach(
-              secondClusteringKeyValue -> {
-                ret.add(new ClusteringKey(firstClusteringKeyValue, secondClusteringKeyValue));
-                puts.add(
-                    preparePut(
-                        firstClusteringKeyType,
-                        firstClusteringOrder,
-                        firstClusteringKeyValue,
-                        secondClusteringKeyType,
-                        secondClusteringOrder,
-                        secondClusteringKeyValue));
-                valueSet.add(secondClusteringKeyValue);
-              });
+      List<Column<?>> fixedValues = new ArrayList<>();
+      fixedValues.add(getColumnWithMinValue(SECOND_CLUSTERING_KEY, secondClusteringKeyType));
+      fixedValues.add(getColumnWithMaxValue(SECOND_CLUSTERING_KEY, secondClusteringKeyType));
+      fixedValues.addAll(
+          getColumnsDistinguishingCodePointOrder(SECOND_CLUSTERING_KEY, secondClusteringKeyType));
+      fixedValues.forEach(
+          secondClusteringKeyValue -> {
+            ret.add(new ClusteringKey(firstClusteringKeyValue, secondClusteringKeyValue));
+            puts.add(
+                preparePut(
+                    firstClusteringKeyType,
+                    firstClusteringOrder,
+                    firstClusteringKeyValue,
+                    secondClusteringKeyType,
+                    secondClusteringOrder,
+                    secondClusteringKeyValue));
+            valueSet.add(secondClusteringKeyValue);
+          });
 
-      for (int i = 0; i < SECOND_CLUSTERING_KEY_NUM - 2; i++) {
+      for (int i = 0; i < SECOND_CLUSTERING_KEY_NUM - fixedValues.size(); i++) {
         Column<?> secondClusteringKeyValue;
         while (true) {
           secondClusteringKeyValue =
@@ -1853,6 +1854,11 @@ public abstract class DistributedStorageMultipleClusteringKeyScanIntegrationTest
 
   protected Column<?> getColumnWithMaxValue(String columnName, DataType dataType) {
     return TestUtils.getColumnWithMaxValue(columnName, dataType);
+  }
+
+  protected List<Column<?>> getColumnsDistinguishingCodePointOrder(
+      String columnName, DataType dataType) {
+    return TestUtils.getColumnsDistinguishingCodePointOrder(columnName, dataType);
   }
 
   private List<Result> scanAll(Scan scan) throws ExecutionException, IOException {
@@ -1990,23 +1996,20 @@ public abstract class DistributedStorageMultipleClusteringKeyScanIntegrationTest
 
   private Comparator<ClusteringKey> getClusteringKeyComparator(
       Order firstClusteringOrder, Order secondClusteringOrder) {
+    Comparator<Column<?>> storageOrder = TestUtils::compareInStorageOrder;
     return (l, r) -> {
       ComparisonChain chain =
           ComparisonChain.start()
               .compare(
                   l.first,
                   r.first,
-                  firstClusteringOrder == Order.ASC
-                      ? com.google.common.collect.Ordering.natural()
-                      : com.google.common.collect.Ordering.natural().reverse());
+                  firstClusteringOrder == Order.ASC ? storageOrder : storageOrder.reversed());
       if (l.second != null && r.second != null) {
         chain =
             chain.compare(
                 l.second,
                 r.second,
-                secondClusteringOrder == Order.ASC
-                    ? com.google.common.collect.Ordering.natural()
-                    : com.google.common.collect.Ordering.natural().reverse());
+                secondClusteringOrder == Order.ASC ? storageOrder : storageOrder.reversed());
       }
       return chain.result();
     };
@@ -2093,9 +2096,35 @@ public abstract class DistributedStorageMultipleClusteringKeyScanIntegrationTest
 
   private void executeInParallel(List<Callable<Void>> testCallables)
       throws InterruptedException, java.util.concurrent.ExecutionException {
-    List<Future<Void>> futures = executorService.invokeAll(testCallables);
+    int total = testCallables.size();
+    AtomicInteger completed = new AtomicInteger(0);
+    AtomicInteger lastLoggedPercent = new AtomicInteger(-1);
+
+    List<Callable<Void>> tracked = new ArrayList<>(total);
+    for (Callable<Void> callable : testCallables) {
+      tracked.add(
+          () -> {
+            Void result = callable.call();
+            logProgress(completed, total, lastLoggedPercent);
+            return result;
+          });
+    }
+
+    List<Future<Void>> futures = executorService.invokeAll(tracked);
     for (Future<Void> future : futures) {
       future.get();
+    }
+  }
+
+  private static void logProgress(
+      AtomicInteger completed, int total, AtomicInteger lastLoggedPercent) {
+    // Log for every 10% completed
+    int done = completed.incrementAndGet();
+    int percent = done * 100 / total;
+    int lastLogged = lastLoggedPercent.get();
+    if (percent / 10 > lastLogged / 10) {
+      lastLoggedPercent.set(percent);
+      logger.info("Progress: {}% ({}/{})", percent, done, total);
     }
   }
 
@@ -2134,9 +2163,10 @@ public abstract class DistributedStorageMultipleClusteringKeyScanIntegrationTest
 
     @Override
     public int compareTo(ClusteringKey o) {
-      ComparisonChain chain = ComparisonChain.start().compare(first, o.first);
+      ComparisonChain chain =
+          ComparisonChain.start().compare(first, o.first, TestUtils::compareInStorageOrder);
       if (second != null && o.second != null) {
-        chain = chain.compare(second, o.second);
+        chain = chain.compare(second, o.second, TestUtils::compareInStorageOrder);
       }
       return chain.result();
     }

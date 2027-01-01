@@ -1,6 +1,7 @@
 package com.scalar.db.storage.jdbc;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import com.scalar.db.api.DistributedStorageAdminImportTableIntegrationTestBase;
 import com.scalar.db.api.TableMetadata;
@@ -11,6 +12,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Properties;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledIf;
 import org.junit.jupiter.api.condition.EnabledIf;
@@ -27,10 +29,13 @@ public class JdbcAdminImportTableIntegrationTest
   @Override
   protected Properties getProperties(String testName) {
     Properties properties = JdbcEnv.getProperties(testName);
-    testUtils = new JdbcAdminImportTestUtils(properties);
-    return JdbcEnv.getProperties(testName);
+    if (testUtils == null) {
+      testUtils = new JdbcAdminImportTestUtils(properties);
+    }
+    return properties;
   }
 
+  @AfterAll
   @Override
   public void afterAll() {
     try {
@@ -89,8 +94,18 @@ public class JdbcAdminImportTableIntegrationTest
   }
 
   @SuppressWarnings("unused")
+  private boolean isMysql() {
+    return JdbcEnv.isMysql();
+  }
+
+  @SuppressWarnings("unused")
   private boolean isTidb() {
     return testUtils.isTidb();
+  }
+
+  @SuppressWarnings("unused")
+  private boolean isSpanner() {
+    return JdbcEnv.isSpanner();
   }
 
   @SuppressWarnings("unused")
@@ -99,12 +114,13 @@ public class JdbcAdminImportTableIntegrationTest
         || JdbcEnv.isSqlServer()
         || JdbcEnv.isOracle()
         || JdbcEnv.isSqlite()
-        || isTidb();
+        || isTidb()
+        || JdbcEnv.isSpanner();
   }
 
   @SuppressWarnings("unused")
   private boolean isWideningColumnTypeConversionNotFullySupported() {
-    return JdbcEnv.isOracle() || JdbcEnv.isSqlite();
+    return JdbcEnv.isOracle() || JdbcEnv.isSqlite() || JdbcEnv.isSpanner();
   }
 
   @Test
@@ -115,11 +131,62 @@ public class JdbcAdminImportTableIntegrationTest
   }
 
   @Test
+  @DisabledIf("isImportOfNonBinaryTextColumnNotTestable")
+  public void importTable_TextColumnWithNonBinaryCollation_ShouldSucceed() throws Exception {
+    // Arrange
+    String table = "non_binary_text_table";
+    testUtils.createTableWithNonBinaryTextColumn(getNamespace(), table);
+    TableMetadata expected =
+        TableMetadata.newBuilder()
+            .addColumn("pk", DataType.TEXT)
+            .addColumn("c", DataType.TEXT)
+            .addPartitionKey("pk")
+            .build();
+
+    try {
+      // Act
+      Throwable thrown =
+          catchThrowable(() -> admin.importTable(getNamespace(), table, Collections.emptyMap()));
+
+      // Assert
+      assertThat(thrown).isNull();
+      assertThat(admin.getTableMetadata(getNamespace(), table)).isEqualTo(expected);
+    } finally {
+      admin.dropTable(getNamespace(), table);
+    }
+  }
+
+  @SuppressWarnings("unused")
+  private boolean isImportOfNonBinaryTextColumnNotTestable() {
+    return JdbcEnv.isSqlite() || JdbcEnv.isSpanner();
+  }
+
+  @Test
   @Override
   @EnabledIf("isSqlite")
   public void importTable_ForUnsupportedDatabase_ShouldThrowUnsupportedOperationException()
       throws ExecutionException {
     super.importTable_ForUnsupportedDatabase_ShouldThrowUnsupportedOperationException();
+  }
+
+  @Test
+  @EnabledIf("isMysql")
+  public void importTable_Mysql_ForTableWithOnUpdateColumn_ShouldImportProperly() throws Exception {
+    // Arrange
+    TestData testData = testUtils.createExistingMysqlTableWithOnUpdateColumn(getNamespace());
+    testDataList.add(testData);
+
+    // Act
+    admin.importTable(
+        getNamespace(),
+        testData.getTableName(),
+        Collections.emptyMap(),
+        testData.getOverrideColumnsType());
+
+    // Assert
+    assertThat(admin.tableExists(getNamespace(), testData.getTableName())).isTrue();
+    assertThat(admin.getTableMetadata(getNamespace(), testData.getTableName()))
+        .isEqualTo(testData.getTableMetadata());
   }
 
   @Test
@@ -156,7 +223,7 @@ public class JdbcAdminImportTableIntegrationTest
         for (String column : metadata.getColumnNames()) {
           if (!metadata.getPartitionKeyNames().contains(column)
               && !metadata.getClusteringKeyNames().contains(column)) {
-            if (Objects.equals(column, "col16")) {
+            if (Objects.equals(column, "col12")) {
               // Conversion from IMAGE to VARCHAR(8000) is not supported in SQL Server engine
               continue;
             }
@@ -170,7 +237,7 @@ public class JdbcAdminImportTableIntegrationTest
         for (String column : metadata.getColumnNames()) {
           if (!metadata.getPartitionKeyNames().contains(column)
               && !metadata.getClusteringKeyNames().contains(column)) {
-            if (Objects.equals(column, "col16")) {
+            if (Objects.equals(column, "col12")) {
               continue;
             }
             assertThat(newMetadata.getColumnDataType(column)).isEqualTo(DataType.TEXT);
@@ -267,6 +334,54 @@ public class JdbcAdminImportTableIntegrationTest
           if (!metadata.getPartitionKeyNames().contains(column)
               && !metadata.getClusteringKeyNames().contains(column)) {
             if (metadata.getColumnDataType(column).equals(DataType.BLOB)) {
+              continue;
+            }
+            assertThat(newMetadata.getColumnDataType(column)).isEqualTo(DataType.TEXT);
+          }
+        }
+      }
+    }
+  }
+
+  @Test
+  @EnabledIf("isSpanner")
+  public void
+      alterColumnType_Spanner_AlterColumnTypeFromEachExistingDataTypeToText_ForImportedTable_ShouldAlterColumnTypesCorrectly()
+          throws Exception {
+    // Arrange
+    testDataList.addAll(createExistingDatabaseWithAllDataTypes());
+    for (TestData testData : testDataList) {
+      if (testData.isImportableTable()) {
+        admin.importTable(
+            getNamespace(),
+            testData.getTableName(),
+            Collections.emptyMap(),
+            testData.getOverrideColumnsType());
+      }
+    }
+
+    for (TestData testData : testDataList) {
+      if (testData.isImportableTable()) {
+        // Act
+        TableMetadata metadata = testData.getTableMetadata();
+        for (String column : metadata.getColumnNames()) {
+          if (!metadata.getPartitionKeyNames().contains(column)
+              && !metadata.getClusteringKeyNames().contains(column)) {
+            if (!metadata.getColumnDataType(column).equals(DataType.BLOB)) {
+              // For Spanner, only BLOB to TEXT alteration is supported
+              continue;
+            }
+            admin.alterColumnType(getNamespace(), testData.getTableName(), column, DataType.TEXT);
+          }
+        }
+
+        // Assert
+        TableMetadata newMetadata = admin.getTableMetadata(getNamespace(), testData.getTableName());
+        assertThat(newMetadata).isNotNull();
+        for (String column : metadata.getColumnNames()) {
+          if (!metadata.getPartitionKeyNames().contains(column)
+              && !metadata.getClusteringKeyNames().contains(column)) {
+            if (!metadata.getColumnDataType(column).equals(DataType.BLOB)) {
               continue;
             }
             assertThat(newMetadata.getColumnDataType(column)).isEqualTo(DataType.TEXT);

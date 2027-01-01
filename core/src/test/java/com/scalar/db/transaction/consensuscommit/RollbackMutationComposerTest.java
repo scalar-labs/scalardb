@@ -13,15 +13,14 @@ import static com.scalar.db.transaction.consensuscommit.Attribute.STATE;
 import static com.scalar.db.transaction.consensuscommit.Attribute.VERSION;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableMap;
 import com.scalar.db.api.ConditionBuilder;
 import com.scalar.db.api.Consistency;
 import com.scalar.db.api.Delete;
-import com.scalar.db.api.DistributedStorage;
 import com.scalar.db.api.Get;
+import com.scalar.db.api.Mutation;
 import com.scalar.db.api.Put;
 import com.scalar.db.api.PutBuilder;
 import com.scalar.db.api.Scan;
@@ -51,9 +50,11 @@ import java.time.LocalTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
+import javax.annotation.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
@@ -113,28 +114,29 @@ public class RollbackMutationComposerTest {
   private static final Instant ANY_TIMESTAMPTZ_3 =
       LocalDateTime.of(2022, 1, 1, 14, 0, 0).toInstant(ZoneOffset.UTC);
 
+  private static final TableMetadata DATA_TABLE_METADATA =
+      TableMetadata.newBuilder()
+          .addColumn(ANY_NAME_1, DataType.TEXT)
+          .addColumn(ANY_NAME_2, DataType.TEXT)
+          .addColumn(ANY_NAME_3, DataType.INT)
+          .addColumn(ANY_NAME_4, DataType.BOOLEAN)
+          .addColumn(ANY_NAME_5, DataType.BIGINT)
+          .addColumn(ANY_NAME_6, DataType.FLOAT)
+          .addColumn(ANY_NAME_7, DataType.DOUBLE)
+          .addColumn(ANY_NAME_8, DataType.TEXT)
+          .addColumn(ANY_NAME_9, DataType.BLOB)
+          .addColumn(ANY_NAME_10, DataType.DATE)
+          .addColumn(ANY_NAME_11, DataType.TIME)
+          .addColumn(ANY_NAME_12, DataType.TIMESTAMP)
+          .addColumn(ANY_NAME_13, DataType.TIMESTAMPTZ)
+          .addPartitionKey(ANY_NAME_1)
+          .addClusteringKey(ANY_NAME_2)
+          .build();
+
   private static final TableMetadata TABLE_METADATA =
-      ConsensusCommitUtils.buildTransactionTableMetadata(
-          TableMetadata.newBuilder()
-              .addColumn(ANY_NAME_1, DataType.TEXT)
-              .addColumn(ANY_NAME_2, DataType.TEXT)
-              .addColumn(ANY_NAME_3, DataType.INT)
-              .addColumn(ANY_NAME_4, DataType.BOOLEAN)
-              .addColumn(ANY_NAME_5, DataType.BIGINT)
-              .addColumn(ANY_NAME_6, DataType.FLOAT)
-              .addColumn(ANY_NAME_7, DataType.DOUBLE)
-              .addColumn(ANY_NAME_8, DataType.TEXT)
-              .addColumn(ANY_NAME_9, DataType.BLOB)
-              .addColumn(ANY_NAME_10, DataType.DATE)
-              .addColumn(ANY_NAME_11, DataType.TIME)
-              .addColumn(ANY_NAME_12, DataType.TIMESTAMP)
-              .addColumn(ANY_NAME_13, DataType.TIMESTAMPTZ)
-              .addPartitionKey(ANY_NAME_1)
-              .addClusteringKey(ANY_NAME_2)
-              .build());
+      ConsensusCommitUtils.buildTransactionTableMetadata(DATA_TABLE_METADATA);
 
   private RollbackMutationComposer composer;
-  @Mock private DistributedStorage storage;
   @Mock private TransactionTableMetadataManager tableMetadataManager;
 
   @BeforeEach
@@ -144,7 +146,7 @@ public class RollbackMutationComposerTest {
     // Arrange
     when(tableMetadataManager.getTransactionTableMetadata(any()))
         .thenReturn(new TransactionTableMetadata(TABLE_METADATA));
-    composer = new RollbackMutationComposer(ANY_ID_2, storage, tableMetadataManager);
+    composer = new RollbackMutationComposer(ANY_ID_2, tableMetadataManager, ImmutableMap.of());
   }
 
   private Get prepareGet() {
@@ -169,6 +171,20 @@ public class RollbackMutationComposerTest {
         .build();
   }
 
+  // A composer for a caller that has read the latest records itself, which is how a transaction
+  // rolls its records back
+  private RollbackMutationComposer composerWithLatestRecord(
+      Mutation mutation, @Nullable TransactionResult latestRecord) {
+    Snapshot.Key key =
+        mutation instanceof Put
+            ? new Snapshot.Key((Put) mutation)
+            : new Snapshot.Key((Delete) mutation);
+    return new RollbackMutationComposer(
+        ANY_ID_2,
+        tableMetadataManager,
+        latestRecord == null ? ImmutableMap.of() : ImmutableMap.of(key, latestRecord));
+  }
+
   private Put preparePut() {
     return Put.newBuilder()
         .namespace(ANY_NAMESPACE_NAME)
@@ -186,6 +202,15 @@ public class RollbackMutationComposerTest {
         .timeValue(ANY_NAME_11, ANY_TIME_3)
         .timestampValue(ANY_NAME_12, ANY_TIMESTAMP_3)
         .timestampTZValue(ANY_NAME_13, ANY_TIMESTAMPTZ_3)
+        .build();
+  }
+
+  private Delete prepareDelete() {
+    return Delete.newBuilder()
+        .namespace(ANY_NAMESPACE_NAME)
+        .table(ANY_TABLE_NAME)
+        .partitionKey(Key.ofText(ANY_NAME_1, ANY_TEXT_1))
+        .clusteringKey(Key.ofText(ANY_NAME_2, ANY_TEXT_2))
         .build();
   }
 
@@ -552,61 +577,92 @@ public class RollbackMutationComposerTest {
     assertThat(actual).isEqualTo(expected);
   }
 
+  @ParameterizedTest
+  @EnumSource(
+      value = TransactionState.class,
+      names = {"PREPARED", "DELETED"})
+  public void
+      add_GetAndResultWithNullMetadataByThisGiven_ShouldComposePutSettingAllNonPrimaryKeyColumnsOfTransactionMetadataTableToNull(
+          TransactionState state) throws ExecutionException {
+    // Arrange
+    TransactionResult result = prepareResultWithNullMetadata(state);
+    Get get = prepareGet();
+
+    // Act
+    composer.add(get, result);
+
+    // Assert
+    // With transaction metadata decoupling, a record whose before image has no transaction
+    // metadata has no record in the transaction metadata table. The rollback restores that state
+    // only if the put sets all non-primary-key columns of the transaction metadata table to NULL
+    Put actual = (Put) composer.get().get(0);
+    TableMetadata transactionMetadataTableMetadata =
+        ConsensusCommitUtils.buildTransactionMetadataTableMetadata(DATA_TABLE_METADATA);
+    for (String columnName : transactionMetadataTableMetadata.getColumnNames()) {
+      if (transactionMetadataTableMetadata.getPartitionKeyNames().contains(columnName)
+          || transactionMetadataTableMetadata.getClusteringKeyNames().contains(columnName)) {
+        continue;
+      }
+      assertThat(actual.getColumns()).containsKey(columnName);
+      assertThat(actual.getColumns().get(columnName).hasNullValue())
+          .describedAs(columnName)
+          .isTrue();
+    }
+  }
+
   @Test
-  public void add_PutAndNullResultGivenAndOldResultGivenFromStorage_ShouldDoNothing()
+  public void add_PutAndNullResultGivenAndOldResultGivenAsLatestRecord_ShouldDoNothing()
       throws ExecutionException {
     // Arrange
     TransactionResult result = prepareInitialResult(ANY_ID_1, TransactionState.PREPARED);
-    when(storage.get(any(Get.class))).thenReturn(Optional.of(result));
     Put put = preparePut();
+    composer = composerWithLatestRecord(put, result);
 
     // Act
     composer.add(put, null);
 
     // Assert
     assertThat(composer.get().size()).isEqualTo(0);
-    verify(storage).get(any(Get.class));
   }
 
   @Test
-  public void add_PutWithoutCkAndNullResultGivenAndOldResultGivenFromStorage_ShouldDoNothing()
+  public void add_PutWithoutCkAndNullResultGivenAndOldResultGivenAsLatestRecord_ShouldDoNothing()
       throws ExecutionException {
     // Arrange
     TransactionResult result = prepareInitialResult(ANY_ID_1, TransactionState.PREPARED);
-    when(storage.get(any(Get.class))).thenReturn(Optional.of(result));
     Put put = preparePutWithoutCk();
+    composer = composerWithLatestRecord(put, result);
 
     // Act
     composer.add(put, null);
 
     // Assert
     assertThat(composer.get().size()).isEqualTo(0);
-    verify(storage).get(any(Get.class));
   }
 
   @Test
-  public void add_PutAndNullResultGivenAndEmptyResultGivenFromStorage_ShouldDoNothing()
+  public void add_PutAndNullResultGivenAndNoLatestRecord_ShouldDoNothing()
       throws ExecutionException {
     // Arrange
-    when(storage.get(any(Get.class))).thenReturn(Optional.empty());
     Put put = preparePut();
+    composer = composerWithLatestRecord(put, null);
 
     // Act
     composer.add(put, null);
 
     // Assert
     assertThat(composer.get().size()).isEqualTo(0);
-    verify(storage).get(any(Get.class));
   }
 
   @Test
-  public void add_PutAndResultFromSnapshotGivenAndPreparedResultGivenFromStorage_ShouldComposePut()
-      throws ExecutionException {
+  public void
+      add_PutAndResultFromSnapshotGivenAndPreparedResultGivenAsLatestRecord_ShouldComposePut()
+          throws ExecutionException {
     // Arrange
     TransactionResult resultInSnapshot = prepareInitialResult(ANY_ID_1, TransactionState.COMMITTED);
     TransactionResult result = prepareResult(TransactionState.PREPARED);
-    when(storage.get(any(Get.class))).thenReturn(Optional.of(result));
     Put put = preparePut();
+    composer = composerWithLatestRecord(put, result);
 
     // Act
     composer.add(put, resultInSnapshot);
@@ -648,17 +704,17 @@ public class RollbackMutationComposerTest {
             .timestampTZValue(BEFORE_PREFIX + ANY_NAME_13, null)
             .build();
     assertThat(actual).isEqualTo(expected);
-    verify(storage).get(any(Get.class));
   }
 
   @Test
-  public void add_PutAndResultFromSnapshotGivenAndDeletedResultGivenFromStorage_ShouldComposePut()
-      throws ExecutionException {
+  public void
+      add_PutAndResultFromSnapshotGivenAndDeletedResultGivenAsLatestRecord_ShouldComposePut()
+          throws ExecutionException {
     // Arrange
     TransactionResult resultInSnapshot = prepareInitialResult(ANY_ID_1, TransactionState.COMMITTED);
     TransactionResult result = prepareResult(TransactionState.DELETED);
-    when(storage.get(any(Get.class))).thenReturn(Optional.of(result));
     Put put = preparePut();
+    composer = composerWithLatestRecord(put, result);
 
     // Act
     composer.add(put, resultInSnapshot);
@@ -699,23 +755,21 @@ public class RollbackMutationComposerTest {
             .timestampTZValue(BEFORE_PREFIX + ANY_NAME_13, null)
             .build();
     assertThat(actual).isEqualTo(expected);
-    verify(storage).get(any(Get.class));
   }
 
   @Test
-  public void add_PutAndResultFromSnapshotGivenAndResultFromStorageHasDifferentId_ShouldDoNothing()
+  public void add_PutAndResultFromSnapshotGivenAndLatestRecordHasDifferentId_ShouldDoNothing()
       throws ExecutionException {
     // Arrange
     TransactionResult result = prepareInitialResult(ANY_ID_1, TransactionState.COMMITTED);
-    when(storage.get(any(Get.class))).thenReturn(Optional.of(result));
     Put put = preparePut();
+    composer = composerWithLatestRecord(put, result);
 
     // Act
     composer.add(put, result);
 
     // Assert
     assertThat(composer.get().size()).isEqualTo(0);
-    verify(storage).get(any(Get.class));
   }
 
   @Test
@@ -723,15 +777,58 @@ public class RollbackMutationComposerTest {
       throws ExecutionException {
     // Arrange
     TransactionResult result = prepareInitialResult(ANY_ID_1, TransactionState.COMMITTED);
-    when(storage.get(any(Get.class))).thenReturn(Optional.empty());
     Put put = preparePut();
+    composer = composerWithLatestRecord(put, null);
 
     // Act
     composer.add(put, result);
 
     // Assert
     assertThat(composer.get().size()).isEqualTo(0);
-    verify(storage).get(any(Get.class));
+  }
+
+  @Test
+  public void
+      add_DeleteAndNullResultGivenAndDeletedResultWithoutBeforeImageGivenAsLatestRecord_ShouldComposeDelete()
+          throws ExecutionException {
+    // Arrange
+    TransactionResult result = prepareInitialResult(ANY_ID_2, TransactionState.DELETED);
+    Delete delete = prepareDelete();
+    composer = composerWithLatestRecord(delete, result);
+
+    // Act
+    composer.add(delete, null);
+
+    // Assert
+    Delete actual = (Delete) composer.get().get(0);
+    Delete expected =
+        Delete.newBuilder()
+            .namespace(delete.forNamespace().get())
+            .table(delete.forTable().get())
+            .partitionKey(delete.getPartitionKey())
+            .clusteringKey(delete.getClusteringKey().orElse(null))
+            .consistency(Consistency.LINEARIZABLE)
+            .condition(
+                ConditionBuilder.deleteIf(ConditionBuilder.column(ID).isEqualToText(ANY_ID_2))
+                    .and(
+                        ConditionBuilder.column(STATE).isEqualToInt(TransactionState.DELETED.get()))
+                    .build())
+            .build();
+    assertThat(actual).isEqualTo(expected);
+  }
+
+  @Test
+  public void add_DeleteAndNullResultGivenAndNoLatestRecord_ShouldDoNothing()
+      throws ExecutionException {
+    // Arrange
+    Delete delete = prepareDelete();
+    composer = composerWithLatestRecord(delete, null);
+
+    // Act
+    composer.add(delete, null);
+
+    // Assert
+    assertThat(composer.get().size()).isEqualTo(0);
   }
 
   @Test

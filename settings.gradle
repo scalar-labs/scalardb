@@ -1,3 +1,13 @@
+pluginManagement {
+    repositories {
+        maven {
+            name = 'MavenCentralMirror'
+            url = 'https://maven-central.storage-download.googleapis.com/maven2/'
+        }
+        gradlePluginPortal()
+    }
+}
+
 rootProject.name = 'scalardb'
 include 'core'
 include 'schema-loader'

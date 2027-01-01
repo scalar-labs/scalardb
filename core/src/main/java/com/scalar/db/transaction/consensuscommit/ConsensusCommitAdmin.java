@@ -18,9 +18,11 @@ import com.scalar.db.config.DatabaseConfig;
 import com.scalar.db.exception.storage.ExecutionException;
 import com.scalar.db.io.DataType;
 import com.scalar.db.service.StorageFactory;
+import com.scalar.db.storage.jdbc.JdbcAdmin;
 import com.scalar.db.util.ScalarDbUtils;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -48,7 +50,8 @@ public class ConsensusCommitAdmin implements DistributedTransactionAdmin {
   public ConsensusCommitAdmin(DistributedStorageAdmin admin, DatabaseConfig databaseConfig) {
     this.admin = admin;
     ConsensusCommitConfig config = new ConsensusCommitConfig(databaseConfig);
-    coordinatorNamespace = config.getCoordinatorNamespace().orElse(Coordinator.NAMESPACE);
+    coordinatorNamespace =
+        config.getCoordinatorNamespace().orElse(CoordinatorStateAccessor.NAMESPACE);
     isIncludeMetadataEnabled = config.isIncludeMetadataEnabled();
     isIndexEventuallyConsistentReadEnabled = config.isIndexEventuallyConsistentReadEnabled();
   }
@@ -58,7 +61,8 @@ public class ConsensusCommitAdmin implements DistributedTransactionAdmin {
     admin = storageFactory.getStorageAdmin();
 
     ConsensusCommitConfig config = new ConsensusCommitConfig(databaseConfig);
-    coordinatorNamespace = config.getCoordinatorNamespace().orElse(Coordinator.NAMESPACE);
+    coordinatorNamespace =
+        config.getCoordinatorNamespace().orElse(CoordinatorStateAccessor.NAMESPACE);
     isIncludeMetadataEnabled = config.isIncludeMetadataEnabled();
     isIndexEventuallyConsistentReadEnabled = config.isIndexEventuallyConsistentReadEnabled();
   }
@@ -69,7 +73,8 @@ public class ConsensusCommitAdmin implements DistributedTransactionAdmin {
       ConsensusCommitConfig config,
       boolean isIncludeMetadataEnabled) {
     this.admin = admin;
-    coordinatorNamespace = config.getCoordinatorNamespace().orElse(Coordinator.NAMESPACE);
+    coordinatorNamespace =
+        config.getCoordinatorNamespace().orElse(CoordinatorStateAccessor.NAMESPACE);
     this.isIncludeMetadataEnabled = isIncludeMetadataEnabled;
     isIndexEventuallyConsistentReadEnabled = config.isIndexEventuallyConsistentReadEnabled();
   }
@@ -82,7 +87,11 @@ public class ConsensusCommitAdmin implements DistributedTransactionAdmin {
     }
 
     admin.createNamespace(coordinatorNamespace, options);
-    admin.createTable(coordinatorNamespace, Coordinator.TABLE, Coordinator.TABLE_METADATA, options);
+    admin.createTable(
+        coordinatorNamespace,
+        CoordinatorStateAccessor.TABLE,
+        CoordinatorStateAccessor.TABLE_METADATA,
+        options);
   }
 
   @Override
@@ -92,7 +101,7 @@ public class ConsensusCommitAdmin implements DistributedTransactionAdmin {
           CoreError.CONSENSUS_COMMIT_COORDINATOR_TABLES_NOT_FOUND.buildMessage());
     }
 
-    admin.dropTable(coordinatorNamespace, Coordinator.TABLE);
+    admin.dropTable(coordinatorNamespace, CoordinatorStateAccessor.TABLE);
     admin.dropNamespace(coordinatorNamespace);
   }
 
@@ -103,12 +112,12 @@ public class ConsensusCommitAdmin implements DistributedTransactionAdmin {
           CoreError.CONSENSUS_COMMIT_COORDINATOR_TABLES_NOT_FOUND.buildMessage());
     }
 
-    admin.truncateTable(coordinatorNamespace, Coordinator.TABLE);
+    admin.truncateTable(coordinatorNamespace, CoordinatorStateAccessor.TABLE);
   }
 
   @Override
   public boolean coordinatorTablesExist() throws ExecutionException {
-    return admin.tableExists(coordinatorNamespace, Coordinator.TABLE);
+    return admin.tableExists(coordinatorNamespace, CoordinatorStateAccessor.TABLE);
   }
 
   @Override
@@ -238,7 +247,7 @@ public class ConsensusCommitAdmin implements DistributedTransactionAdmin {
       TableMetadata rawMetadata = admin.getTableMetadata(namespace, table);
       if (rawMetadata != null) {
         String beforeColumnName = Attribute.BEFORE_PREFIX + columnName;
-        if (rawMetadata.getColumnNames().contains(beforeColumnName)) {
+        if (ConsensusCommitUtils.isBeforeImageColumn(beforeColumnName, rawMetadata)) {
           admin.createIndex(namespace, table, beforeColumnName, options);
         }
       }
@@ -257,7 +266,7 @@ public class ConsensusCommitAdmin implements DistributedTransactionAdmin {
       TableMetadata rawMetadata = admin.getTableMetadata(namespace, table);
       if (rawMetadata != null) {
         String beforeColumnName = Attribute.BEFORE_PREFIX + columnName;
-        if (rawMetadata.getColumnNames().contains(beforeColumnName)) {
+        if (ConsensusCommitUtils.isBeforeImageColumn(beforeColumnName, rawMetadata)) {
           admin.dropIndex(namespace, table, beforeColumnName, true);
         }
       }
@@ -334,7 +343,11 @@ public class ConsensusCommitAdmin implements DistributedTransactionAdmin {
   @Override
   public void repairCoordinatorTables(Map<String, String> options) throws ExecutionException {
     admin.repairNamespace(coordinatorNamespace, options);
-    admin.repairTable(coordinatorNamespace, Coordinator.TABLE, Coordinator.TABLE_METADATA, options);
+    admin.repairTable(
+        coordinatorNamespace,
+        CoordinatorStateAccessor.TABLE,
+        CoordinatorStateAccessor.TABLE_METADATA,
+        options);
   }
 
   @Override
@@ -469,13 +482,18 @@ public class ConsensusCommitAdmin implements DistributedTransactionAdmin {
       TableMetadata dataTableMetadata = admin.getTableMetadata(namespace, table);
       assert dataTableMetadata != null;
 
+      // The virtual table joins the two tables on the key, so the metadata table's TEXT keys must
+      // use the collations of the imported table's keys
+      Map<String, String> metadataTableOptions = new HashMap<>(options);
+      metadataTableOptions.put(JdbcAdmin.COLLATION_SOURCE_TABLE, table);
+
       // create a transaction metadata table
       admin.createTable(
           namespace,
           txMetadataTableName,
           ConsensusCommitUtils.buildTransactionMetadataTableMetadata(
               dataTableMetadata, isIndexEventuallyConsistentReadEnabled),
-          options);
+          metadataTableOptions);
 
       // create a virtual table based on the data table and the transaction metadata table
       admin.createVirtualTable(
@@ -519,13 +537,15 @@ public class ConsensusCommitAdmin implements DistributedTransactionAdmin {
   }
 
   private void upgradeCoordinatorTable() throws ExecutionException {
-    TableMetadata currentMetadata = admin.getTableMetadata(coordinatorNamespace, Coordinator.TABLE);
+    TableMetadata currentMetadata =
+        admin.getTableMetadata(coordinatorNamespace, CoordinatorStateAccessor.TABLE);
     if (currentMetadata == null) {
       return;
     }
     // These columns were recently added. Therefore, it's possible Coordinator tables created
     // earlier don't have these columns.
-    List<String> potentialMissingColumnNames = ImmutableList.of(Attribute.CHILD_IDS);
+    List<String> potentialMissingColumnNames =
+        ImmutableList.of(Attribute.CHILD_IDS, Attribute.WRITE_SET);
 
     // Verify the potentially missing columns.
     for (String columnName : potentialMissingColumnNames) {
@@ -533,9 +553,11 @@ public class ConsensusCommitAdmin implements DistributedTransactionAdmin {
         continue;
       }
       // The `upgrade` command doesn't migrate key columns.
-      if (Coordinator.TABLE_METADATA.getPartitionKeyNames().contains(columnName)
-          || Coordinator.TABLE_METADATA.getClusteringKeyNames().contains(columnName)
-          || Coordinator.TABLE_METADATA.getSecondaryIndexNames().contains(columnName)) {
+      if (CoordinatorStateAccessor.TABLE_METADATA.getPartitionKeyNames().contains(columnName)
+          || CoordinatorStateAccessor.TABLE_METADATA.getClusteringKeyNames().contains(columnName)
+          || CoordinatorStateAccessor.TABLE_METADATA
+              .getSecondaryIndexNames()
+              .contains(columnName)) {
         // In practice, this currently doesn't happen. Special handling would be needed if we add
         // a key column in the Coordinator table metadata in the future.
         throw new IllegalStateException(
@@ -549,9 +571,10 @@ public class ConsensusCommitAdmin implements DistributedTransactionAdmin {
       if (currentMetadata.getColumnNames().contains(columnName)) {
         continue;
       }
-      DataType columnDataType = Coordinator.TABLE_METADATA.getColumnDataType(columnName);
+      DataType columnDataType =
+          CoordinatorStateAccessor.TABLE_METADATA.getColumnDataType(columnName);
       admin.addNewColumnToTable(
-          coordinatorNamespace, Coordinator.TABLE, columnName, columnDataType);
+          coordinatorNamespace, CoordinatorStateAccessor.TABLE, columnName, columnDataType);
     }
   }
 
@@ -590,8 +613,9 @@ public class ConsensusCommitAdmin implements DistributedTransactionAdmin {
 
   private void throwIfTransactionMetadataDecouplingApplied(
       String namespace, String table, String method) throws ExecutionException {
-    if (admin.tableExists(namespace, table)
-        && admin.getVirtualTableInfo(namespace, table).isPresent()) {
+    // This reads only the virtual table information, not the table metadata, so that
+    // repairTable() works even when the stored table metadata cannot be read
+    if (admin.getVirtualTableInfo(namespace, table).isPresent()) {
       throw new UnsupportedOperationException(
           "Currently, "
               + method

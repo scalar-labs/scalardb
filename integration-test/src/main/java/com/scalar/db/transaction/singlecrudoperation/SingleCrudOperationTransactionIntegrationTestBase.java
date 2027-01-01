@@ -231,6 +231,11 @@ public abstract class SingleCrudOperationTransactionIntegrationTestBase
   @Disabled("Single CRUD operation transactions don't support beginning a transaction")
   @Override
   @Test
+  public void batch_ManyGetsGiven_ShouldReturnTheirResultsInOrder() {}
+
+  @Disabled("Single CRUD operation transactions don't support beginning a transaction")
+  @Override
+  @Test
   public void
       get_GetWithProjectionOnNonPrimaryKeyColumnsForGivenForCommittedRecord_ShouldReturnOnlyProjectedColumns() {}
 
@@ -250,29 +255,7 @@ public abstract class SingleCrudOperationTransactionIntegrationTestBase
       scanOrGetScanner_ScanAllWithProjectionsGivenOnNonPrimaryKeyColumnsForCommittedRecord_ShouldReturnOnlyProjectedColumns(
           ScanType scanType) {}
 
-  @Disabled("Single CRUD operation transactions don't support resuming a transaction")
-  @Override
-  @Test
-  public void resume_WithBeginningTransaction_ShouldReturnBegunTransaction() {}
-
-  @Disabled("Single CRUD operation transactions don't support resuming a transaction")
-  @Override
-  @Test
-  public void resume_WithoutBeginningTransaction_ShouldThrowTransactionNotFoundException() {}
-
-  @Disabled("Single CRUD operation transactions don't support resuming a transaction")
-  @Override
-  @Test
-  public void
-      resume_WithBeginningAndCommittingTransaction_ShouldThrowTransactionNotFoundException() {}
-
-  @Disabled("Single CRUD operation transactions don't support resuming a transaction")
-  @Override
-  @Test
-  public void
-      resume_WithBeginningAndRollingBackTransaction_ShouldThrowTransactionNotFoundException() {}
-
-  @Disabled("Single CRUD operation transactions don't support resuming a transaction")
+  @Disabled("Single CRUD operation transactions don't support beginning a transaction")
   @Override
   @Test
   public void get_DefaultNamespaceGiven_ShouldWorkProperly() {}
@@ -286,6 +269,16 @@ public abstract class SingleCrudOperationTransactionIntegrationTestBase
   @Override
   @Test
   public void getScanner_DefaultNamespaceGiven_ShouldWorkProperly() {}
+
+  @Disabled("Single CRUD operation transactions don't support beginning a transaction")
+  @Override
+  @Test
+  public void getScanner_WhenUpdatingEachReturnedRecord_ShouldUpdateAllOfThem() {}
+
+  @Disabled("Single CRUD operation transactions don't support beginning a transaction")
+  @Override
+  @Test
+  public void getScanner_WhenDeletingEachReturnedRecord_ShouldDeleteAllOfThem() {}
 
   @Disabled("Single CRUD operation transactions don't support beginning a transaction")
   @Override
@@ -439,6 +432,24 @@ public abstract class SingleCrudOperationTransactionIntegrationTestBase
   public void
       update_withUpdateIfWithNonVerifiedCondition_shouldThrowUnsatisfiedConditionException() {}
 
+  @Disabled("Single CRUD operation transactions don't support beginning a transaction")
+  @Override
+  @Test
+  public void
+      put_withPutIfWithNotEqualConditionOnNullColumn_shouldThrowUnsatisfiedConditionException() {}
+
+  @Disabled("Single CRUD operation transactions don't support beginning a transaction")
+  @Override
+  @Test
+  public void
+      update_withUpdateIfWithNotEqualConditionOnNullColumn_shouldThrowUnsatisfiedConditionException() {}
+
+  @Disabled("Single CRUD operation transactions don't support beginning a transaction")
+  @Override
+  @Test
+  public void
+      delete_withDeleteIfWithNotEqualConditionOnNullColumn_shouldThrowUnsatisfiedConditionException() {}
+
   @Disabled("Single CRUD operation transactions don't support getState()")
   @Override
   @Test
@@ -458,6 +469,16 @@ public abstract class SingleCrudOperationTransactionIntegrationTestBase
   @Override
   @Test
   public void rollback_forOngoingTransaction_ShouldRollbackCorrectly() {}
+
+  @Disabled("Single CRUD operation transactions don't support beginning a transaction")
+  @Override
+  @Test
+  public void rollback_AfterCommit_ShouldDoNothing() {}
+
+  @Disabled("Single CRUD operation transactions don't support beginning a transaction")
+  @Override
+  @Test
+  public void abort_AfterCommit_ShouldDoNothing() {}
 
   @Disabled("Single CRUD operation transactions don't support beginning a transaction")
   @Override
@@ -501,4 +522,16 @@ public abstract class SingleCrudOperationTransactionIntegrationTestBase
   @EnumSource(ScanType.class)
   public void scanOrGetScanner_ScanGivenForIndexColumnWithConjunctions_ShouldReturnRecords(
       ScanType scanType) {}
+
+  @Disabled("Single CRUD operation transactions don't support beginning a transaction")
+  @Override
+  @Test
+  public void
+      scan_CrossPartitionScanDisabledByTransactionAttribute_ShouldThrowIllegalArgumentException() {}
+
+  @Disabled("Single CRUD operation transactions don't support beginning a transaction")
+  @Override
+  @Test
+  public void
+      scan_CrossPartitionScanDisabledByTransactionAttributeButEnabledByScanAttribute_ShouldScanProperly() {}
 }

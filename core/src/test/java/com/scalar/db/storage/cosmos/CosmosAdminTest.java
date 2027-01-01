@@ -23,6 +23,7 @@ import com.azure.cosmos.CosmosDatabase;
 import com.azure.cosmos.CosmosException;
 import com.azure.cosmos.CosmosScripts;
 import com.azure.cosmos.CosmosStoredProcedure;
+import com.azure.cosmos.models.CompositePath;
 import com.azure.cosmos.models.CompositePathSortOrder;
 import com.azure.cosmos.models.CosmosContainerProperties;
 import com.azure.cosmos.models.CosmosContainerResponse;
@@ -30,8 +31,11 @@ import com.azure.cosmos.models.CosmosItemRequestOptions;
 import com.azure.cosmos.models.CosmosItemResponse;
 import com.azure.cosmos.models.CosmosQueryRequestOptions;
 import com.azure.cosmos.models.CosmosStoredProcedureProperties;
+import com.azure.cosmos.models.CosmosStoredProcedureResponse;
+import com.azure.cosmos.models.IncludedPath;
 import com.azure.cosmos.models.IndexingPolicy;
 import com.azure.cosmos.models.PartitionKey;
+import com.azure.cosmos.models.PartitionKeyDefinitionVersion;
 import com.azure.cosmos.models.ThroughputProperties;
 import com.azure.cosmos.util.CosmosPagedIterable;
 import com.google.common.collect.ImmutableMap;
@@ -40,6 +44,7 @@ import com.scalar.db.api.Scan.Ordering.Order;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.exception.storage.ExecutionException;
 import com.scalar.db.io.DataType;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.Map;
@@ -65,6 +70,9 @@ public class CosmosAdminTest {
   @Mock private CosmosContainer container;
   @Mock private CosmosException notFoundException;
   private CosmosAdmin admin;
+  // The container properties mock returned by setUpRepairTableMocks, for stubbing the current
+  // indexing policy in indexing-policy repair tests.
+  private CosmosContainerProperties repairContainerProperties;
 
   @BeforeEach
   public void setUp() throws Exception {
@@ -151,6 +159,46 @@ public class CosmosAdminTest {
   }
 
   @Test
+  public void getTableMetadata_WithNonExistingMetadataContainer_ShouldReturnNull()
+      throws ExecutionException {
+    // Arrange
+    String namespace = "ns";
+    String table = "table";
+    String fullName = getFullTableName(namespace, table);
+
+    when(client.getDatabase(METADATA_DATABASE)).thenReturn(database);
+    when(database.getContainer(CosmosAdmin.TABLE_METADATA_CONTAINER)).thenReturn(container);
+    when(container.readItem(fullName, new PartitionKey(fullName), CosmosTableMetadata.class))
+        .thenThrow(notFoundException);
+
+    // Act
+    TableMetadata actual = admin.getTableMetadata(namespace, table);
+
+    // Assert
+    assertThat(actual).isNull();
+  }
+
+  @Test
+  public void getTableMetadata_WhenReadingTableMetadataFails_ShouldThrowExecutionException() {
+    // Arrange
+    String namespace = "ns";
+    String table = "table";
+    String fullName = getFullTableName(namespace, table);
+
+    CosmosException cosmosException = mock(CosmosException.class);
+    when(cosmosException.getStatusCode()).thenReturn(503);
+    when(client.getDatabase(METADATA_DATABASE)).thenReturn(database);
+    when(database.getContainer(CosmosAdmin.TABLE_METADATA_CONTAINER)).thenReturn(container);
+    when(container.readItem(fullName, new PartitionKey(fullName), CosmosTableMetadata.class))
+        .thenThrow(cosmosException);
+
+    // Act Assert
+    assertThatThrownBy(() -> admin.getTableMetadata(namespace, table))
+        .isInstanceOf(ExecutionException.class)
+        .hasCause(cosmosException);
+  }
+
+  @Test
   public void createNamespace_WithCustomRuBelow4000_ShouldCreateDatabaseWithManualThroughput()
       throws ExecutionException {
     // Arrange
@@ -179,7 +227,7 @@ public class CosmosAdminTest {
                 ThroughputProperties.createManualThroughput(
                     Integer.parseInt(CosmosAdmin.DEFAULT_REQUEST_UNIT))));
     verify(client, times(4)).getDatabase(METADATA_DATABASE);
-    verify(metadataDatabase).createContainerIfNotExists(CosmosAdmin.NAMESPACES_CONTAINER, "/id");
+    verifyNamespacesContainerCreatedWithV2(metadataDatabase);
     verify(namespacesContainer).createItem(new CosmosNamespace(METADATA_DATABASE));
     verify(namespacesContainer).createItem(new CosmosNamespace(namespace));
   }
@@ -213,7 +261,7 @@ public class CosmosAdminTest {
                 ThroughputProperties.createManualThroughput(
                     Integer.parseInt(CosmosAdmin.DEFAULT_REQUEST_UNIT))));
     verify(client, times(4)).getDatabase(METADATA_DATABASE);
-    verify(metadataDatabase).createContainerIfNotExists(CosmosAdmin.NAMESPACES_CONTAINER, "/id");
+    verifyNamespacesContainerCreatedWithV2(metadataDatabase);
     verify(namespacesContainer).createItem(new CosmosNamespace(METADATA_DATABASE));
     verify(namespacesContainer).createItem(new CosmosNamespace(namespace));
   }
@@ -250,7 +298,7 @@ public class CosmosAdminTest {
                 ThroughputProperties.createManualThroughput(
                     Integer.parseInt(CosmosAdmin.DEFAULT_REQUEST_UNIT))));
     verify(client, times(4)).getDatabase(METADATA_DATABASE);
-    verify(metadataDatabase).createContainerIfNotExists(CosmosAdmin.NAMESPACES_CONTAINER, "/id");
+    verifyNamespacesContainerCreatedWithV2(metadataDatabase);
     verify(namespacesContainer).createItem(new CosmosNamespace(METADATA_DATABASE));
     verify(namespacesContainer).createItem(new CosmosNamespace(namespace));
   }
@@ -303,6 +351,8 @@ public class CosmosAdminTest {
 
     verify(database).createContainer(containerPropertiesCaptor.capture());
     assertThat(containerPropertiesCaptor.getValue().getId()).isEqualTo(table);
+    assertThat(containerPropertiesCaptor.getValue().getPartitionKeyDefinition().getVersion())
+        .isEqualTo(PartitionKeyDefinitionVersion.V2);
 
     // check index related info
     IndexingPolicy indexingPolicy = containerPropertiesCaptor.getValue().getIndexingPolicy();
@@ -337,6 +387,8 @@ public class CosmosAdminTest {
         .isEqualTo(CosmosAdmin.TABLE_METADATA_CONTAINER);
     assertThat(containerPropertiesCaptor.getValue().getPartitionKeyDefinition().getPaths())
         .containsExactly("/id");
+    assertThat(containerPropertiesCaptor.getValue().getPartitionKeyDefinition().getVersion())
+        .isEqualTo(PartitionKeyDefinitionVersion.V2);
     CosmosTableMetadata cosmosTableMetadata =
         CosmosTableMetadata.newBuilder()
             .id(getFullTableName(namespace, table))
@@ -408,6 +460,8 @@ public class CosmosAdminTest {
 
     verify(database).createContainer(containerPropertiesCaptor.capture());
     assertThat(containerPropertiesCaptor.getValue().getId()).isEqualTo(table);
+    assertThat(containerPropertiesCaptor.getValue().getPartitionKeyDefinition().getVersion())
+        .isEqualTo(PartitionKeyDefinitionVersion.V2);
 
     // check index related info
     IndexingPolicy indexingPolicy = containerPropertiesCaptor.getValue().getIndexingPolicy();
@@ -431,6 +485,8 @@ public class CosmosAdminTest {
         .isEqualTo(CosmosAdmin.TABLE_METADATA_CONTAINER);
     assertThat(containerPropertiesCaptor.getValue().getPartitionKeyDefinition().getPaths())
         .containsExactly("/id");
+    assertThat(containerPropertiesCaptor.getValue().getPartitionKeyDefinition().getVersion())
+        .isEqualTo(PartitionKeyDefinitionVersion.V2);
     CosmosTableMetadata cosmosTableMetadata =
         CosmosTableMetadata.newBuilder()
             .id(getFullTableName(namespace, table))
@@ -771,7 +827,7 @@ public class CosmosAdminTest {
 
     when(client.getDatabase(namespace)).thenReturn(database);
     CosmosContainerResponse response = mock(CosmosContainerResponse.class);
-    when(database.createContainerIfNotExists(table, "/concatenatedPartitionKey"))
+    when(database.createContainerIfNotExists(any(CosmosContainerProperties.class)))
         .thenReturn(response);
     CosmosContainerProperties properties = mock(CosmosContainerProperties.class);
     when(response.getProperties()).thenReturn(properties);
@@ -804,7 +860,8 @@ public class CosmosAdminTest {
     admin.createIndex(namespace, table, "c3");
 
     // Assert
-    verify(database).createContainerIfNotExists(table, "/concatenatedPartitionKey");
+    verify(database, atLeastOnce())
+        .createContainerIfNotExists(any(CosmosContainerProperties.class));
 
     ArgumentCaptor<IndexingPolicy> indexingPolicyCaptor =
         ArgumentCaptor.forClass(IndexingPolicy.class);
@@ -840,7 +897,7 @@ public class CosmosAdminTest {
 
     when(client.getDatabase(namespace)).thenReturn(database);
     CosmosContainerResponse response = mock(CosmosContainerResponse.class);
-    when(database.createContainerIfNotExists(table, "/concatenatedPartitionKey"))
+    when(database.createContainerIfNotExists(any(CosmosContainerProperties.class)))
         .thenReturn(response);
     CosmosContainerProperties properties = mock(CosmosContainerProperties.class);
     when(response.getProperties()).thenReturn(properties);
@@ -873,7 +930,8 @@ public class CosmosAdminTest {
     admin.dropIndex(namespace, table, "c2");
 
     // Assert
-    verify(database).createContainerIfNotExists(table, "/concatenatedPartitionKey");
+    verify(database, atLeastOnce())
+        .createContainerIfNotExists(any(CosmosContainerProperties.class));
 
     ArgumentCaptor<IndexingPolicy> indexingPolicyCaptor =
         ArgumentCaptor.forClass(IndexingPolicy.class);
@@ -901,7 +959,7 @@ public class CosmosAdminTest {
   }
 
   @Test
-  public void repairTable_withStoredProcedure_ShouldNotAddStoredProcedure()
+  public void repairTable_withUpToDateStoredProcedure_ShouldNotAddOrReplaceStoredProcedure()
       throws ExecutionException {
     // Arrange
     String namespace = "ns";
@@ -934,13 +992,16 @@ public class CosmosAdminTest {
     CosmosStoredProcedure storedProcedure = mock(CosmosStoredProcedure.class);
     when(scripts.getStoredProcedure(CosmosAdmin.STORED_PROCEDURE_FILE_NAME))
         .thenReturn(storedProcedure);
+    stubStoredProcedure(
+        storedProcedure, admin.computeContainerStoredProcedureProperties().getBody());
 
     // Existing container properties
     CosmosContainerResponse response = mock(CosmosContainerResponse.class);
-    when(database.createContainerIfNotExists(table, "/concatenatedPartitionKey"))
+    when(database.createContainerIfNotExists(any(CosmosContainerProperties.class)))
         .thenReturn(response);
     CosmosContainerProperties properties = mock(CosmosContainerProperties.class);
     when(response.getProperties()).thenReturn(properties);
+    when(properties.getIndexingPolicy()).thenReturn(new IndexingPolicy());
 
     // Act Assert
     admin.repairTable(namespace, table, tableMetadata, Collections.emptyMap());
@@ -951,6 +1012,72 @@ public class CosmosAdminTest {
     verify(metadataDatabase).createContainerIfNotExists(any());
     verify(metadataContainer).upsertItem(cosmosTableMetadata);
     verify(storedProcedure).read();
+    // The stored procedure already exists and is the one of this version, so it must be neither
+    // created again nor replaced
+    verify(scripts, never()).createStoredProcedure(any());
+    verify(storedProcedure, never()).replace(any(CosmosStoredProcedureProperties.class));
+  }
+
+  @Test
+  public void repairTable_withOutdatedStoredProcedure_ShouldReplaceStoredProcedure()
+      throws ExecutionException {
+    // Arrange
+    String namespace = "ns";
+    String table = "tbl";
+    TableMetadata tableMetadata =
+        TableMetadata.newBuilder()
+            .addColumn("c1", DataType.INT)
+            .addColumn("c2", DataType.TEXT)
+            .addColumn("c3", DataType.BIGINT)
+            .addPartitionKey("c1")
+            .build();
+    CosmosTableMetadata cosmosTableMetadata =
+        CosmosTableMetadata.newBuilder()
+            .id(getFullTableName(namespace, table))
+            .partitionKeyNames(Sets.newLinkedHashSet("c1"))
+            .columns(ImmutableMap.of("c1", "int", "c2", "text", "c3", "bigint"))
+            .build();
+
+    when(client.getDatabase(namespace)).thenReturn(database);
+    when(database.getContainer(table)).thenReturn(container);
+
+    CosmosContainer metadataContainer = mock(CosmosContainer.class);
+    CosmosDatabase metadataDatabase = mock(CosmosDatabase.class);
+    when(client.getDatabase(METADATA_DATABASE)).thenReturn(metadataDatabase);
+    when(metadataDatabase.getContainer(CosmosAdmin.TABLE_METADATA_CONTAINER))
+        .thenReturn(metadataContainer);
+
+    CosmosScripts scripts = mock(CosmosScripts.class);
+    when(container.getScripts()).thenReturn(scripts);
+    CosmosStoredProcedure storedProcedure = mock(CosmosStoredProcedure.class);
+    when(scripts.getStoredProcedure(CosmosAdmin.STORED_PROCEDURE_FILE_NAME))
+        .thenReturn(storedProcedure);
+    CosmosStoredProcedureProperties storedProcedureProperties =
+        stubStoredProcedure(storedProcedure, "function mutate() {}");
+
+    // Existing container properties
+    CosmosContainerResponse response = mock(CosmosContainerResponse.class);
+    when(database.createContainerIfNotExists(any(CosmosContainerProperties.class)))
+        .thenReturn(response);
+    CosmosContainerProperties properties = mock(CosmosContainerProperties.class);
+    when(response.getProperties()).thenReturn(properties);
+    when(properties.getIndexingPolicy()).thenReturn(new IndexingPolicy());
+
+    // Act
+    admin.repairTable(namespace, table, tableMetadata, Collections.emptyMap());
+
+    // Assert
+    verify(client).createDatabaseIfNotExists(eq(METADATA_DATABASE), any());
+
+    verify(metadataDatabase).createContainerIfNotExists(any());
+    verify(metadataContainer).upsertItem(cosmosTableMetadata);
+    verify(storedProcedure).read();
+    // The stored procedure already exists but differs from the one of this version, so it must
+    // be replaced, not created again. The replacement must use the properties read from Cosmos DB
+    verify(scripts, never()).createStoredProcedure(any());
+    verify(storedProcedure).replace(storedProcedureProperties);
+    assertThat(storedProcedureProperties.getBody())
+        .isEqualTo(admin.computeContainerStoredProcedureProperties().getBody());
   }
 
   @Test
@@ -994,10 +1121,11 @@ public class CosmosAdminTest {
 
     // Existing container properties
     CosmosContainerResponse response = mock(CosmosContainerResponse.class);
-    when(database.createContainerIfNotExists(table, "/concatenatedPartitionKey"))
+    when(database.createContainerIfNotExists(any(CosmosContainerProperties.class)))
         .thenReturn(response);
     CosmosContainerProperties properties = mock(CosmosContainerProperties.class);
     when(response.getProperties()).thenReturn(properties);
+    when(properties.getIndexingPolicy()).thenReturn(new IndexingPolicy());
 
     // Act
     admin.repairTable(namespace, table, tableMetadata, Collections.emptyMap());
@@ -1054,10 +1182,11 @@ public class CosmosAdminTest {
 
     // Existing container properties
     CosmosContainerResponse response = mock(CosmosContainerResponse.class);
-    when(database.createContainerIfNotExists(table, "/concatenatedPartitionKey"))
+    when(database.createContainerIfNotExists(any(CosmosContainerProperties.class)))
         .thenReturn(response);
     CosmosContainerProperties properties = mock(CosmosContainerProperties.class);
     when(response.getProperties()).thenReturn(properties);
+    when(properties.getIndexingPolicy()).thenReturn(new IndexingPolicy());
 
     // Act
     admin.repairTable(namespace, table, tableMetadata, Collections.emptyMap());
@@ -1066,8 +1195,12 @@ public class CosmosAdminTest {
     ArgumentCaptor<CosmosContainerProperties> containerPropertiesCaptor =
         ArgumentCaptor.forClass(CosmosContainerProperties.class);
 
-    verify(database).createContainerIfNotExists(containerPropertiesCaptor.capture());
-    assertThat(containerPropertiesCaptor.getValue().getId()).isEqualTo(table);
+    verify(database, times(2)).createContainerIfNotExists(containerPropertiesCaptor.capture());
+    for (CosmosContainerProperties captured : containerPropertiesCaptor.getAllValues()) {
+      assertThat(captured.getId()).isEqualTo(table);
+      assertThat(captured.getPartitionKeyDefinition().getVersion())
+          .isEqualTo(PartitionKeyDefinitionVersion.V2);
+    }
 
     // check index related info
     IndexingPolicy indexingPolicy = containerPropertiesCaptor.getValue().getIndexingPolicy();
@@ -1085,6 +1218,386 @@ public class CosmosAdminTest {
     verify(metadataContainer).upsertItem(cosmosTableMetadata);
     verify(storedProcedure).read();
     verify(scripts).createStoredProcedure(any());
+  }
+
+  private CosmosContainer setUpRepairTableMocks(String namespace, String table) {
+    when(client.getDatabase(namespace)).thenReturn(database);
+    when(database.getContainer(table)).thenReturn(container);
+
+    CosmosContainer metadataContainer = mock(CosmosContainer.class);
+    CosmosDatabase metadataDatabase = mock(CosmosDatabase.class);
+    when(client.getDatabase(METADATA_DATABASE)).thenReturn(metadataDatabase);
+    when(metadataDatabase.getContainer(CosmosAdmin.TABLE_METADATA_CONTAINER))
+        .thenReturn(metadataContainer);
+
+    // Missing stored procedure so the physical container repair path runs fully
+    CosmosScripts scripts = mock(CosmosScripts.class);
+    when(container.getScripts()).thenReturn(scripts);
+    CosmosStoredProcedure storedProcedure = mock(CosmosStoredProcedure.class);
+    CosmosException cosmosException = mock(CosmosException.class);
+    when(scripts.getStoredProcedure(CosmosAdmin.STORED_PROCEDURE_FILE_NAME))
+        .thenReturn(storedProcedure);
+    when(cosmosException.getStatusCode()).thenReturn(404);
+    when(storedProcedure.read()).thenThrow(cosmosException);
+
+    CosmosContainerResponse response = mock(CosmosContainerResponse.class);
+    when(database.createContainerIfNotExists(any(CosmosContainerProperties.class)))
+        .thenReturn(response);
+    CosmosContainerProperties properties = mock(CosmosContainerProperties.class);
+    when(response.getProperties()).thenReturn(properties);
+    // A real container always has an indexing policy; default to an empty one so it does not match
+    // the desired policy (tests that exercise the up-to-date path override this).
+    when(properties.getIndexingPolicy()).thenReturn(new IndexingPolicy());
+    repairContainerProperties = properties;
+
+    return metadataContainer;
+  }
+
+  private CosmosStoredProcedureProperties stubStoredProcedure(
+      CosmosStoredProcedure storedProcedure, String body) {
+    CosmosStoredProcedureProperties properties =
+        new CosmosStoredProcedureProperties(CosmosAdmin.STORED_PROCEDURE_FILE_NAME, body);
+    CosmosStoredProcedureResponse response = mock(CosmosStoredProcedureResponse.class);
+    when(storedProcedure.read()).thenReturn(response);
+    when(response.getProperties()).thenReturn(properties);
+    return properties;
+  }
+
+  @SuppressWarnings("unchecked")
+  private void stubStoredTableMetadata(
+      CosmosContainer metadataContainer, CosmosTableMetadata stored) {
+    CosmosItemResponse<CosmosTableMetadata> metadataResponse = mock(CosmosItemResponse.class);
+    when(metadataContainer.readItem(
+            anyString(),
+            any(PartitionKey.class),
+            ArgumentMatchers.<Class<CosmosTableMetadata>>any()))
+        .thenReturn(metadataResponse);
+    when(metadataResponse.getItem()).thenReturn(stored);
+  }
+
+  @Test
+  public void repairTable_WhenStoredMetadataEqualsDesired_ShouldNotUpsertMetadata()
+      throws ExecutionException {
+    // Arrange
+    String namespace = "ns";
+    String table = "tbl";
+    TableMetadata tableMetadata =
+        TableMetadata.newBuilder()
+            .addColumn("c1", DataType.INT)
+            .addColumn("c2", DataType.TEXT)
+            .addColumn("c3", DataType.BIGINT)
+            .addPartitionKey("c1")
+            .addSecondaryIndex("c3")
+            .build();
+    CosmosContainer metadataContainer = setUpRepairTableMocks(namespace, table);
+    stubStoredTableMetadata(
+        metadataContainer,
+        CosmosTableMetadata.newBuilder()
+            .id(getFullTableName(namespace, table))
+            .partitionKeyNames(Sets.newLinkedHashSet("c1"))
+            .columns(ImmutableMap.of("c1", "int", "c2", "text", "c3", "bigint"))
+            .secondaryIndexNames(ImmutableSet.of("c3"))
+            .build());
+
+    // Act
+    admin.repairTable(namespace, table, tableMetadata, Collections.emptyMap());
+
+    // Assert: physical container repair still runs, but the metadata upsert is skipped
+    verify(database, times(2)).createContainerIfNotExists(any(CosmosContainerProperties.class));
+    verify(metadataContainer, never()).upsertItem(any());
+  }
+
+  @Test
+  public void repairTable_WhenStoredMetadataDiffersFromDesired_ShouldUpsertMetadata()
+      throws ExecutionException {
+    // Arrange
+    String namespace = "ns";
+    String table = "tbl";
+    TableMetadata tableMetadata =
+        TableMetadata.newBuilder()
+            .addColumn("c1", DataType.INT)
+            .addColumn("c2", DataType.TEXT)
+            .addColumn("c3", DataType.BIGINT)
+            .addPartitionKey("c1")
+            .addSecondaryIndex("c3")
+            .build();
+    CosmosContainer metadataContainer = setUpRepairTableMocks(namespace, table);
+    // Stored metadata is missing the secondary index, so it differs from the desired metadata
+    stubStoredTableMetadata(
+        metadataContainer,
+        CosmosTableMetadata.newBuilder()
+            .id(getFullTableName(namespace, table))
+            .partitionKeyNames(Sets.newLinkedHashSet("c1"))
+            .columns(ImmutableMap.of("c1", "int", "c2", "text", "c3", "bigint"))
+            .build());
+
+    // Act
+    admin.repairTable(namespace, table, tableMetadata, Collections.emptyMap());
+
+    // Assert
+    verify(metadataContainer).upsertItem(any(CosmosTableMetadata.class));
+  }
+
+  @Test
+  public void repairTable_WhenIndexingPolicyAlreadyUpToDate_ShouldNotReplaceContainer()
+      throws ExecutionException {
+    // Arrange
+    String namespace = "ns";
+    String table = "tbl";
+    TableMetadata tableMetadata =
+        TableMetadata.newBuilder()
+            .addColumn("c1", DataType.INT)
+            .addColumn("c2", DataType.TEXT)
+            .addColumn("c3", DataType.BIGINT)
+            .addPartitionKey("c1")
+            .addSecondaryIndex("c3")
+            .build();
+    CosmosContainer metadataContainer = setUpRepairTableMocks(namespace, table);
+    stubStoredTableMetadata(
+        metadataContainer,
+        CosmosTableMetadata.newBuilder()
+            .id(getFullTableName(namespace, table))
+            .partitionKeyNames(Sets.newLinkedHashSet("c1"))
+            .columns(ImmutableMap.of("c1", "int", "c2", "text", "c3", "bigint"))
+            .secondaryIndexNames(ImmutableSet.of("c3"))
+            .build());
+    // The container's actual indexing policy already matches the desired one
+    IndexingPolicy currentPolicy = new IndexingPolicy();
+    currentPolicy.setIncludedPaths(
+        Arrays.asList(
+            new IncludedPath("/concatenatedPartitionKey/?"), new IncludedPath("/values/c3/?")));
+    when(repairContainerProperties.getIndexingPolicy()).thenReturn(currentPolicy);
+
+    // Act
+    admin.repairTable(namespace, table, tableMetadata, Collections.emptyMap());
+
+    // Assert: the indexing policy is already correct, so the container is not replaced
+    verify(container, never()).replace(any(CosmosContainerProperties.class));
+  }
+
+  @Test
+  public void repairTable_WhenIndexingPolicyDiffers_ShouldReplaceContainer()
+      throws ExecutionException {
+    // Arrange
+    String namespace = "ns";
+    String table = "tbl";
+    TableMetadata tableMetadata =
+        TableMetadata.newBuilder()
+            .addColumn("c1", DataType.INT)
+            .addColumn("c2", DataType.TEXT)
+            .addColumn("c3", DataType.BIGINT)
+            .addPartitionKey("c1")
+            .addSecondaryIndex("c3")
+            .build();
+    CosmosContainer metadataContainer = setUpRepairTableMocks(namespace, table);
+    stubStoredTableMetadata(
+        metadataContainer,
+        CosmosTableMetadata.newBuilder()
+            .id(getFullTableName(namespace, table))
+            .partitionKeyNames(Sets.newLinkedHashSet("c1"))
+            .columns(ImmutableMap.of("c1", "int", "c2", "text", "c3", "bigint"))
+            .secondaryIndexNames(ImmutableSet.of("c3"))
+            .build());
+    // The container's actual indexing policy is missing the c3 secondary index path
+    IndexingPolicy currentPolicy = new IndexingPolicy();
+    currentPolicy.setIncludedPaths(
+        Collections.singletonList(new IncludedPath("/concatenatedPartitionKey/?")));
+    when(repairContainerProperties.getIndexingPolicy()).thenReturn(currentPolicy);
+
+    // Act
+    admin.repairTable(namespace, table, tableMetadata, Collections.emptyMap());
+
+    // Assert: the indexing policy is stale, so the container is replaced to fix it
+    verify(container).replace(any(CosmosContainerProperties.class));
+  }
+
+  @Test
+  public void repairTable_WhenReadingStoredMetadataThrows_ShouldFailOpenAndUpsertMetadata()
+      throws ExecutionException {
+    // Arrange: reading the current metadata throws (e.g. a corrupt record); the guard must fail
+    // open and write rather than skip the metadata update
+    String namespace = "ns";
+    String table = "tbl";
+    TableMetadata tableMetadata =
+        TableMetadata.newBuilder()
+            .addColumn("c1", DataType.INT)
+            .addColumn("c2", DataType.TEXT)
+            .addColumn("c3", DataType.BIGINT)
+            .addPartitionKey("c1")
+            .addSecondaryIndex("c3")
+            .build();
+    CosmosContainer metadataContainer = setUpRepairTableMocks(namespace, table);
+    when(metadataContainer.readItem(
+            anyString(),
+            any(PartitionKey.class),
+            ArgumentMatchers.<Class<CosmosTableMetadata>>any()))
+        .thenThrow(new RuntimeException("corrupted"));
+
+    // Act
+    admin.repairTable(namespace, table, tableMetadata, Collections.emptyMap());
+
+    // Assert: no exception propagates and the metadata is rewritten
+    verify(metadataContainer).upsertItem(any(CosmosTableMetadata.class));
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void repairTable_WhenStoredMetadataAbsent_ShouldUpsertMetadata()
+      throws ExecutionException {
+    // Arrange: no stored metadata (read returns null); the guard must write
+    String namespace = "ns";
+    String table = "tbl";
+    TableMetadata tableMetadata =
+        TableMetadata.newBuilder()
+            .addColumn("c1", DataType.INT)
+            .addColumn("c2", DataType.TEXT)
+            .addColumn("c3", DataType.BIGINT)
+            .addPartitionKey("c1")
+            .addSecondaryIndex("c3")
+            .build();
+    CosmosContainer metadataContainer = setUpRepairTableMocks(namespace, table);
+    CosmosItemResponse<CosmosTableMetadata> metadataResponse = mock(CosmosItemResponse.class);
+    when(metadataContainer.readItem(
+            anyString(),
+            any(PartitionKey.class),
+            ArgumentMatchers.<Class<CosmosTableMetadata>>any()))
+        .thenReturn(metadataResponse);
+    when(metadataResponse.getItem()).thenReturn(null);
+
+    // Act
+    admin.repairTable(namespace, table, tableMetadata, Collections.emptyMap());
+
+    // Assert
+    verify(metadataContainer).upsertItem(any(CosmosTableMetadata.class));
+  }
+
+  @Test
+  public void repairTable_WhenCompositeIndexUpToDate_ShouldNotReplaceContainer()
+      throws ExecutionException {
+    // Arrange: a table with a clustering key, so the desired indexing policy has a composite index
+    String namespace = "ns";
+    String table = "tbl";
+    TableMetadata tableMetadata =
+        TableMetadata.newBuilder()
+            .addColumn("c1", DataType.INT)
+            .addColumn("c2", DataType.TEXT)
+            .addColumn("c3", DataType.BIGINT)
+            .addColumn("c4", DataType.INT)
+            .addPartitionKey("c1")
+            .addClusteringKey("c2", Order.ASC)
+            .addSecondaryIndex("c4")
+            .build();
+    CosmosContainer metadataContainer = setUpRepairTableMocks(namespace, table);
+    stubStoredTableMetadata(
+        metadataContainer,
+        CosmosTableMetadata.newBuilder()
+            .id(getFullTableName(namespace, table))
+            .partitionKeyNames(Sets.newLinkedHashSet("c1"))
+            .clusteringKeyNames(Sets.newLinkedHashSet("c2"))
+            .clusteringOrders(ImmutableMap.of("c2", "ASC"))
+            .columns(ImmutableMap.of("c1", "int", "c2", "text", "c3", "bigint", "c4", "int"))
+            .secondaryIndexNames(ImmutableSet.of("c4"))
+            .build());
+    // The container's actual indexing policy already matches the desired one, including the
+    // composite index derived from the clustering key
+    IndexingPolicy currentPolicy = new IndexingPolicy();
+    currentPolicy.setIncludedPaths(Collections.singletonList(new IncludedPath("/values/c4/?")));
+    currentPolicy.setCompositeIndexes(
+        Collections.singletonList(
+            Arrays.asList(
+                compositePath("/concatenatedPartitionKey", CompositePathSortOrder.ASCENDING),
+                compositePath("/clusteringKey/c2", CompositePathSortOrder.ASCENDING))));
+    when(repairContainerProperties.getIndexingPolicy()).thenReturn(currentPolicy);
+
+    // Act
+    admin.repairTable(namespace, table, tableMetadata, Collections.emptyMap());
+
+    // Assert: the composite index already matches, so the container is not replaced
+    verify(container, never()).replace(any(CosmosContainerProperties.class));
+  }
+
+  @Test
+  public void repairTable_WhenCompositeIndexDiffers_ShouldReplaceContainer()
+      throws ExecutionException {
+    // Arrange: a table with a clustering key, so the desired indexing policy has a composite index
+    String namespace = "ns";
+    String table = "tbl";
+    TableMetadata tableMetadata =
+        TableMetadata.newBuilder()
+            .addColumn("c1", DataType.INT)
+            .addColumn("c2", DataType.TEXT)
+            .addColumn("c3", DataType.BIGINT)
+            .addColumn("c4", DataType.INT)
+            .addPartitionKey("c1")
+            .addClusteringKey("c2", Order.ASC)
+            .addSecondaryIndex("c4")
+            .build();
+    CosmosContainer metadataContainer = setUpRepairTableMocks(namespace, table);
+    stubStoredTableMetadata(
+        metadataContainer,
+        CosmosTableMetadata.newBuilder()
+            .id(getFullTableName(namespace, table))
+            .partitionKeyNames(Sets.newLinkedHashSet("c1"))
+            .clusteringKeyNames(Sets.newLinkedHashSet("c2"))
+            .clusteringOrders(ImmutableMap.of("c2", "ASC"))
+            .columns(ImmutableMap.of("c1", "int", "c2", "text", "c3", "bigint", "c4", "int"))
+            .secondaryIndexNames(ImmutableSet.of("c4"))
+            .build());
+    // The included paths match, but the composite index is missing the clustering-key path, so the
+    // policy differs only on the composite-index dimension
+    IndexingPolicy currentPolicy = new IndexingPolicy();
+    currentPolicy.setIncludedPaths(Collections.singletonList(new IncludedPath("/values/c4/?")));
+    currentPolicy.setCompositeIndexes(
+        Collections.singletonList(
+            Collections.singletonList(
+                compositePath("/concatenatedPartitionKey", CompositePathSortOrder.ASCENDING))));
+    when(repairContainerProperties.getIndexingPolicy()).thenReturn(currentPolicy);
+
+    // Act
+    admin.repairTable(namespace, table, tableMetadata, Collections.emptyMap());
+
+    // Assert: the composite index is stale, so the container is replaced to fix it
+    verify(container).replace(any(CosmosContainerProperties.class));
+  }
+
+  @Test
+  public void repairTable_WhenClusteringKeyButNoSecondaryIndex_ShouldNotThrow()
+      throws ExecutionException {
+    // Arrange: a table with a clustering key and no secondary index. computeIndexingPolicy then
+    // sets compositeIndexes but never calls setIncludedPaths, so the desired policy's included
+    // paths come straight from the SDK getter. This verifies that comparison does not throw (the
+    // SDK lazily initializes getIncludedPaths()/getCompositeIndexes() to empty lists, never null).
+    String namespace = "ns";
+    String table = "tbl";
+    TableMetadata tableMetadata =
+        TableMetadata.newBuilder()
+            .addColumn("c1", DataType.INT)
+            .addColumn("c2", DataType.TEXT)
+            .addColumn("c3", DataType.BIGINT)
+            .addPartitionKey("c1")
+            .addClusteringKey("c2", Order.ASC)
+            .build();
+    CosmosContainer metadataContainer = setUpRepairTableMocks(namespace, table);
+    stubStoredTableMetadata(
+        metadataContainer,
+        CosmosTableMetadata.newBuilder()
+            .id(getFullTableName(namespace, table))
+            .partitionKeyNames(Sets.newLinkedHashSet("c1"))
+            .clusteringKeyNames(Sets.newLinkedHashSet("c2"))
+            .clusteringOrders(ImmutableMap.of("c2", "ASC"))
+            .columns(ImmutableMap.of("c1", "int", "c2", "text", "c3", "bigint"))
+            .build());
+
+    // Act Assert
+    assertThatCode(() -> admin.repairTable(namespace, table, tableMetadata, Collections.emptyMap()))
+        .doesNotThrowAnyException();
+  }
+
+  private static CompositePath compositePath(String path, CompositePathSortOrder order) {
+    CompositePath compositePath = new CompositePath();
+    compositePath.setPath(path);
+    compositePath.setOrder(order);
+    return compositePath;
   }
 
   @Test
@@ -1115,12 +1628,15 @@ public class CosmosAdminTest {
     CosmosStoredProcedure storedProcedure = mock(CosmosStoredProcedure.class);
     when(scripts.getStoredProcedure(CosmosAdmin.STORED_PROCEDURE_FILE_NAME))
         .thenReturn(storedProcedure);
+    stubStoredProcedure(
+        storedProcedure, admin.computeContainerStoredProcedureProperties().getBody());
     // Existing container properties
     CosmosContainerResponse response = mock(CosmosContainerResponse.class);
-    when(database.createContainerIfNotExists(table, "/concatenatedPartitionKey"))
+    when(database.createContainerIfNotExists(any(CosmosContainerProperties.class)))
         .thenReturn(response);
     CosmosContainerProperties properties = mock(CosmosContainerProperties.class);
     when(response.getProperties()).thenReturn(properties);
+    when(properties.getIndexingPolicy()).thenReturn(new IndexingPolicy());
 
     // Act
     admin.repairTable(namespace, table, tableMetadata, Collections.emptyMap());
@@ -1302,7 +1818,7 @@ public class CosmosAdminTest {
                 ThroughputProperties.createManualThroughput(
                     Integer.parseInt(CosmosAdmin.DEFAULT_REQUEST_UNIT))));
     verify(client, times(4)).getDatabase(METADATA_DATABASE);
-    verify(metadataDatabase).createContainerIfNotExists(CosmosAdmin.NAMESPACES_CONTAINER, "/id");
+    verifyNamespacesContainerCreatedWithV2(metadataDatabase);
     verify(namespacesContainer).createItem(new CosmosNamespace(METADATA_DATABASE));
     verify(namespacesContainer).upsertItem(new CosmosNamespace(namespace));
   }
@@ -1337,7 +1853,7 @@ public class CosmosAdminTest {
                 ThroughputProperties.createManualThroughput(
                     Integer.parseInt(CosmosAdmin.DEFAULT_REQUEST_UNIT))));
     verify(client, times(4)).getDatabase(METADATA_DATABASE);
-    verify(metadataDatabase).createContainerIfNotExists(CosmosAdmin.NAMESPACES_CONTAINER, "/id");
+    verifyNamespacesContainerCreatedWithV2(metadataDatabase);
     verify(namespacesContainer).createItem(new CosmosNamespace(METADATA_DATABASE));
     verify(namespacesContainer).upsertItem(new CosmosNamespace(namespace));
   }
@@ -1374,7 +1890,7 @@ public class CosmosAdminTest {
                 ThroughputProperties.createManualThroughput(
                     Integer.parseInt(CosmosAdmin.DEFAULT_REQUEST_UNIT))));
     verify(client, times(4)).getDatabase(METADATA_DATABASE);
-    verify(metadataDatabase).createContainerIfNotExists(CosmosAdmin.NAMESPACES_CONTAINER, "/id");
+    verifyNamespacesContainerCreatedWithV2(metadataDatabase);
     verify(namespacesContainer).createItem(new CosmosNamespace(METADATA_DATABASE));
     verify(namespacesContainer).upsertItem(new CosmosNamespace(namespace));
   }
@@ -1414,7 +1930,7 @@ public class CosmosAdminTest {
             refEq(
                 ThroughputProperties.createManualThroughput(
                     Integer.parseInt(CosmosAdmin.DEFAULT_REQUEST_UNIT))));
-    verify(metadataDatabase).createContainerIfNotExists(CosmosAdmin.NAMESPACES_CONTAINER, "/id");
+    verifyNamespacesContainerCreatedWithV2(metadataDatabase);
     verify(namespacesContainer).createItem(new CosmosNamespace(METADATA_DATABASE));
     verify(tableMetadataContainer)
         .queryItems(
@@ -1424,5 +1940,16 @@ public class CosmosAdminTest {
     verify(metadataDatabase, times(4)).getContainer(CosmosAdmin.NAMESPACES_CONTAINER);
     verify(namespacesContainer).upsertItem(new CosmosNamespace("ns1"));
     verify(namespacesContainer).upsertItem(new CosmosNamespace("ns2"));
+  }
+
+  private void verifyNamespacesContainerCreatedWithV2(CosmosDatabase metadataDatabase) {
+    ArgumentCaptor<CosmosContainerProperties> containerPropertiesCaptor =
+        ArgumentCaptor.forClass(CosmosContainerProperties.class);
+    verify(metadataDatabase).createContainerIfNotExists(containerPropertiesCaptor.capture());
+    CosmosContainerProperties properties = containerPropertiesCaptor.getValue();
+    assertThat(properties.getId()).isEqualTo(CosmosAdmin.NAMESPACES_CONTAINER);
+    assertThat(properties.getPartitionKeyDefinition().getPaths()).containsExactly("/id");
+    assertThat(properties.getPartitionKeyDefinition().getVersion())
+        .isEqualTo(PartitionKeyDefinitionVersion.V2);
   }
 }

@@ -2,7 +2,7 @@ package com.scalar.db.service;
 
 import com.scalar.db.api.DistributedTransactionAdmin;
 import com.scalar.db.api.DistributedTransactionManager;
-import com.scalar.db.api.TwoPhaseCommitTransactionManager;
+import com.scalar.db.api.GlobalTransactionManager;
 import com.scalar.db.config.DatabaseConfig;
 import java.io.File;
 import java.io.IOException;
@@ -10,18 +10,17 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.Objects;
 import java.util.Properties;
-import javax.annotation.Nullable;
 
 /**
  * A factory class to instantiate {@link DistributedTransactionManager} and {@link
- * DistributedTransactionAdmin} and {@link TwoPhaseCommitTransactionManager}
+ * DistributedTransactionAdmin}
  */
-public class TransactionFactory {
+public final class TransactionFactory {
   private final DatabaseConfig config;
 
   /**
    * @param config a database config
-   * @deprecated As of release 3.6.0. Will be removed in release 5.0.0. Use {@link
+   * @deprecated As of release 3.6.0. Will be removed in release 4.0.0. Use {@link
    *     #create(Properties)}, {@link #create(Path)}, {@link #create(File)}, or {@link
    *     #create(String)} instead
    */
@@ -49,14 +48,14 @@ public class TransactionFactory {
   }
 
   /**
-   * Returns a {@link TwoPhaseCommitTransactionManager} instance
+   * Returns a {@link GlobalTransactionManager} instance.
    *
-   * @return a {@link TwoPhaseCommitTransactionManager} instance. If the transaction manager does
-   *     not support the two-phase commit interface, returns {@code null}.
+   * @return a {@link GlobalTransactionManager} instance
+   * @throws UnsupportedOperationException if the transaction manager does not support global
+   *     transactions
    */
-  @Nullable
-  public TwoPhaseCommitTransactionManager getTwoPhaseCommitTransactionManager() {
-    return ProviderManager.createTwoPhaseCommitTransactionManager(config);
+  public GlobalTransactionManager getGlobalTransactionManager() {
+    return ProviderManager.createGlobalTransactionManager(config);
   }
 
   /**

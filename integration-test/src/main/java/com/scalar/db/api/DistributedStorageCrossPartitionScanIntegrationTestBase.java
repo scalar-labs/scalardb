@@ -69,7 +69,7 @@ public abstract class DistributedStorageCrossPartitionScanIntegrationTestBase {
 
   private static final String TEST_NAME = "storage_cross_part_scan";
   private static final String NAMESPACE_BASE_NAME = "int_test_" + TEST_NAME + "_";
-  private static final String CONDITION_TEST_TABLE = "condition_test_table";
+  protected static final String CONDITION_TEST_TABLE = "condition_test_table";
   private static final String PARTITION_KEY_NAME = "pk";
   private static final String COL_NAME1 = "c1";
   private static final String COL_NAME2 = "c2";
@@ -696,11 +696,11 @@ public abstract class DistributedStorageCrossPartitionScanIntegrationTestBase {
     truncateTable();
   }
 
-  private void truncateTable() throws ExecutionException {
+  protected void truncateTable() throws ExecutionException {
     admin.truncateTable(getNamespaceName(), CONDITION_TEST_TABLE);
   }
 
-  private void truncateTable(DataType firstColumnType, DataType secondColumnType)
+  protected void truncateTable(DataType firstColumnType, DataType secondColumnType)
       throws ExecutionException {
     admin.truncateTable(
         getNamespaceName(firstColumnType), getTableName(firstColumnType, secondColumnType));
@@ -850,6 +850,50 @@ public abstract class DistributedStorageCrossPartitionScanIntegrationTestBase {
 
     // Assert
     assertScanResult(actual, getExpectedNullResults(operator), description(column, operator));
+  }
+
+  @Test
+  public void scan_WithComparisonConditionOnNullRecords_ShouldReturnOnlyMatchingNonNullRecords()
+      throws java.util.concurrent.ExecutionException, InterruptedException {
+    prepareNullRecords();
+
+    List<Callable<Void>> testCallables = new ArrayList<>();
+    ImmutableList.of(Operator.NE, Operator.GT, Operator.GTE, Operator.LT, Operator.LTE)
+        .forEach(
+            operator -> {
+              for (Column<?> column : prepareNonKeyColumns(CONDITION_TEST_PREDICATE_VALUE)) {
+                testCallables.add(
+                    () -> {
+                      scan_WithComparisonConditionOnNullRecords_ShouldReturnOnlyMatchingNonNullRecords(
+                          column, operator, CONDITION_TEST_PREDICATE_VALUE);
+                      return null;
+                    });
+              }
+            });
+
+    executeInParallel(testCallables);
+  }
+
+  private void scan_WithComparisonConditionOnNullRecords_ShouldReturnOnlyMatchingNonNullRecords(
+      Column<?> column, Operator operator, int value) throws IOException, ExecutionException {
+    // Arrange
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(getNamespaceName())
+            .table(CONDITION_TEST_TABLE)
+            .all()
+            .where(ConditionBuilder.buildConditionalExpression(column, operator))
+            .build();
+
+    // Act
+    List<Result> actual = scanAll(scan);
+
+    // Assert
+    List<Integer> expected =
+        getExpectedResults(column.getDataType(), operator, value).stream()
+            .filter(i -> i % 2 != 0)
+            .collect(Collectors.toList());
+    assertScanResult(actual, expected, description(column, operator, value));
   }
 
   @ParameterizedTest(name = "column with conditions: {0}")
@@ -1035,38 +1079,6 @@ public abstract class DistributedStorageCrossPartitionScanIntegrationTestBase {
     testCallables.add(
         () -> {
           scan_WithLikeCondition_ShouldReturnProperResult(
-              prepareScanWithLike(true, "+%scalar[$]", "+"),
-              ImmutableList.of(3),
-              "escape % with specified escape");
-          return null;
-        });
-    testCallables.add(
-        () -> {
-          scan_WithLikeCondition_ShouldReturnProperResult(
-              prepareScanWithLike(true, "+_scalar[$]", "+"),
-              ImmutableList.of(4),
-              "escape _ with specified escape");
-          return null;
-        });
-    testCallables.add(
-        () -> {
-          scan_WithLikeCondition_ShouldReturnProperResult(
-              prepareScanWithLike(true, "\\%scalar[$]", ""),
-              ImmutableList.of(5, 6),
-              "no escape character");
-          return null;
-        });
-    testCallables.add(
-        () -> {
-          scan_WithLikeCondition_ShouldReturnProperResult(
-              prepareScanWithLike(true, "\\_scalar[$]", ""),
-              ImmutableList.of(6),
-              "no escape character");
-          return null;
-        });
-    testCallables.add(
-        () -> {
-          scan_WithLikeCondition_ShouldReturnProperResult(
               prepareScanWithLike(false, "\\%scalar[$]"),
               ImmutableList.of(1, 2, 4, 5, 6, 7),
               "not like and escape % with default escape");
@@ -1080,22 +1092,57 @@ public abstract class DistributedStorageCrossPartitionScanIntegrationTestBase {
               "not like and escape _ with default escape");
           return null;
         });
-    testCallables.add(
-        () -> {
-          scan_WithLikeCondition_ShouldReturnProperResult(
-              prepareScanWithLike(false, "+%scalar[$]", "+"),
-              ImmutableList.of(1, 2, 4, 5, 6, 7),
-              "not like and escape % with specified escape");
-          return null;
-        });
-    testCallables.add(
-        () -> {
-          scan_WithLikeCondition_ShouldReturnProperResult(
-              prepareScanWithLike(false, "\\_scalar[$]", ""),
-              ImmutableList.of(1, 2, 3, 4, 5, 7),
-              "not like with no escape character");
-          return null;
-        });
+    if (isLikeExpressionWithCustomEscapeCharSupported()) {
+      testCallables.add(
+          () -> {
+            scan_WithLikeCondition_ShouldReturnProperResult(
+                prepareScanWithLike(true, "+%scalar[$]", "+"),
+                ImmutableList.of(3),
+                "escape % with specified escape");
+            return null;
+          });
+      testCallables.add(
+          () -> {
+            scan_WithLikeCondition_ShouldReturnProperResult(
+                prepareScanWithLike(true, "+_scalar[$]", "+"),
+                ImmutableList.of(4),
+                "escape _ with specified escape");
+            return null;
+          });
+      testCallables.add(
+          () -> {
+            scan_WithLikeCondition_ShouldReturnProperResult(
+                prepareScanWithLike(true, "\\%scalar[$]", ""),
+                ImmutableList.of(5, 6),
+                "no escape character");
+            return null;
+          });
+      testCallables.add(
+          () -> {
+            scan_WithLikeCondition_ShouldReturnProperResult(
+                prepareScanWithLike(true, "\\_scalar[$]", ""),
+                ImmutableList.of(6),
+                "no escape character");
+            return null;
+          });
+
+      testCallables.add(
+          () -> {
+            scan_WithLikeCondition_ShouldReturnProperResult(
+                prepareScanWithLike(false, "+%scalar[$]", "+"),
+                ImmutableList.of(1, 2, 4, 5, 6, 7),
+                "not like and escape % with specified escape");
+            return null;
+          });
+      testCallables.add(
+          () -> {
+            scan_WithLikeCondition_ShouldReturnProperResult(
+                prepareScanWithLike(false, "\\_scalar[$]", ""),
+                ImmutableList.of(1, 2, 3, 4, 5, 7),
+                "not like with no escape character");
+            return null;
+          });
+    }
 
     executeInParallel(testCallables);
   }
@@ -1268,6 +1315,10 @@ public abstract class DistributedStorageCrossPartitionScanIntegrationTestBase {
   }
 
   protected boolean isConditionOnBlobColumnSupported() {
+    return true;
+  }
+
+  protected boolean isLikeExpressionWithCustomEscapeCharSupported() {
     return true;
   }
 }

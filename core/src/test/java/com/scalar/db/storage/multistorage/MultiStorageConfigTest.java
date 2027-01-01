@@ -3,6 +3,7 @@ package com.scalar.db.storage.multistorage;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.scalar.db.common.CoreError;
 import com.scalar.db.config.DatabaseConfig;
 import java.util.Collections;
 import java.util.Properties;
@@ -81,6 +82,94 @@ public class MultiStorageConfigTest {
     assertThat(config.getNamespaceStorageMap().get("namespace2")).isEqualTo("mysql");
 
     assertThat(config.getDefaultStorage()).isEqualTo("cassandra");
+  }
+
+  @Test
+  public void constructor_StoragesNotGiven_ShouldLoadInSameWayAsWhenStoragesGiven() {
+    // Arrange
+    Properties props = new Properties();
+    props.setProperty(DatabaseConfig.STORAGE, "multi-storage");
+
+    props.setProperty(MultiStorageConfig.STORAGES + ".cassandra.storage", "cassandra");
+    props.setProperty(MultiStorageConfig.STORAGES + ".cassandra.contact_points", "localhost");
+    props.setProperty(MultiStorageConfig.STORAGES + ".cassandra.contact_port", "7000");
+    props.setProperty(MultiStorageConfig.STORAGES + ".cassandra.username", "cassandra");
+    props.setProperty(MultiStorageConfig.STORAGES + ".cassandra.password", "cassandra");
+    props.setProperty(MultiStorageConfig.STORAGES + ".mysql.storage", "jdbc");
+    props.setProperty(
+        MultiStorageConfig.STORAGES + ".mysql.contact_points", "jdbc:mysql://localhost:3306/");
+    props.setProperty(MultiStorageConfig.STORAGES + ".mysql.username", "root");
+    props.setProperty(MultiStorageConfig.STORAGES + ".mysql.password", "mysql");
+
+    props.setProperty(
+        MultiStorageConfig.NAMESPACE_MAPPING, "namespace1:cassandra,namespace2:mysql");
+
+    props.setProperty(MultiStorageConfig.DEFAULT_STORAGE, "cassandra");
+
+    // Global properties for all storages
+    props.setProperty(DatabaseConfig.CROSS_PARTITION_SCAN, "true");
+
+    Properties propsWithStorages = new Properties();
+    propsWithStorages.putAll(props);
+    propsWithStorages.setProperty(MultiStorageConfig.STORAGES, "cassandra,mysql");
+
+    // Act
+    MultiStorageConfig actual = new MultiStorageConfig(new DatabaseConfig(props));
+
+    // Assert
+    MultiStorageConfig expected = new MultiStorageConfig(new DatabaseConfig(propsWithStorages));
+    assertThat(actual.getDatabasePropertiesMap()).containsOnlyKeys("cassandra", "mysql");
+    assertThat(actual.getDatabasePropertiesMap()).isEqualTo(expected.getDatabasePropertiesMap());
+    assertThat(actual.getNamespaceStorageMap()).isEqualTo(expected.getNamespaceStorageMap());
+    assertThat(actual.getDefaultStorage()).isEqualTo(expected.getDefaultStorage());
+  }
+
+  @Test
+  public void constructor_StorageNotInStoragesGiven_ShouldIgnoreIt() {
+    // Arrange
+    Properties props = new Properties();
+    props.setProperty(DatabaseConfig.STORAGE, "multi-storage");
+    props.setProperty(MultiStorageConfig.STORAGES, "cassandra");
+    props.setProperty(MultiStorageConfig.STORAGES + ".cassandra.storage", "cassandra");
+    props.setProperty(MultiStorageConfig.STORAGES + ".mysql.storage", "jdbc");
+    props.setProperty(MultiStorageConfig.DEFAULT_STORAGE, "cassandra");
+
+    // Act
+    MultiStorageConfig config = new MultiStorageConfig(new DatabaseConfig(props));
+
+    // Assert
+    assertThat(config.getDatabasePropertiesMap()).containsOnlyKeys("cassandra");
+  }
+
+  @Test
+  public void constructor_StorageNameContainingPeriodGivenInStorages_ShouldLoadProperly() {
+    // Arrange
+    Properties props = new Properties();
+    props.setProperty(DatabaseConfig.STORAGE, "multi-storage");
+    props.setProperty(MultiStorageConfig.STORAGES, "my.db");
+    props.setProperty(MultiStorageConfig.STORAGES + ".my.db.storage", "jdbc");
+    props.setProperty(MultiStorageConfig.DEFAULT_STORAGE, "my.db");
+
+    // Act
+    MultiStorageConfig config = new MultiStorageConfig(new DatabaseConfig(props));
+
+    // Assert
+    assertThat(config.getDatabasePropertiesMap()).containsOnlyKeys("my.db");
+    assertThat(config.getDatabasePropertiesMap().get("my.db").getProperty(DatabaseConfig.STORAGE))
+        .isEqualTo("jdbc");
+  }
+
+  @Test
+  public void constructor_NoStorageGiven_ShouldThrowIllegalArgumentException() {
+    // Arrange
+    Properties props = new Properties();
+    props.setProperty(DatabaseConfig.STORAGE, "multi-storage");
+    props.setProperty(MultiStorageConfig.DEFAULT_STORAGE, "cassandra");
+
+    // Act Assert
+    assertThatThrownBy(() -> new MultiStorageConfig(new DatabaseConfig(props)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(CoreError.MULTI_STORAGE_STORAGE_NOT_FOUND.buildMessage("cassandra"));
   }
 
   @Test
@@ -221,7 +310,7 @@ public class MultiStorageConfigTest {
     props.setProperty(DatabaseConfig.STORAGE, "multi-storage");
 
     props.setProperty(MultiStorageConfig.STORAGES, "db,mysql");
-    props.setProperty(MultiStorageConfig.STORAGES + ".db.storage", "multis-torage"); // nested
+    props.setProperty(MultiStorageConfig.STORAGES + ".db.storage", "multi-storage"); // nested
     props.setProperty(MultiStorageConfig.STORAGES + ".db.contact_points", "localhost");
     props.setProperty(MultiStorageConfig.STORAGES + ".db.username", "user");
     props.setProperty(MultiStorageConfig.STORAGES + ".db.password", "pass");
@@ -242,6 +331,62 @@ public class MultiStorageConfigTest {
 
     // Act Assert
     assertThatThrownBy(() -> new MultiStorageConfig(new DatabaseConfig(props)))
-        .isInstanceOf(IllegalArgumentException.class);
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(
+            CoreError.MULTI_STORAGE_NESTED_MULTI_STORAGE_DEFINITION_NOT_SUPPORTED.buildMessage(
+                "db"));
+  }
+
+  @Test
+  public void
+      constructor_StoragePropertyNotGivenForStorageInStorages_ShouldThrowIllegalArgumentException() {
+    // Arrange
+    Properties props = new Properties();
+    props.setProperty(DatabaseConfig.STORAGE, "multi-storage");
+    props.setProperty(MultiStorageConfig.STORAGES, "cassandra,mysql");
+    props.setProperty(MultiStorageConfig.STORAGES + ".cassandra.storage", "cassandra");
+    props.setProperty(MultiStorageConfig.STORAGES + ".mysql.username", "root");
+    props.setProperty(MultiStorageConfig.DEFAULT_STORAGE, "cassandra");
+
+    // Act Assert
+    assertThatThrownBy(() -> new MultiStorageConfig(new DatabaseConfig(props)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(
+            CoreError.MULTI_STORAGE_STORAGE_PROPERTY_NOT_SPECIFIED.buildMessage(
+                "mysql", "scalar.db.multi_storage.storages.mysql.storage"));
+  }
+
+  @Test
+  public void
+      constructor_StoragesNotGivenAndStorageNameMistyped_ShouldThrowIllegalArgumentException() {
+    // Arrange
+    Properties props = new Properties();
+    props.setProperty(DatabaseConfig.STORAGE, "multi-storage");
+    props.setProperty(MultiStorageConfig.STORAGES + ".mysql.storage", "jdbc");
+    props.setProperty(MultiStorageConfig.STORAGES + ".mysq.username", "root"); // mistyped
+    props.setProperty(MultiStorageConfig.DEFAULT_STORAGE, "mysql");
+
+    // Act Assert
+    assertThatThrownBy(() -> new MultiStorageConfig(new DatabaseConfig(props)))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessage(
+            CoreError.MULTI_STORAGE_STORAGE_PROPERTY_NOT_SPECIFIED.buildMessage(
+                "mysq", "scalar.db.multi_storage.storages.mysq.storage"));
+  }
+
+  @Test
+  public void constructor_EmptyStoragePropertyGiven_ShouldLoadProperly() {
+    // Arrange
+    Properties props = new Properties();
+    props.setProperty(DatabaseConfig.STORAGE, "multi-storage");
+    props.setProperty(MultiStorageConfig.STORAGES + ".db.storage", "");
+    props.setProperty(MultiStorageConfig.DEFAULT_STORAGE, "db");
+
+    // Act
+    MultiStorageConfig config = new MultiStorageConfig(new DatabaseConfig(props));
+
+    // Assert
+    assertThat(new DatabaseConfig(config.getDatabasePropertiesMap().get("db")).getStorage())
+        .isEqualTo("cassandra");
   }
 }

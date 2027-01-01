@@ -6,6 +6,7 @@ import com.scalar.db.api.ConditionBuilder;
 import com.scalar.db.api.ConditionSetBuilder;
 import com.scalar.db.api.ConditionalExpression;
 import com.scalar.db.api.Consistency;
+import com.scalar.db.api.DistributedStorage;
 import com.scalar.db.api.DistributedStorageAdmin;
 import com.scalar.db.api.Get;
 import com.scalar.db.api.GetBuilder;
@@ -15,6 +16,7 @@ import com.scalar.db.api.MutationCondition;
 import com.scalar.db.api.Operation;
 import com.scalar.db.api.Put;
 import com.scalar.db.api.PutBuilder;
+import com.scalar.db.api.Result;
 import com.scalar.db.api.Scan;
 import com.scalar.db.api.ScanAll;
 import com.scalar.db.api.ScanBuilder;
@@ -37,6 +39,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
@@ -225,15 +228,10 @@ public final class ConsensusCommitUtils {
       if (TRANSACTION_META_COLUMNS.containsKey(nonPrimaryKeyColumn)) {
         continue;
       }
-      // check if a column that has either the following name exists or not:
-      //   - "before_" + the column name
-      //   - the column name without the "before_" prefix
-      // if both columns don't exist, the table metadata is not transactional
+      // every non-primary key column must have the corresponding before image column unless the
+      // column itself is a before image column
       if (!tableMetadata.getColumnNames().contains(Attribute.BEFORE_PREFIX + nonPrimaryKeyColumn)
-          && !(nonPrimaryKeyColumn.startsWith(Attribute.BEFORE_PREFIX)
-              && tableMetadata
-                  .getColumnNames()
-                  .contains(nonPrimaryKeyColumn.substring(Attribute.BEFORE_PREFIX.length())))) {
+          && !isBeforeImageColumn(nonPrimaryKeyColumn, tableMetadata)) {
         return false;
       }
     }
@@ -272,12 +270,7 @@ public final class ConsensusCommitUtils {
     Set<String> transactionMetaColumns = new HashSet<>(TRANSACTION_META_COLUMNS.keySet());
     transactionMetaColumns.addAll(
         tableMetadata.getColumnNames().stream()
-            .filter(c -> c.startsWith(Attribute.BEFORE_PREFIX))
-            .filter(
-                c ->
-                    tableMetadata
-                        .getColumnNames()
-                        .contains(c.substring(Attribute.BEFORE_PREFIX.length())))
+            .filter(c -> isBeforeImageColumn(c, tableMetadata))
             .collect(Collectors.toSet()));
 
     TableMetadata.Builder builder = TableMetadata.newBuilder();
@@ -324,11 +317,12 @@ public final class ConsensusCommitUtils {
       return true;
     }
     if (columnName.startsWith(Attribute.BEFORE_PREFIX)) {
-      // if the column name without the "before_" prefix exists, it's a part of the before image
-      // columns
-      return tableMetadata
-          .getColumnNames()
-          .contains(columnName.substring(Attribute.BEFORE_PREFIX.length()));
+      // if the column name without the "before_" prefix exists as a non-primary key column, it's a
+      // part of the before image columns. Primary key columns don't have before image columns
+      String baseColumnName = columnName.substring(Attribute.BEFORE_PREFIX.length());
+      return tableMetadata.getColumnNames().contains(baseColumnName)
+          && !tableMetadata.getPartitionKeyNames().contains(baseColumnName)
+          && !tableMetadata.getClusteringKeyNames().contains(baseColumnName);
     }
     return false;
   }
@@ -452,6 +446,85 @@ public final class ConsensusCommitUtils {
     return metadata;
   }
 
+  /**
+   * Re-reads the record physically (with linearizable consistency). This is used to determine the
+   * record's current state when the writer's coordinator state is absent: since a Coordinator state
+   * cleanup process can run, an absent state no longer implies the writer never committed, so a
+   * previously observed (uncommitted) result may be stale.
+   *
+   * @param storage the storage to read from
+   * @param tableMetadataManager the metadata manager used to resolve the table metadata
+   * @param selection the selection that identifies the record (provides namespace/table/metadata)
+   * @param observed the previously observed, uncommitted {@link TransactionResult} for the record
+   * @return the freshly re-read record, or empty if the record no longer exists
+   * @throws ExecutionException if the underlying storage read fails
+   */
+  static Optional<TransactionResult> rereadRecord(
+      DistributedStorage storage,
+      TransactionTableMetadataManager tableMetadataManager,
+      Selection selection,
+      TransactionResult observed)
+      throws ExecutionException {
+    TransactionTableMetadata transactionTableMetadata =
+        getTransactionTableMetadata(tableMetadataManager, selection);
+    TableMetadata tableMetadata = transactionTableMetadata.getTableMetadata();
+    Key partitionKey = ScalarDbUtils.getPartitionKey(observed, tableMetadata);
+    Optional<Key> clusteringKey = ScalarDbUtils.getClusteringKey(observed, tableMetadata);
+    Optional<Result> result = storage.get(buildReReadGet(selection, partitionKey, clusteringKey));
+    return result.map(TransactionResult::new);
+  }
+
+  /**
+   * Creates a {@link Get} that reads the record identified by the specified snapshot key. All
+   * columns are read (no projections) with linearizable consistency so the before image and the
+   * transaction metadata are available.
+   *
+   * @param key the snapshot key identifying the record
+   * @return a {@code Get} for the record
+   */
+  static Get createGet(Snapshot.Key key) {
+    return createGet(
+        key.getNamespace(),
+        key.getTable(),
+        key.getPartitionKey(),
+        key.getClusteringKey().orElse(null));
+  }
+
+  /**
+   * Creates a {@link Get} that reads the record the specified keys identify. All columns are read
+   * (no projections) with linearizable consistency so the before image and the transaction metadata
+   * are available.
+   *
+   * @param namespace the namespace of the record
+   * @param table the table of the record
+   * @param partitionKey the partition key of the record
+   * @param clusteringKey the clustering key of the record, or {@code null} if the table has none
+   * @return a {@code Get} for the record
+   */
+  static Get createGet(
+      String namespace, String table, Key partitionKey, @Nullable Key clusteringKey) {
+    GetBuilder.BuildableGetWithPartitionKey buildableGet =
+        Get.newBuilder()
+            .namespace(namespace)
+            .table(table)
+            .partitionKey(partitionKey)
+            .consistency(Consistency.LINEARIZABLE);
+    if (clusteringKey != null) {
+      buildableGet.clusteringKey(clusteringKey);
+    }
+    return buildableGet.build();
+  }
+
+  private static Get buildReReadGet(
+      Selection selection, Key partitionKey, Optional<Key> clusteringKey) {
+    assert selection.forNamespace().isPresent() && selection.forTable().isPresent();
+    return createGet(
+        selection.forNamespace().get(),
+        selection.forTable().get(),
+        partitionKey,
+        clusteringKey.orElse(null));
+  }
+
   static Get prepareGetForStorage(Get get, TableMetadata metadata) {
     GetBuilder.BuildableGetOrGetWithIndexFromExisting builder =
         Get.newBuilder(get).clearProjections().consistency(Consistency.LINEARIZABLE);
@@ -471,8 +544,10 @@ public final class ConsensusCommitUtils {
         Scan.newBuilder(scan).clearProjections().consistency(Consistency.LINEARIZABLE);
 
     if (scan.getLimit() > 0) {
-      // Since the recovery process and the conjunction processing may exclude some records from
-      // the scan result, it is necessary to perform the scan without a limit.
+      // Since the recovery process and the conjunction processing may exclude some records from the
+      // scan result -- and a record's survival is only known after per-row recovery -- the scan
+      // must run without a limit; truncating storage-side could drop a genuinely surviving record.
+      // The limit is instead applied in the app layer after recovery/filtering.
       builder.limit(0);
     }
 
@@ -626,6 +701,35 @@ public final class ConsensusCommitUtils {
   }
 
   /**
+   * Converts a Get with index into an equivalent Scan with index (same index key, conjunctions,
+   * consistency, and attributes, with no limit).
+   *
+   * <p>A Get with index requires an exact (single-record) match and fails when the index matches
+   * multiple physical rows, which can happen transiently while uncommitted records exist. Reading
+   * with the equivalent Scan lets the caller run lazy recovery per matched row and resolve the
+   * transient state. This conversion is shared by the transaction read path ({@code
+   * CrudHandler#read}) and the Serializable validation path ({@code
+   * Snapshot#validateGetWithIndexResult}).
+   *
+   * @param get the Get with index to convert
+   * @return an equivalent Scan with index
+   */
+  static Scan createScanWithIndexFromGet(Get get) {
+    assert get.forNamespace().isPresent() && get.forTable().isPresent();
+    return Scan.newBuilder()
+        .namespace(get.forNamespace().get())
+        .table(get.forTable().get())
+        .indexKey(get.getPartitionKey())
+        .whereOr(
+            get.getConjunctions().stream()
+                .map(c -> ConditionSetBuilder.andConditionSet(c.getConditions()).build())
+                .collect(Collectors.toSet()))
+        .consistency(get.getConsistency())
+        .attributes(get.getAttributes())
+        .build();
+  }
+
+  /**
    * Creates a ScanWithIndex that scans using the before-image index column corresponding to the
    * original selection's index key. This is used to find PREPARED/DELETED records whose committed
    * (before-image) values match the original query.
@@ -728,7 +832,7 @@ public final class ConsensusCommitUtils {
           Set<String> partitionKeyNames = metadata.getPartitionKeyNames();
           Set<String> clusteringKeyNames = metadata.getClusteringKeyNames();
           for (String indexName : secondaryIndexNames) {
-            if (!indexName.startsWith(Attribute.BEFORE_PREFIX)
+            if (!isBeforeImageColumn(indexName, metadata)
                 && !partitionKeyNames.contains(indexName)
                 && !clusteringKeyNames.contains(indexName)
                 && !secondaryIndexNames.contains(Attribute.BEFORE_PREFIX + indexName)) {

@@ -6,7 +6,7 @@ import com.azure.cosmos.CosmosClient;
 import com.azure.cosmos.CosmosContainer;
 import com.azure.cosmos.CosmosDatabase;
 import com.azure.cosmos.CosmosException;
-import com.azure.cosmos.implementation.NotFoundException;
+import com.azure.cosmos.CosmosScripts;
 import com.azure.cosmos.models.CompositePath;
 import com.azure.cosmos.models.CompositePathSortOrder;
 import com.azure.cosmos.models.CosmosContainerProperties;
@@ -18,6 +18,9 @@ import com.azure.cosmos.models.ExcludedPath;
 import com.azure.cosmos.models.IncludedPath;
 import com.azure.cosmos.models.IndexingPolicy;
 import com.azure.cosmos.models.PartitionKey;
+import com.azure.cosmos.models.PartitionKeyDefinition;
+import com.azure.cosmos.models.PartitionKeyDefinitionVersion;
+import com.azure.cosmos.models.PartitionKind;
 import com.azure.cosmos.models.ThroughputProperties;
 import com.azure.cosmos.util.CosmosPagedIterable;
 import com.google.common.annotations.VisibleForTesting;
@@ -50,9 +53,13 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.concurrent.ThreadSafe;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 @ThreadSafe
 public class CosmosAdmin implements DistributedStorageAdmin {
+  private static final Logger logger = LoggerFactory.getLogger(CosmosAdmin.class);
+
   public static final String REQUEST_UNIT = "ru";
   public static final String DEFAULT_REQUEST_UNIT = "400";
   public static final String NO_SCALING = "no-scaling";
@@ -98,7 +105,7 @@ public class CosmosAdmin implements DistributedStorageAdmin {
       throws ExecutionException {
     try {
       createMetadataDatabaseAndNamespaceContainerIfNotExists();
-      createTableInternal(namespace, table, metadata, false);
+      createTableInternal(namespace, table, metadata);
     } catch (IllegalArgumentException e) {
       throw e;
     } catch (Exception e) {
@@ -107,11 +114,10 @@ public class CosmosAdmin implements DistributedStorageAdmin {
     }
   }
 
-  private void createTableInternal(
-      String namespace, String table, TableMetadata metadata, boolean ifNotExists)
+  private void createTableInternal(String namespace, String table, TableMetadata metadata)
       throws ExecutionException {
     checkMetadata(metadata);
-    createContainer(namespace, table, metadata, ifNotExists);
+    createContainer(namespace, table, metadata, false);
     upsertTableMetadata(namespace, table, metadata);
   }
 
@@ -132,45 +138,60 @@ public class CosmosAdmin implements DistributedStorageAdmin {
     CosmosContainerProperties properties = computeContainerProperties(table, metadata);
     if (ifNotExists) {
       cosmosDatabase.createContainerIfNotExists(properties);
+      addOrReplaceStoredProcedure(database, table);
     } else {
       cosmosDatabase.createContainer(properties);
+      addStoredProcedure(database, table);
     }
-    addStoredProcedure(database, table, ifNotExists);
   }
 
-  private void addStoredProcedure(String namespace, String table, boolean ifNotExists)
+  private void addStoredProcedure(String namespace, String table) throws ExecutionException {
+    client
+        .getDatabase(namespace)
+        .getContainer(table)
+        .getScripts()
+        .createStoredProcedure(computeContainerStoredProcedureProperties());
+  }
+
+  private void addOrReplaceStoredProcedure(String namespace, String table)
       throws ExecutionException {
-    CosmosDatabase cosmosDatabase = client.getDatabase(namespace);
+    CosmosScripts scripts = client.getDatabase(namespace).getContainer(table).getScripts();
     CosmosStoredProcedureProperties storedProcedureProperties =
         computeContainerStoredProcedureProperties();
 
-    if (ifNotExists && storedProcedureExists(namespace, table)) {
+    Optional<CosmosStoredProcedureProperties> existingStoredProcedureProperties =
+        readStoredProcedureProperties(scripts);
+    if (!existingStoredProcedureProperties.isPresent()) {
+      scripts.createStoredProcedure(storedProcedureProperties);
       return;
     }
-    cosmosDatabase
-        .getContainer(table)
-        .getScripts()
-        .createStoredProcedure(storedProcedureProperties);
+
+    // The existing stored procedure can differ from the one of this version, for example, when
+    // an older version added it. In that case, replace it with the one of this version.
+    // Replacing a stored procedure requires the properties read from Cosmos DB because they
+    // have the link to it, so this sets the body to them
+    CosmosStoredProcedureProperties properties = existingStoredProcedureProperties.get();
+    if (!properties.getBody().equals(storedProcedureProperties.getBody())) {
+      properties.setBody(storedProcedureProperties.getBody());
+      scripts.getStoredProcedure(STORED_PROCEDURE_FILE_NAME).replace(properties);
+    }
   }
 
-  private boolean storedProcedureExists(String namespace, String table) {
+  private Optional<CosmosStoredProcedureProperties> readStoredProcedureProperties(
+      CosmosScripts scripts) {
     try {
-      client
-          .getDatabase(namespace)
-          .getContainer(table)
-          .getScripts()
-          .getStoredProcedure(STORED_PROCEDURE_FILE_NAME)
-          .read();
-      return true;
+      return Optional.of(
+          scripts.getStoredProcedure(STORED_PROCEDURE_FILE_NAME).read().getProperties());
     } catch (CosmosException e) {
       if (e.getStatusCode() == CosmosErrorCode.NOT_FOUND.get()) {
-        return false;
+        return Optional.empty();
       }
       throw e;
     }
   }
 
-  private CosmosStoredProcedureProperties computeContainerStoredProcedureProperties()
+  @VisibleForTesting
+  CosmosStoredProcedureProperties computeContainerStoredProcedureProperties()
       throws ExecutionException {
     String storedProcedure;
     try (InputStream storedProcedureInputStream =
@@ -192,9 +213,18 @@ public class CosmosAdmin implements DistributedStorageAdmin {
 
   private CosmosContainerProperties computeContainerProperties(
       String table, TableMetadata metadata) {
-    IndexingPolicy indexingPolicy = computeIndexingPolicy(metadata);
-    return new CosmosContainerProperties(table, PARTITION_KEY_PATH)
-        .setIndexingPolicy(indexingPolicy);
+    return containerPropertiesWithV2(table, PARTITION_KEY_PATH)
+        .setIndexingPolicy(computeIndexingPolicy(metadata));
+  }
+
+  private static CosmosContainerProperties containerPropertiesWithV2(
+      String containerId, String partitionKeyPath) {
+    PartitionKeyDefinition partitionKeyDefinition =
+        new PartitionKeyDefinition()
+            .setKind(PartitionKind.HASH)
+            .setPaths(Collections.singletonList(partitionKeyPath))
+            .setVersion(PartitionKeyDefinitionVersion.V2);
+    return new CosmosContainerProperties(containerId, partitionKeyDefinition);
   }
 
   private IndexingPolicy computeIndexingPolicy(TableMetadata metadata) {
@@ -263,9 +293,9 @@ public class CosmosAdmin implements DistributedStorageAdmin {
     ThroughputProperties manualThroughput =
         ThroughputProperties.createManualThroughput(Integer.parseInt(DEFAULT_REQUEST_UNIT));
     client.createDatabaseIfNotExists(metadataDatabase, manualThroughput);
-    CosmosContainerProperties containerProperties =
-        new CosmosContainerProperties(TABLE_METADATA_CONTAINER, "/id");
-    client.getDatabase(metadataDatabase).createContainerIfNotExists(containerProperties);
+    client
+        .getDatabase(metadataDatabase)
+        .createContainerIfNotExists(containerPropertiesWithV2(TABLE_METADATA_CONTAINER, "/id"));
   }
 
   private CosmosContainer getTableMetadataContainer() {
@@ -454,15 +484,41 @@ public class CosmosAdmin implements DistributedStorageAdmin {
   private void updateIndexingPolicy(
       String databaseName, String containerName, TableMetadata newTableMetadata)
       throws ExecutionException {
+    updateIndexingPolicy(databaseName, containerName, newTableMetadata, false);
+  }
+
+  /**
+   * Updates the container's indexing policy to match the given metadata. When {@code
+   * skipWhenAlreadyUpToDate} is true (the repair path), the container's actual indexing policy is
+   * compared against the desired one first and the (RU-consuming) container replace is skipped when
+   * it already matches. The comparison is against the actual physical state -- not the ScalarDB
+   * metadata -- because repair must fix the indexing policy even when the metadata already matches.
+   */
+  private void updateIndexingPolicy(
+      String databaseName,
+      String containerName,
+      TableMetadata newTableMetadata,
+      boolean skipWhenAlreadyUpToDate)
+      throws ExecutionException {
     CosmosDatabase database = client.getDatabase(databaseName);
     try {
       // get the existing container properties
       CosmosContainerResponse response =
-          database.createContainerIfNotExists(containerName, PARTITION_KEY_PATH);
+          database.createContainerIfNotExists(
+              computeContainerProperties(containerName, newTableMetadata));
       CosmosContainerProperties properties = response.getProperties();
 
+      IndexingPolicy newIndexingPolicy = computeIndexingPolicy(newTableMetadata);
+      if (skipWhenAlreadyUpToDate
+          && indexingPolicyUpToDate(properties.getIndexingPolicy(), newIndexingPolicy)) {
+        logger.debug(
+            "The indexing policy for the {} container is already up to date; skipping the indexing policy update",
+            getFullTableName(databaseName, containerName));
+        return;
+      }
+
       // set the new index policy to the container properties
-      properties.setIndexingPolicy(computeIndexingPolicy(newTableMetadata));
+      properties.setIndexingPolicy(newIndexingPolicy);
 
       // update the container properties
       database.getContainer(containerName).replace(properties);
@@ -473,6 +529,35 @@ public class CosmosAdmin implements DistributedStorageAdmin {
               getFullTableName(databaseName, containerName)),
           e);
     }
+  }
+
+  /**
+   * Returns whether the container's current indexing policy already matches the desired one on the
+   * attributes ScalarDB controls: the set of included paths and the composite indexes. The included
+   * paths cover the secondary indexes, plus the partition-key path when the table has no clustering
+   * keys; the composite indexes cover the partition key and clustering keys when the table has
+   * clustering keys. The excluded paths are not compared because Cosmos adds its own (e.g. for the
+   * etag), which would cause spurious mismatches.
+   */
+  private static boolean indexingPolicyUpToDate(IndexingPolicy current, IndexingPolicy desired) {
+    return includedPaths(current).equals(includedPaths(desired))
+        && compositeIndexes(current).equals(compositeIndexes(desired));
+  }
+
+  private static Set<String> includedPaths(IndexingPolicy policy) {
+    return policy.getIncludedPaths().stream()
+        .map(IncludedPath::getPath)
+        .collect(Collectors.toSet());
+  }
+
+  private static List<List<String>> compositeIndexes(IndexingPolicy policy) {
+    return policy.getCompositeIndexes().stream()
+        .map(
+            paths ->
+                paths.stream()
+                    .map(path -> path.getPath() + " " + path.getOrder())
+                    .collect(Collectors.toList()))
+        .collect(Collectors.toList());
   }
 
   @Override
@@ -498,9 +583,12 @@ public class CosmosAdmin implements DistributedStorageAdmin {
       return getTableMetadataContainer()
           .readItem(fullName, new PartitionKey(fullName), CosmosTableMetadata.class)
           .getItem();
-    } catch (NotFoundException e) {
-      // The specified table is not found
-      return null;
+    } catch (CosmosException e) {
+      // The table metadata or the metadata container does not exist
+      if (e.getStatusCode() == CosmosErrorCode.NOT_FOUND.get()) {
+        return null;
+      }
+      throw e;
     }
   }
 
@@ -599,14 +687,44 @@ public class CosmosAdmin implements DistributedStorageAdmin {
       String namespace, String table, TableMetadata metadata, Map<String, String> options)
       throws ExecutionException {
     try {
-      createTableInternal(namespace, table, metadata, true);
-      updateIndexingPolicy(namespace, table, metadata);
+      checkMetadata(metadata);
+      // Always run the physical container repair. The metadata write is guarded by comparing the
+      // stored ScalarDB metadata, while the indexing-policy update is guarded by comparing the
+      // container's actual indexing policy (inside updateIndexingPolicy) -- repair must fix the
+      // physical indexing policy even when the ScalarDB metadata already matches.
+      createContainer(namespace, table, metadata, true);
+      if (tableMetadataAlreadyUpToDate(namespace, table, metadata)) {
+        logger.debug(
+            "The metadata for the {} container is already up to date; skipping the metadata update",
+            getFullTableName(namespace, table));
+      } else {
+        upsertTableMetadata(namespace, table, metadata);
+      }
+      updateIndexingPolicy(namespace, table, metadata, true);
     } catch (IllegalArgumentException e) {
       throw e;
     } catch (Exception e) {
       throw new ExecutionException(
           String.format("Repairing the %s container failed", getFullTableName(namespace, table)),
           e);
+    }
+  }
+
+  /**
+   * Returns whether the stored table metadata already equals the desired metadata. Fails open: if
+   * reading the current metadata throws (e.g. the metadata is corrupt and cannot be parsed), this
+   * returns {@code false} so the caller rewrites the metadata rather than skipping the repair.
+   */
+  private boolean tableMetadataAlreadyUpToDate(
+      String namespace, String table, TableMetadata metadata) {
+    try {
+      return metadata.equals(getTableMetadata(namespace, table));
+    } catch (Exception e) {
+      logger.debug(
+          "Failed to read the stored metadata for the {} container; proceeding with the metadata update",
+          getFullTableName(namespace, table),
+          e);
+      return false;
     }
   }
 
@@ -750,7 +868,9 @@ public class CosmosAdmin implements DistributedStorageAdmin {
     ThroughputProperties manualThroughput =
         ThroughputProperties.createManualThroughput(Integer.parseInt(DEFAULT_REQUEST_UNIT));
     client.createDatabaseIfNotExists(metadataDatabase, manualThroughput);
-    client.getDatabase(metadataDatabase).createContainerIfNotExists(NAMESPACES_CONTAINER, "/id");
+    client
+        .getDatabase(metadataDatabase)
+        .createContainerIfNotExists(containerPropertiesWithV2(NAMESPACES_CONTAINER, "/id"));
 
     // Insert the system namespace to the namespaces table
     getNamespacesContainer().createItem(new CosmosNamespace(metadataDatabase));

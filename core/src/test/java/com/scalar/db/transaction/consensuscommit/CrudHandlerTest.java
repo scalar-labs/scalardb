@@ -4,18 +4,25 @@ import static com.scalar.db.api.ConditionBuilder.column;
 import static com.scalar.db.api.ConditionBuilder.deleteIfExists;
 import static com.scalar.db.api.ConditionBuilder.putIfExists;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockingDetails;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Maps;
 import com.scalar.db.api.ConditionalExpression;
 import com.scalar.db.api.Consistency;
@@ -31,8 +38,10 @@ import com.scalar.db.api.Selection;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.api.TransactionCrudOperable;
 import com.scalar.db.api.TransactionState;
+import com.scalar.db.common.CoreError;
 import com.scalar.db.common.ResultImpl;
 import com.scalar.db.exception.storage.ExecutionException;
+import com.scalar.db.exception.storage.RetriableExecutionException;
 import com.scalar.db.exception.transaction.CrudConflictException;
 import com.scalar.db.exception.transaction.CrudException;
 import com.scalar.db.exception.transaction.ValidationConflictException;
@@ -189,6 +198,40 @@ public class CrudHandlerTest {
 
   private Scan toScanForStorageFrom(Scan scan) {
     return Scan.newBuilder(scan).clearProjections().consistency(Consistency.LINEARIZABLE).build();
+  }
+
+  // The Scan that CrudHandler issues to storage when reading a Get with index: the Scan with index
+  // built from the Get (shared with production via ConsensusCommitUtils), then prepared for
+  // storage.
+  private Scan toIndexScanForStorageFrom(Get getWithIndex) {
+    return ConsensusCommitUtils.prepareScanForStorage(
+        ConsensusCommitUtils.createScanWithIndexFromGet(getWithIndex), TABLE_METADATA);
+  }
+
+  // A Scanner over the given results. iterator() yields a fresh iterator on every call, so the same
+  // scanner can be reused across read retries that re-issue the same scan. Implemented as a real
+  // object (not a Mockito mock) so it is safe to construct inline inside when(...).thenReturn(...).
+  private Scanner scannerOf(Result... results) {
+    List<Result> list = Arrays.asList(results);
+    return new Scanner() {
+      @Override
+      public Optional<Result> one() {
+        throw new UnsupportedOperationException();
+      }
+
+      @Override
+      public List<Result> all() {
+        throw new UnsupportedOperationException();
+      }
+
+      @Override
+      public Iterator<Result> iterator() {
+        return list.iterator();
+      }
+
+      @Override
+      public void close() {}
+    };
   }
 
   private TransactionResult prepareResult(TransactionState state) {
@@ -764,6 +807,104 @@ public class CrudHandlerTest {
   }
 
   @Test
+  public void batchGet_GetsGiven_ShouldReadDistinctRecordsInParallelAndTheOthersOneByOne()
+      throws ExecutionException, CrudException {
+    // Arrange
+    Get get1 = prepareGet();
+    Get get2 = Get.newBuilder(get1).clusteringKey(Key.ofText(ANY_NAME_2, ANY_TEXT_3)).build();
+    Get get3 = prepareGet(); // The same record as get1
+    Get get4 = prepareGetWithIndex();
+    when(storage.get(toGetForStorageFrom(get1)))
+        .thenReturn(Optional.of(prepareResult(TransactionState.COMMITTED)));
+    when(storage.get(toGetForStorageFrom(get2)))
+        .thenReturn(Optional.of(prepareResult(ANY_TEXT_1, ANY_TEXT_3, TransactionState.COMMITTED)));
+    snapshot = new Snapshot(ANY_ID_1, tableMetadataManager, parallelExecutor);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+    List<ParallelExecutor.ParallelExecutorTask> parallelTasks = new ArrayList<>();
+    doAnswer(
+            invocation -> {
+              List<ParallelExecutor.ParallelExecutorTask> tasks = invocation.getArgument(0);
+              parallelTasks.addAll(tasks);
+              for (ParallelExecutor.ParallelExecutorTask task : tasks) {
+                task.run();
+              }
+              return null;
+            })
+        .when(parallelExecutor)
+        .executeBatchGets(any(), eq(ANY_ID_1));
+
+    // Act
+    List<Optional<Result>> results =
+        handler.batchGet(Arrays.asList(get1, get2, get3, get4), context);
+
+    // Assert
+    assertThat(parallelTasks).hasSize(2);
+    assertThat(results).hasSize(4);
+    assertThat(results.get(0)).isPresent();
+    assertThat(results.get(1)).isPresent();
+    assertThat(results.get(0)).isNotEqualTo(results.get(1));
+    assertThat(results.get(2)).isEqualTo(results.get(0));
+    assertThat(results.get(3)).isEmpty();
+    verify(storage).get(toGetForStorageFrom(get1));
+    verify(storage).get(toGetForStorageFrom(get2));
+  }
+
+  @Test
+  public void batchGet_GetFails_ShouldSkipTheGetsNotStartedYetAndThrowTheFailure()
+      throws ExecutionException {
+    // Arrange
+    Get get1 = prepareGet();
+    Get get2 = Get.newBuilder(get1).clusteringKey(Key.ofText(ANY_NAME_2, ANY_TEXT_3)).build();
+    Get get3 = Get.newBuilder(get1).clusteringKey(Key.ofText(ANY_NAME_2, ANY_TEXT_4)).build();
+    ExecutionException failure = new ExecutionException("error");
+    when(storage.get(toGetForStorageFrom(get2))).thenThrow(failure);
+    snapshot = new Snapshot(ANY_ID_1, tableMetadataManager, parallelExecutor);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+    doAnswer(
+            invocation -> {
+              // Run the tasks in reverse order, so that get3 has finished, get2 fails, and get1 has
+              // not started yet when get2 fails
+              List<ParallelExecutor.ParallelExecutorTask> tasks = invocation.getArgument(0);
+              for (int i = tasks.size() - 1; i >= 0; i--) {
+                tasks.get(i).run();
+              }
+              return null;
+            })
+        .when(parallelExecutor)
+        .executeBatchGets(any(), eq(ANY_ID_1));
+
+    // Act Assert
+    assertThatThrownBy(() -> handler.batchGet(Arrays.asList(get1, get2, get3), context))
+        .isInstanceOf(CrudException.class)
+        .hasCause(failure);
+    verify(storage, never()).get(toGetForStorageFrom(get1));
+    verify(storage).get(toGetForStorageFrom(get2));
+    verify(storage).get(toGetForStorageFrom(get3));
+  }
+
+  @Test
+  public void batchGet_SingleGetGiven_ShouldRunItWithoutParallelExecutor()
+      throws ExecutionException, CrudException {
+    // Arrange
+    Get get = prepareGet();
+    when(storage.get(toGetForStorageFrom(get)))
+        .thenReturn(Optional.of(prepareResult(TransactionState.COMMITTED)));
+    snapshot = new Snapshot(ANY_ID_1, tableMetadataManager, parallelExecutor);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    // Act
+    List<Optional<Result>> results = handler.batchGet(Collections.singletonList(get), context);
+
+    // Assert
+    assertThat(results).hasSize(1);
+    assertThat(results.get(0)).isPresent();
+    verify(parallelExecutor, never()).executeBatchGets(any(), any());
+  }
+
+  @Test
   public void get_CalledTwiceUnderRealSnapshot_ReadCommittedIsolation_BothShouldReturnFromStorage()
       throws ExecutionException, CrudException {
     // Arrange
@@ -882,7 +1023,11 @@ public class CrudHandlerTest {
     verify(scanner).close();
     verify(snapshot).putIntoReadSet(key, Optional.of(expected));
     verify(snapshot).putIntoScanSet(scan, Maps.newLinkedHashMap(ImmutableMap.of(key, expected)));
-    verify(snapshot).verifyNoOverlap(scan, ImmutableMap.of(key, expected));
+    verify(snapshot)
+        .verifyNoOverlap(
+            eq(scan),
+            eq(ImmutableMap.of(key, expected)),
+            eq(scanType == ScanType.SCAN ? ImmutableSet.<Snapshot.Key>of() : ImmutableSet.of(key)));
     assertThat(results.size()).isEqualTo(1);
     assertThat(results.get(0))
         .isEqualTo(new FilteredResult(expected, Collections.emptyList(), TABLE_METADATA, false));
@@ -914,7 +1059,7 @@ public class CrudHandlerTest {
     verify(storage).scan(scanForStorage);
     verify(snapshot, never()).putIntoReadSet(any(), any());
     verify(snapshot).putIntoScanSet(scan, Maps.newLinkedHashMap(ImmutableMap.of(key, expected)));
-    verify(snapshot, never()).verifyNoOverlap(any(), any());
+    verify(snapshot, never()).verifyNoOverlap(any(), any(), any());
     assertThat(results.size()).isEqualTo(1);
     assertThat(results.get(0))
         .isEqualTo(new FilteredResult(expected, Collections.emptyList(), TABLE_METADATA, false));
@@ -946,7 +1091,7 @@ public class CrudHandlerTest {
     verify(storage).scan(scanForStorage);
     verify(snapshot, never()).putIntoReadSet(any(), any());
     verify(snapshot, never()).putIntoScanSet(any(), any());
-    verify(snapshot, never()).verifyNoOverlap(any(), any());
+    verify(snapshot, never()).verifyNoOverlap(any(), any(), any());
     assertThat(results.size()).isEqualTo(1);
     assertThat(results.get(0))
         .isEqualTo(new FilteredResult(expected, Collections.emptyList(), TABLE_METADATA, false));
@@ -979,7 +1124,7 @@ public class CrudHandlerTest {
     verify(storage).scan(scanForStorage);
     verify(snapshot, never()).putIntoReadSet(any(), any());
     verify(snapshot).putIntoScanSet(scan, Maps.newLinkedHashMap(ImmutableMap.of(key, expected)));
-    verify(snapshot, never()).verifyNoOverlap(any(), any());
+    verify(snapshot, never()).verifyNoOverlap(any(), any(), any());
     assertThat(results.size()).isEqualTo(1);
     assertThat(results.get(0))
         .isEqualTo(new FilteredResult(expected, Collections.emptyList(), TABLE_METADATA, false));
@@ -1033,7 +1178,11 @@ public class CrudHandlerTest {
     verify(snapshot).putIntoReadSet(key, Optional.of(recoveredResult));
     verify(snapshot)
         .putIntoScanSet(scan, Maps.newLinkedHashMap(ImmutableMap.of(key, recoveredResult)));
-    verify(snapshot).verifyNoOverlap(scan, ImmutableMap.of(key, recoveredResult));
+    verify(snapshot)
+        .verifyNoOverlap(
+            eq(scan),
+            eq(ImmutableMap.of(key, recoveredResult)),
+            eq(scanType == ScanType.SCAN ? ImmutableSet.<Snapshot.Key>of() : ImmutableSet.of(key)));
 
     assertThat(results)
         .containsExactly(
@@ -1087,7 +1236,11 @@ public class CrudHandlerTest {
     verify(scanner).close();
     verify(snapshot).putIntoReadSet(key, Optional.of(recoveredResult));
     verify(snapshot, never()).putIntoScanSet(any(), any());
-    verify(snapshot).verifyNoOverlap(scan, ImmutableMap.of(key, recoveredResult));
+    verify(snapshot)
+        .verifyNoOverlap(
+            eq(scan),
+            eq(ImmutableMap.of(key, recoveredResult)),
+            eq(scanType == ScanType.SCAN ? ImmutableSet.<Snapshot.Key>of() : ImmutableSet.of(key)));
 
     assertThat(results)
         .containsExactly(
@@ -1141,7 +1294,7 @@ public class CrudHandlerTest {
     verify(scanner).close();
     verify(snapshot, never()).putIntoReadSet(any(), any());
     verify(snapshot, never()).putIntoScanSet(any(), any());
-    verify(snapshot, never()).verifyNoOverlap(any(), any());
+    verify(snapshot, never()).verifyNoOverlap(any(), any(), any());
 
     assertThat(results)
         .containsExactly(
@@ -1401,7 +1554,11 @@ public class CrudHandlerTest {
     verify(snapshot).putIntoReadSet(key, Optional.of(transactionResult));
     verify(snapshot)
         .putIntoScanSet(scan, Maps.newLinkedHashMap(ImmutableMap.of(key, transactionResult)));
-    verify(snapshot).verifyNoOverlap(scan, ImmutableMap.of(key, transactionResult));
+    verify(snapshot)
+        .verifyNoOverlap(
+            eq(scan),
+            eq(ImmutableMap.of(key, transactionResult)),
+            eq(scanType == ScanType.SCAN ? ImmutableSet.<Snapshot.Key>of() : ImmutableSet.of(key)));
     assertThat(results.size()).isEqualTo(1);
     assertThat(results.get(0))
         .isEqualTo(
@@ -1464,7 +1621,11 @@ public class CrudHandlerTest {
     verify(snapshot).putIntoReadSet(key, Optional.of(recoveredResult));
     verify(snapshot)
         .putIntoScanSet(scan, Maps.newLinkedHashMap(ImmutableMap.of(key, recoveredResult)));
-    verify(snapshot).verifyNoOverlap(scan, ImmutableMap.of(key, recoveredResult));
+    verify(snapshot)
+        .verifyNoOverlap(
+            eq(scan),
+            eq(ImmutableMap.of(key, recoveredResult)),
+            eq(scanType == ScanType.SCAN ? ImmutableSet.<Snapshot.Key>of() : ImmutableSet.of(key)));
 
     assertThat(results)
         .containsExactly(
@@ -1526,7 +1687,7 @@ public class CrudHandlerTest {
     verify(scanner).close();
     verify(snapshot, never()).putIntoReadSet(any(), any());
     verify(snapshot).putIntoScanSet(scan, Maps.newLinkedHashMap());
-    verify(snapshot).verifyNoOverlap(scan, ImmutableMap.of());
+    verify(snapshot).verifyNoOverlap(scan, ImmutableMap.of(), ImmutableSet.of());
 
     assertThat(results).isEmpty();
   }
@@ -1712,7 +1873,12 @@ public class CrudHandlerTest {
             Maps.newLinkedHashMap(ImmutableMap.of(key2, recoveredResult1, key3, recoveredResult2)));
     verify(snapshot)
         .verifyNoOverlap(
-            scanWithLimit, ImmutableMap.of(key2, recoveredResult1, key3, recoveredResult2));
+            eq(scanWithLimit),
+            eq(ImmutableMap.of(key2, recoveredResult1, key3, recoveredResult2)),
+            eq(
+                scanType == ScanType.SCAN
+                    ? ImmutableSet.<Snapshot.Key>of()
+                    : ImmutableSet.of(key2, key3)));
 
     assertThat(results)
         .containsExactly(
@@ -1844,10 +2010,139 @@ public class CrudHandlerTest {
     verify(snapshot).putIntoReadSet(key1, Optional.of(txResult1));
     verify(snapshot)
         .putIntoScannerSet(scan, Maps.newLinkedHashMap(ImmutableMap.of(key1, txResult1)));
-    verify(snapshot).verifyNoOverlap(scan, ImmutableMap.of(key1, txResult1));
+    verify(snapshot).verifyNoOverlap(scan, ImmutableMap.of(key1, txResult1), ImmutableSet.of(key1));
 
     assertThat(actualResult)
         .hasValue(new FilteredResult(txResult1, Collections.emptyList(), TABLE_METADATA, false));
+  }
+
+  @Test
+  public void getScanner_ScannerProducedKeyAlreadyInWriteSet_ShouldNotExemptTheKey()
+      throws ExecutionException, CrudException, IOException {
+    // Arrange
+    Scan scan = prepareScan();
+    Scan scanForStorage = toScanForStorageFrom(scan);
+    Result result = prepareResult(TransactionState.COMMITTED);
+    Snapshot.Key key = new Snapshot.Key(scan, result, TABLE_METADATA);
+    TransactionResult txResult = new TransactionResult(result);
+    when(scanner.one()).thenReturn(Optional.of(result)).thenReturn(Optional.empty());
+    when(storage.scan(scanForStorage)).thenReturn(scanner);
+    // The transaction wrote the record before the scanner produced it
+    when(snapshot.containsKeyInWriteSet(key)).thenReturn(true);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    // Act
+    try (TransactionCrudOperable.Scanner actualScanner = handler.getScanner(scan, context)) {
+      actualScanner.one();
+    }
+
+    // Assert
+    // The key must not be exempt, so the overlap check still rejects it
+    verify(snapshot).verifyNoOverlap(scan, ImmutableMap.of(key, txResult), ImmutableSet.of());
+  }
+
+  @Test
+  public void getScanner_ScannerProducedKeyAlreadyInDeleteSet_ShouldNotExemptTheKey()
+      throws ExecutionException, CrudException, IOException {
+    // Arrange
+    Scan scan = prepareScan();
+    Scan scanForStorage = toScanForStorageFrom(scan);
+    Result result = prepareResult(TransactionState.COMMITTED);
+    Snapshot.Key key = new Snapshot.Key(scan, result, TABLE_METADATA);
+    TransactionResult txResult = new TransactionResult(result);
+    when(scanner.one()).thenReturn(Optional.of(result)).thenReturn(Optional.empty());
+    when(storage.scan(scanForStorage)).thenReturn(scanner);
+    when(snapshot.containsKeyInDeleteSet(key)).thenReturn(true);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    // Act
+    try (TransactionCrudOperable.Scanner actualScanner = handler.getScanner(scan, context)) {
+      actualScanner.one();
+    }
+
+    // Assert
+    verify(snapshot).verifyNoOverlap(scan, ImmutableMap.of(key, txResult), ImmutableSet.of());
+  }
+
+  @Test
+  public void getScanner_ScannerProducedRowFilteredOutByConjunction_ShouldNotExemptTheKey()
+      throws ExecutionException, CrudException, IOException {
+    // Arrange: the storage row is committed but its current ANY_NAME_4 value (ANY_INT_1) does not
+    // satisfy the scan conjunction (ANY_NAME_4 = ANY_INT_2), so the conjunction filter drops it and
+    // the caller never sees it.
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(ANY_NAMESPACE_NAME)
+            .table(ANY_TABLE_NAME)
+            .all()
+            .where(column(ANY_NAME_4).isEqualToInt(ANY_INT_2))
+            .build();
+    Scan scanForStorage = toScanForStorageFrom(scan);
+    Result result = prepareResult(TransactionState.COMMITTED);
+    when(scanner.one()).thenReturn(Optional.of(result)).thenReturn(Optional.empty());
+    when(storage.scan(scanForStorage)).thenReturn(scanner);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    // Act
+    try (TransactionCrudOperable.Scanner actualScanner = handler.getScanner(scan, context)) {
+      actualScanner.one();
+    }
+
+    // Assert
+    // A row that is never delivered must not become exempt. Otherwise a later write to that key
+    // would skip the range and conjunction checks even though the scan did not return the record.
+    verify(snapshot).verifyNoOverlap(scan, ImmutableMap.of(), ImmutableSet.of());
+    verify(snapshot, never()).putIntoReadSet(any(), any());
+  }
+
+  @Test
+  public void getScanner_SnapshotScannerProducedKeyAlreadyInWriteSet_ShouldNotExemptTheKey()
+      throws ExecutionException, CrudException, IOException {
+    // Arrange: the scan is already in the scan set, so the cached snapshot scanner serves it
+    Scan scan = prepareScan();
+    Result result = prepareResult(TransactionState.COMMITTED);
+    Snapshot.Key key = new Snapshot.Key(scan, result, TABLE_METADATA);
+    TransactionResult txResult = new TransactionResult(result);
+    when(snapshot.getResults(scan))
+        .thenReturn(Optional.of(Maps.newLinkedHashMap(ImmutableMap.of(key, txResult))));
+    when(snapshot.containsKeyInWriteSet(key)).thenReturn(true);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    // Act
+    try (TransactionCrudOperable.Scanner actualScanner = handler.getScanner(scan, context)) {
+      actualScanner.one();
+    }
+
+    // Assert
+    // A repeated identical scan after a write must stay rejected
+    verify(snapshot).verifyNoOverlap(scan, ImmutableMap.of(key, txResult), ImmutableSet.of());
+    verify(storage, never()).scan(any());
+  }
+
+  @Test
+  public void getScanner_SnapshotScannerProducedCleanKey_ShouldExemptTheKey()
+      throws ExecutionException, CrudException, IOException {
+    // Arrange
+    Scan scan = prepareScan();
+    Result result = prepareResult(TransactionState.COMMITTED);
+    Snapshot.Key key = new Snapshot.Key(scan, result, TABLE_METADATA);
+    TransactionResult txResult = new TransactionResult(result);
+    when(snapshot.getResults(scan))
+        .thenReturn(Optional.of(Maps.newLinkedHashMap(ImmutableMap.of(key, txResult))));
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    // Act
+    try (TransactionCrudOperable.Scanner actualScanner = handler.getScanner(scan, context)) {
+      actualScanner.one();
+    }
+
+    // Assert
+    verify(snapshot).verifyNoOverlap(scan, ImmutableMap.of(key, txResult), ImmutableSet.of(key));
   }
 
   @Test
@@ -1877,7 +2172,7 @@ public class CrudHandlerTest {
     verify(storage).scan(scanForStorage);
     verify(snapshot, never()).putIntoReadSet(any(), any());
     verify(snapshot, never()).putIntoScannerSet(any(), any());
-    verify(snapshot, never()).verifyNoOverlap(any(), any());
+    verify(snapshot, never()).verifyNoOverlap(any(), any(), any());
 
     assertThat(actualResult)
         .hasValue(new FilteredResult(txResult1, Collections.emptyList(), TABLE_METADATA, false));
@@ -1912,7 +2207,7 @@ public class CrudHandlerTest {
     verify(snapshot, never()).putIntoReadSet(any(), any());
     verify(snapshot)
         .putIntoScannerSet(scan, Maps.newLinkedHashMap(ImmutableMap.of(key1, txResult1)));
-    verify(snapshot, never()).verifyNoOverlap(any(), any());
+    verify(snapshot, never()).verifyNoOverlap(any(), any(), any());
 
     assertThat(actualResult)
         .hasValue(new FilteredResult(txResult1, Collections.emptyList(), TABLE_METADATA, false));
@@ -2167,7 +2462,6 @@ public class CrudHandlerTest {
     verify(snapshot).putIntoDeleteSet(key, delete);
   }
 
-  @SuppressWarnings("unchecked")
   @Test
   public void readUnread_GetContainedInGetSet_ShouldCallAppropriateMethods()
       throws CrudException, ExecutionException {
@@ -2192,8 +2486,8 @@ public class CrudHandlerTest {
 
     // Assert
     verify(storage, never()).get(getForStorage);
-    verify(snapshot, never()).putIntoReadSet(any(Snapshot.Key.class), any(Optional.class));
-    verify(snapshot, never()).putIntoGetSet(any(Get.class), any(Optional.class));
+    verify(snapshot, never()).putIntoReadSet(any(), any());
+    verify(snapshot, never()).putIntoGetSet(any(), any());
   }
 
   @Test
@@ -2538,9 +2832,8 @@ public class CrudHandlerTest {
             .table(ANY_TABLE_NAME)
             .indexKey(Key.ofText(ANY_NAME_3, ANY_TEXT_1))
             .build();
-    Get getForStorage = toGetForStorageFrom(getWithIndex);
     when(snapshot.containsKeyInGetSet(getWithIndex)).thenReturn(false);
-    when(storage.get(getForStorage)).thenReturn(Optional.empty());
+    // The index Get is read via a Scan with index; the default scanner is empty.
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
 
@@ -2548,7 +2841,8 @@ public class CrudHandlerTest {
     handler.readUnread(null, getWithIndex, context, TRANSACTION_TABLE_METADATA);
 
     // Assert
-    verify(storage).get(getForStorage);
+    verify(storage).scan(toIndexScanForStorageFrom(getWithIndex));
+    verify(storage, never()).get(any(Get.class));
     verify(snapshot, never()).putIntoReadSet(any(), any());
     verify(snapshot).putIntoGetSet(getWithIndex, Optional.empty());
   }
@@ -2570,9 +2864,8 @@ public class CrudHandlerTest {
             .table(ANY_TABLE_NAME)
             .indexKey(Key.ofText(ANY_NAME_3, ANY_TEXT_1))
             .build();
-    Get getForStorage = toGetForStorageFrom(getWithIndex);
     when(snapshot.containsKeyInGetSet(getWithIndex)).thenReturn(false);
-    when(storage.get(getForStorage)).thenReturn(Optional.of(result));
+    when(storage.scan(toIndexScanForStorageFrom(getWithIndex))).thenReturn(scannerOf(result));
 
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
@@ -2581,7 +2874,7 @@ public class CrudHandlerTest {
     handler.readUnread(null, getWithIndex, context, TRANSACTION_TABLE_METADATA);
 
     // Assert
-    verify(storage).get(getForStorage);
+    verify(storage).scan(toIndexScanForStorageFrom(getWithIndex));
     verify(snapshot)
         .putIntoReadSet(
             new Snapshot.Key(getWithIndex, result, TABLE_METADATA),
@@ -2606,9 +2899,8 @@ public class CrudHandlerTest {
             .table(ANY_TABLE_NAME)
             .indexKey(Key.ofText(ANY_NAME_3, ANY_TEXT_1))
             .build();
-    Get getForStorage = toGetForStorageFrom(getWithIndex);
     when(snapshot.containsKeyInGetSet(getWithIndex)).thenReturn(false);
-    when(storage.get(getForStorage)).thenReturn(Optional.of(result));
+    when(storage.scan(toIndexScanForStorageFrom(getWithIndex))).thenReturn(scannerOf(result));
 
     Snapshot.Key key = new Snapshot.Key(getWithIndex, result, TABLE_METADATA);
 
@@ -2632,7 +2924,7 @@ public class CrudHandlerTest {
     handler.readUnread(key, getWithIndex, context, TRANSACTION_TABLE_METADATA);
 
     // Assert
-    verify(storage).get(getForStorage);
+    verify(storage).scan(toIndexScanForStorageFrom(getWithIndex));
     verify(recoveryExecutor)
         .execute(
             key,
@@ -2642,6 +2934,65 @@ public class CrudHandlerTest {
             RecoveryExecutor.RecoveryType.RETURN_LATEST_RESULT_AND_RECOVER);
     verify(snapshot).putIntoReadSet(key, Optional.of(recoveredResult));
     verify(snapshot).putIntoGetSet(getWithIndex, Optional.of(recoveredResult));
+  }
+
+  @Test
+  void read_GetWithIndexAndUncommittedRecordInReadCommitted_ShouldRecoverWithReturnCommittedResult()
+      throws Exception {
+    // Arrange: an index Get in READ_COMMITTED read-write mode resolves each scanned row through the
+    // same recovery routine as SNAPSHOT/SERIALIZABLE, but selects
+    // RETURN_COMMITTED_RESULT_AND_RECOVER (returns the committed before-image while still
+    // recovering) instead of RETURN_LATEST_RESULT_AND_RECOVER. This pins the isolation-driven
+    // recovery-type branch on the new resolveIndexGet path.
+    when(result.getInt(Attribute.STATE)).thenReturn(TransactionState.PREPARED.get());
+    when(result.getColumns())
+        .thenReturn(
+            ImmutableMap.of(
+                ANY_NAME_1, TextColumn.of(ANY_NAME_1, ANY_TEXT_1),
+                ANY_NAME_2, TextColumn.of(ANY_NAME_2, ANY_TEXT_2)));
+    Get getWithIndex =
+        Get.newBuilder()
+            .namespace(ANY_NAMESPACE_NAME)
+            .table(ANY_TABLE_NAME)
+            .indexKey(Key.ofText(ANY_NAME_3, ANY_TEXT_1))
+            .build();
+    when(storage.scan(toIndexScanForStorageFrom(getWithIndex))).thenReturn(scannerOf(result));
+
+    Snapshot.Key key = new Snapshot.Key(getWithIndex, result, TABLE_METADATA);
+
+    TransactionResult recoveredResult = prepareResultWithIndexColumnValue(ANY_TEXT_1);
+    @SuppressWarnings("unchecked")
+    Future<Void> recoveryFuture = mock(Future.class);
+
+    when(recoveryExecutor.execute(
+            key,
+            getWithIndex,
+            new TransactionResult(result),
+            ANY_ID_1,
+            RecoveryExecutor.RecoveryType.RETURN_COMMITTED_RESULT_AND_RECOVER))
+        .thenReturn(
+            new RecoveryExecutor.Result(key, Optional.of(recoveredResult), recoveryFuture, false));
+
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.READ_COMMITTED, false, false);
+
+    // Act
+    Optional<TransactionResult> actual =
+        handler.read(null, getWithIndex, context, TRANSACTION_TABLE_METADATA);
+
+    // Assert
+    assertThat(actual).hasValue(recoveredResult);
+    verify(storage).scan(toIndexScanForStorageFrom(getWithIndex));
+    verify(recoveryExecutor)
+        .execute(
+            key,
+            getWithIndex,
+            new TransactionResult(result),
+            ANY_ID_1,
+            RecoveryExecutor.RecoveryType.RETURN_COMMITTED_RESULT_AND_RECOVER);
+    verify(snapshot).putIntoReadSet(key, Optional.of(recoveredResult));
+    // READ_COMMITTED requires neither validation nor snapshot reads, so the get set is not used.
+    verify(snapshot, never()).putIntoGetSet(any(), any());
   }
 
   @Test
@@ -3062,18 +3413,14 @@ public class CrudHandlerTest {
       throws Exception {
     // Arrange
     Get getWithIndex = prepareGetWithIndex();
-    Get getForStorage =
-        Get.newBuilder(getWithIndex)
-            .clearProjections()
-            .consistency(Consistency.LINEARIZABLE)
-            .build();
+    Scan mainIndexScan = toIndexScanForStorageFrom(getWithIndex);
     Scan expectedBeforeIndexScan = prepareExpectedBeforeIndexScan();
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
 
     // First get returns a committed result
     TransactionResult committedResult = prepareResult(TransactionState.COMMITTED);
-    when(storage.get(getForStorage)).thenReturn(Optional.of(committedResult));
+    when(storage.scan(mainIndexScan)).thenReturn(scannerOf(committedResult));
 
     // Before-index scan: first call finds a rolled-back record, second call finds nothing
     TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
@@ -3106,7 +3453,7 @@ public class CrudHandlerTest {
     handler.read(null, getWithIndex, context, TRANSACTION_TABLE_METADATA);
 
     // Assert
-    verify(storage, times(2)).get(getForStorage);
+    verify(storage, times(2)).scan(mainIndexScan);
     verify(storage, times(2)).scan(expectedBeforeIndexScan);
     verify(recoveryExecutor)
         .execute(
@@ -3123,18 +3470,14 @@ public class CrudHandlerTest {
       throws Exception {
     // Arrange
     Get getWithIndex = prepareGetWithIndex();
-    Get getForStorage =
-        Get.newBuilder(getWithIndex)
-            .clearProjections()
-            .consistency(Consistency.LINEARIZABLE)
-            .build();
+    Scan mainIndexScan = toIndexScanForStorageFrom(getWithIndex);
     Scan expectedBeforeIndexScan = prepareExpectedBeforeIndexScan();
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
 
     // Get returns a committed result
     TransactionResult committedResult = prepareResult(TransactionState.COMMITTED);
-    when(storage.get(getForStorage)).thenReturn(Optional.of(committedResult));
+    when(storage.scan(mainIndexScan)).thenReturn(scannerOf(committedResult));
 
     // Before-index scan finds a rolled-forward record
     TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
@@ -3163,7 +3506,7 @@ public class CrudHandlerTest {
     handler.read(null, getWithIndex, context, TRANSACTION_TABLE_METADATA);
 
     // Assert
-    verify(storage, times(1)).get(getForStorage);
+    verify(storage, times(1)).scan(mainIndexScan);
     verify(storage, times(1)).scan(expectedBeforeIndexScan);
     verify(recoveryFuture, never()).get();
   }
@@ -3173,17 +3516,13 @@ public class CrudHandlerTest {
       throws Exception {
     // Arrange
     Get getWithIndex = prepareGetWithIndex();
-    Get getForStorage =
-        Get.newBuilder(getWithIndex)
-            .clearProjections()
-            .consistency(Consistency.LINEARIZABLE)
-            .build();
+    Scan mainIndexScan = toIndexScanForStorageFrom(getWithIndex);
     Scan expectedBeforeIndexScan = prepareExpectedBeforeIndexScan();
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
 
     TransactionResult committedResult = prepareResult(TransactionState.COMMITTED);
-    when(storage.get(getForStorage)).thenReturn(Optional.of(committedResult));
+    when(storage.scan(mainIndexScan)).thenReturn(scannerOf(committedResult));
 
     // Before-index scan always finds a rolled-back record
     TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
@@ -3221,7 +3560,7 @@ public class CrudHandlerTest {
     assertThatThrownBy(() -> handler.read(null, getWithIndex, context, TRANSACTION_TABLE_METADATA))
         .isInstanceOf(CrudConflictException.class);
 
-    verify(storage, times(3)).get(getForStorage);
+    verify(storage, times(3)).scan(mainIndexScan);
     verify(storage, times(3)).scan(expectedBeforeIndexScan);
     verify(recoveryExecutor, times(3))
         .execute(
@@ -3239,20 +3578,20 @@ public class CrudHandlerTest {
           throws Exception {
     // Arrange
     Get getWithIndex = prepareGetWithIndex();
-    Get getForStorage = toGetForStorageFrom(getWithIndex);
+    Scan mainIndexScan = toIndexScanForStorageFrom(getWithIndex);
     Scan expectedBeforeIndexScan = prepareExpectedBeforeIndexScan();
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
 
-    // First get returns a committed result with partition key "text1"
+    // First read returns a committed result with partition key "text1"
     TransactionResult committedResult1 =
         prepareResult(ANY_TEXT_1, ANY_TEXT_2, TransactionState.COMMITTED);
-    // Second get returns a different committed result with partition key "text4"
+    // Second read returns a different committed result with partition key "text4"
     TransactionResult committedResult2 =
         prepareResult(ANY_TEXT_4, ANY_TEXT_5, TransactionState.COMMITTED);
-    when(storage.get(getForStorage))
-        .thenReturn(Optional.of(committedResult1))
-        .thenReturn(Optional.of(committedResult2));
+    when(storage.scan(mainIndexScan))
+        .thenReturn(scannerOf(committedResult1))
+        .thenReturn(scannerOf(committedResult2));
 
     // Before-index scan: first call finds a rolled-back record, second call finds nothing
     TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
@@ -3353,6 +3692,71 @@ public class CrudHandlerTest {
             eq(ANY_ID_1),
             eq(RecoveryExecutor.RecoveryType.RETURN_LATEST_RESULT_AND_RECOVER));
     verify(recoveryFuture).get();
+  }
+
+  @Test
+  public void scan_RetriedByBeforeIndexCheck_ShouldKeepOnlyReturnedVersionInReadSet()
+      throws Exception {
+    // Arrange: the scan's first attempt reads R=v1, the before-index check rolls back a PREPARED
+    // record so the scan retries, and the retry reads R=v2 (committed meanwhile by another
+    // transaction). The read set must hold v2, the version the scan returned: conditional writes
+    // check against it and prepare expects it.
+    snapshot = new Snapshot(ANY_ID_1, tableMetadataManager, parallelExecutor);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+    Scan scanWithIndex = prepareScanWithIndex();
+    Scan scanForStorage = toScanForStorageFrom(scanWithIndex);
+    Scan expectedBeforeIndexScan = prepareExpectedBeforeIndexScan();
+    TransactionResult v1 = prepareCommittedResult("tx-v1", 1);
+    TransactionResult v2 = prepareCommittedResult("tx-v2", 2);
+    when(storage.scan(scanForStorage)).thenReturn(scannerOf(v1)).thenReturn(scannerOf(v2));
+
+    TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
+    when(storage.scan(expectedBeforeIndexScan))
+        .thenReturn(scannerOf(preparedResult))
+        .thenReturn(scannerOf());
+    @SuppressWarnings("unchecked")
+    Future<Void> recoveryFuture = mock(Future.class);
+    when(recoveryExecutor.execute(
+            any(Snapshot.Key.class),
+            eq(expectedBeforeIndexScan),
+            eq(preparedResult),
+            eq(ANY_ID_1),
+            eq(RecoveryExecutor.RecoveryType.RETURN_LATEST_RESULT_AND_RECOVER)))
+        .thenReturn(
+            new RecoveryExecutor.Result(
+                new Snapshot.Key(expectedBeforeIndexScan, preparedResult, TABLE_METADATA),
+                Optional.of(preparedResult),
+                recoveryFuture,
+                true));
+
+    // Act
+    List<Result> scanned = handler.scan(scanWithIndex, context);
+
+    // Assert
+    verify(storage, times(2)).scan(scanForStorage);
+    assertThat(scanned).hasSize(1);
+    assertThat(scanned.get(0).getInt(ANY_NAME_4)).isEqualTo(2);
+    Snapshot.Key key = new Snapshot.Key(prepareGet());
+    assertThat(snapshot.getFromReadSet(key)).isEqualTo(Optional.of(v2));
+  }
+
+  // A COMMITTED record at the key of prepareGet() whose ANY_NAME_4 column holds value
+  private TransactionResult prepareCommittedResult(String txId, int value) {
+    return new TransactionResult(
+        new ResultImpl(
+            ImmutableMap.<String, Column<?>>builder()
+                .put(ANY_NAME_1, TextColumn.of(ANY_NAME_1, ANY_TEXT_1))
+                .put(ANY_NAME_2, TextColumn.of(ANY_NAME_2, ANY_TEXT_2))
+                .put(ANY_NAME_3, TextColumn.of(ANY_NAME_3, ANY_TEXT_3))
+                .put(ANY_NAME_4, IntColumn.of(ANY_NAME_4, value))
+                .put(Attribute.ID, TextColumn.of(Attribute.ID, txId))
+                .put(
+                    Attribute.STATE,
+                    IntColumn.of(Attribute.STATE, TransactionState.COMMITTED.get()))
+                .put(Attribute.VERSION, IntColumn.of(Attribute.VERSION, value))
+                .build(),
+            TABLE_METADATA));
   }
 
   @Test
@@ -3604,18 +4008,254 @@ public class CrudHandlerTest {
   }
 
   @Test
+  void getScanner_StorageScannerDiscarded_ShouldCloseWithoutTouchingSnapshot()
+      throws ExecutionException, CrudException, IOException {
+    // Arrange
+    Scan scan = prepareScan();
+    Scan scanForStorage = toScanForStorageFrom(scan);
+    result = prepareResult(TransactionState.COMMITTED);
+    when(scanner.one()).thenReturn(Optional.of(result));
+    when(storage.scan(scanForStorage)).thenReturn(scanner);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+    ConsensusCommitScanner actualScanner =
+        (ConsensusCommitScanner) handler.getScanner(scan, context);
+    actualScanner.one();
+    clearInvocations(snapshot, storage);
+
+    // Act
+    actualScanner.discard();
+
+    // Assert
+    verify(scanner).close();
+    assertThat(actualScanner.isClosed()).isTrue();
+    verifyNoInteractions(snapshot);
+    verify(storage, never()).scan(any());
+  }
+
+  @Test
+  void getScanner_StorageScannerCloseFailsWhileDiscarding_ShouldNotThrowAndMarkClosed()
+      throws ExecutionException, CrudException, IOException {
+    // Arrange
+    Scan scan = prepareScan();
+    Scan scanForStorage = toScanForStorageFrom(scan);
+    result = prepareResult(TransactionState.COMMITTED);
+    when(scanner.one()).thenReturn(Optional.of(result));
+    when(storage.scan(scanForStorage)).thenReturn(scanner);
+    doThrow(RuntimeException.class).when(scanner).close();
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+    ConsensusCommitScanner actualScanner =
+        (ConsensusCommitScanner) handler.getScanner(scan, context);
+    actualScanner.one();
+
+    // Act Assert
+    assertThatCode(actualScanner::discard).doesNotThrowAnyException();
+    assertThat(actualScanner.isClosed()).isTrue();
+  }
+
+  @Test
+  void getScanner_StorageScannerRequiringBeforeIndexCheckDiscarded_ShouldNotRunBeforeIndexCheck()
+      throws ExecutionException, CrudException, IOException {
+    // Arrange
+    Scan scanWithIndex = prepareScanWithIndex();
+    Scan scanForStorage =
+        Scan.newBuilder(scanWithIndex)
+            .clearProjections()
+            .consistency(Consistency.LINEARIZABLE)
+            .build();
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    Scanner storageScanner = mock(Scanner.class);
+    when(storageScanner.one()).thenReturn(Optional.empty());
+    when(storage.scan(scanForStorage)).thenReturn(storageScanner);
+
+    // The before-index scan would find a prepared record if it ran
+    Scanner beforeIndexScanner = mock(Scanner.class);
+    when(beforeIndexScanner.iterator())
+        .thenReturn(
+            Collections.<Result>singletonList(prepareResult(TransactionState.PREPARED)).iterator());
+    when(storage.scan(prepareExpectedBeforeIndexScan())).thenReturn(beforeIndexScanner);
+
+    ConsensusCommitScanner actualScanner =
+        (ConsensusCommitScanner) handler.getScanner(scanWithIndex, context);
+    assertThat(actualScanner.one()).isEmpty();
+    clearInvocations(snapshot, storage, recoveryExecutor);
+
+    // Act
+    actualScanner.discard();
+
+    // Assert
+    verify(storageScanner).close();
+    assertThat(actualScanner.isClosed()).isTrue();
+    verify(storage, never()).scan(any());
+    verifyNoInteractions(recoveryExecutor, snapshot);
+  }
+
+  @Test
+  void getScanner_SnapshotScannerDiscarded_ShouldCloseWithoutTouchingSnapshot()
+      throws CrudException {
+    // Arrange
+    Scan scan = prepareScan();
+    result = prepareResult(TransactionState.COMMITTED);
+    Snapshot.Key key = new Snapshot.Key(scan, result, TABLE_METADATA);
+    when(snapshot.getResults(scan))
+        .thenReturn(
+            Optional.of(
+                Maps.newLinkedHashMap(ImmutableMap.of(key, new TransactionResult(result)))));
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+    ConsensusCommitScanner actualScanner =
+        (ConsensusCommitScanner) handler.getScanner(scan, context);
+    actualScanner.one();
+    clearInvocations(snapshot);
+
+    // Act
+    actualScanner.discard();
+
+    // Assert
+    assertThat(actualScanner.isClosed()).isTrue();
+    verifyNoInteractions(snapshot);
+  }
+
+  @Test
+  void getScanner_StorageScannerDiscardedAfterClose_ShouldDoNothing()
+      throws ExecutionException, CrudException, IOException {
+    // Arrange
+    Scan scan = prepareScan();
+    Scan scanForStorage = toScanForStorageFrom(scan);
+    when(scanner.one()).thenReturn(Optional.empty());
+    when(storage.scan(scanForStorage)).thenReturn(scanner);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+    ConsensusCommitScanner actualScanner =
+        (ConsensusCommitScanner) handler.getScanner(scan, context);
+    actualScanner.one();
+    actualScanner.close();
+    clearInvocations(snapshot, storage, scanner);
+
+    // Act
+    actualScanner.discard();
+
+    // Assert
+    verifyNoInteractions(snapshot, storage, scanner);
+  }
+
+  @Test
+  void getScanner_StorageScannerClosedAfterDiscard_ShouldDoNothing()
+      throws ExecutionException, CrudException, IOException {
+    // Arrange
+    Scan scan = prepareScan();
+    Scan scanForStorage = toScanForStorageFrom(scan);
+    result = prepareResult(TransactionState.COMMITTED);
+    when(scanner.one()).thenReturn(Optional.of(result));
+    when(storage.scan(scanForStorage)).thenReturn(scanner);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+    ConsensusCommitScanner actualScanner =
+        (ConsensusCommitScanner) handler.getScanner(scan, context);
+    actualScanner.one();
+    actualScanner.discard();
+    clearInvocations(snapshot, storage, scanner);
+
+    // Act
+    actualScanner.close();
+
+    // Assert
+    verifyNoInteractions(snapshot, storage, scanner);
+  }
+
+  @Test
+  void getScanner_SnapshotScannerClosedAfterDiscard_ShouldDoNothing() throws CrudException {
+    // Arrange
+    Scan scan = prepareScan();
+    result = prepareResult(TransactionState.COMMITTED);
+    Snapshot.Key key = new Snapshot.Key(scan, result, TABLE_METADATA);
+    when(snapshot.getResults(scan))
+        .thenReturn(
+            Optional.of(
+                Maps.newLinkedHashMap(ImmutableMap.of(key, new TransactionResult(result)))));
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+    ConsensusCommitScanner actualScanner =
+        (ConsensusCommitScanner) handler.getScanner(scan, context);
+    actualScanner.one();
+    actualScanner.discard();
+    clearInvocations(snapshot);
+
+    // Act
+    actualScanner.close();
+
+    // Assert
+    verifyNoInteractions(snapshot);
+  }
+
+  @Test
+  void getScanner_SnapshotScannerClosedTwice_ShouldTouchSnapshotOnlyOnFirstClose()
+      throws CrudException {
+    // Arrange
+    Scan scan = prepareScan();
+    result = prepareResult(TransactionState.COMMITTED);
+    Snapshot.Key key = new Snapshot.Key(scan, result, TABLE_METADATA);
+    when(snapshot.getResults(scan))
+        .thenReturn(
+            Optional.of(
+                Maps.newLinkedHashMap(ImmutableMap.of(key, new TransactionResult(result)))));
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+    ConsensusCommitScanner actualScanner =
+        (ConsensusCommitScanner) handler.getScanner(scan, context);
+    actualScanner.one();
+    clearInvocations(snapshot);
+    actualScanner.close();
+    // The first close verifies the scan against the snapshot
+    assertThat(mockingDetails(snapshot).getInvocations()).isNotEmpty();
+    clearInvocations(snapshot);
+
+    // Act
+    actualScanner.close();
+
+    // Assert
+    verifyNoInteractions(snapshot);
+  }
+
+  @Test
+  void getScanner_StorageScannerDiscardedAndUnderlyingCloseFails_ShouldNotThrow()
+      throws ExecutionException, CrudException, IOException {
+    // Arrange
+    Scan scan = prepareScan();
+    Scan scanForStorage = toScanForStorageFrom(scan);
+    when(scanner.one()).thenReturn(Optional.empty());
+    doThrow(IOException.class).when(scanner).close();
+    when(storage.scan(scanForStorage)).thenReturn(scanner);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+    ConsensusCommitScanner actualScanner =
+        (ConsensusCommitScanner) handler.getScanner(scan, context);
+    actualScanner.one();
+
+    // Act
+    actualScanner.discard();
+
+    // Assert
+    verify(scanner).close();
+    assertThat(actualScanner.isClosed()).isTrue();
+  }
+
+  @Test
   void read_GetWithIndexAndRolledBackRecordWithNonMatchingIndexKey_ShouldFilterOutResult()
       throws Exception {
     // Arrange
     // Query: col_idx = ANY_TEXT_3, but after rollback the record has col_idx = ANY_TEXT_4
     Get getWithIndex = prepareGetWithIndex(); // indexKey = ANY_NAME_3:ANY_TEXT_3
-    Get getForStorage = toGetForStorageFrom(getWithIndex);
+    Scan mainIndexScan = toIndexScanForStorageFrom(getWithIndex);
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
 
     // Storage returns an uncommitted (PREPARED) record
     TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
-    when(storage.get(getForStorage)).thenReturn(Optional.of(preparedResult));
+    when(storage.scan(mainIndexScan)).thenReturn(scannerOf(preparedResult));
 
     // After rollback, the recovered result has a different index column value
     TransactionResult recoveredResult = prepareResultWithIndexColumnValue(ANY_TEXT_4);
@@ -3648,13 +4288,13 @@ public class CrudHandlerTest {
       throws Exception {
     // Arrange
     Get getWithIndex = prepareGetWithIndex(); // indexKey = ANY_NAME_3:ANY_TEXT_3
-    Get getForStorage = toGetForStorageFrom(getWithIndex);
+    Scan mainIndexScan = toIndexScanForStorageFrom(getWithIndex);
     TransactionContext context =
         new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
 
     // Storage returns an uncommitted (PREPARED) record
     TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
-    when(storage.get(getForStorage)).thenReturn(Optional.of(preparedResult));
+    when(storage.scan(mainIndexScan)).thenReturn(scannerOf(preparedResult));
 
     // After rollback, the recovered result still has the matching index column value
     TransactionResult recoveredResult = prepareResultWithIndexColumnValue(ANY_TEXT_3);
@@ -3677,6 +4317,263 @@ public class CrudHandlerTest {
     // Assert
     assertThat(result).isPresent();
     assertThat(result.get()).isEqualTo(recoveredResult);
+  }
+
+  @Test
+  void read_GetWithIndexMatchingDeletedAndPreparedRecords_ShouldResolveToSingleRecord()
+      throws Exception {
+    // Arrange: a delete + insert on two records that have different primary keys but the same index
+    // value leave two uncommitted physical rows - a DELETED record (the deleted one) and a PREPARED
+    // record (the inserted one). Lazy recovery (writer committed) rolls the deleted one forward to
+    // deleted (empty) and the inserted one forward to committed, so exactly one record survives -
+    // no exception.
+    Get getWithIndex = prepareGetWithIndex();
+    Scan mainIndexScan = toIndexScanForStorageFrom(getWithIndex);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    TransactionResult deletedOld = prepareResult(ANY_TEXT_1, ANY_TEXT_5, TransactionState.DELETED);
+    TransactionResult preparedNew =
+        prepareResult(ANY_TEXT_1, ANY_TEXT_2, TransactionState.PREPARED);
+    when(storage.scan(mainIndexScan)).thenReturn(scannerOf(deletedOld, preparedNew));
+
+    Snapshot.Key keyOld = new Snapshot.Key(getWithIndex, deletedOld, TABLE_METADATA);
+    Snapshot.Key keyNew = new Snapshot.Key(getWithIndex, preparedNew, TABLE_METADATA);
+    TransactionResult recoveredNew =
+        prepareResult(ANY_TEXT_1, ANY_TEXT_2, TransactionState.COMMITTED);
+    @SuppressWarnings("unchecked")
+    Future<Void> recoveryFuture = mock(Future.class);
+    // Old record rolls forward to deleted -> empty
+    when(recoveryExecutor.execute(
+            eq(keyOld),
+            eq(getWithIndex),
+            eq(new TransactionResult(deletedOld)),
+            eq(ANY_ID_1),
+            eq(RecoveryExecutor.RecoveryType.RETURN_LATEST_RESULT_AND_RECOVER)))
+        .thenReturn(new RecoveryExecutor.Result(keyOld, Optional.empty(), recoveryFuture, false));
+    // New record rolls forward to committed
+    when(recoveryExecutor.execute(
+            eq(keyNew),
+            eq(getWithIndex),
+            eq(new TransactionResult(preparedNew)),
+            eq(ANY_ID_1),
+            eq(RecoveryExecutor.RecoveryType.RETURN_LATEST_RESULT_AND_RECOVER)))
+        .thenReturn(
+            new RecoveryExecutor.Result(keyNew, Optional.of(recoveredNew), recoveryFuture, false));
+
+    // Act
+    Optional<TransactionResult> result =
+        handler.read(null, getWithIndex, context, TRANSACTION_TABLE_METADATA);
+
+    // Assert
+    assertThat(result).isPresent();
+    assertThat(result.get()).isEqualTo(recoveredNew);
+    verify(snapshot).putIntoReadSet(keyNew, Optional.of(recoveredNew));
+    // The old record rolled forward to deleted (empty), so it must not be cached as a result.
+    verify(snapshot, never()).putIntoReadSet(eq(keyOld), any());
+    // An index Get is resolved like read() (not scan()), so it must never run overlap verification.
+    verify(snapshot, never()).verifyNoOverlap(any(), any(), any());
+  }
+
+  @Test
+  void read_GetWithIndexMatchingMultipleCommittedRecords_ShouldThrowIllegalArgumentException()
+      throws Exception {
+    // Arrange: two genuinely committed records share the index value. No recovery is needed and
+    // both survive, so the Get-with-index exact-match contract cannot hold; the same "use scan()"
+    // error is raised - now from CrudHandler (after recovery) instead of the storage layer.
+    Get getWithIndex = prepareGetWithIndex();
+    Scan mainIndexScan = toIndexScanForStorageFrom(getWithIndex);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    TransactionResult committed1 =
+        prepareResult(ANY_TEXT_1, ANY_TEXT_2, TransactionState.COMMITTED);
+    TransactionResult committed2 =
+        prepareResult(ANY_TEXT_4, ANY_TEXT_5, TransactionState.COMMITTED);
+    when(storage.scan(mainIndexScan)).thenReturn(scannerOf(committed1, committed2));
+
+    // Act Assert
+    assertThatThrownBy(() -> handler.read(null, getWithIndex, context, TRANSACTION_TABLE_METADATA))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("Please use scan() for non-exact match selection");
+    verify(recoveryExecutor, never()).execute(any(), any(), any(), any(), any());
+    verify(snapshot, never()).putIntoReadSet(any(), any());
+    verify(snapshot, never()).verifyNoOverlap(any(), any(), any());
+  }
+
+  @Test
+  void read_GetWithIndexAndConjunctionNotMatchingCurrentColumns_ShouldFilterOutResult()
+      throws Exception {
+    // Arrange: the index scan returns a committed row that matches the index value but whose
+    // current column value (ANY_NAME_4 = ANY_INT_1) does not satisfy the Get's conjunction
+    // (ANY_NAME_4 = ANY_INT_2). resolveIndexGet must apply the conjunction filter and drop the row,
+    // returning empty. This pins the conjunction-filter branch on the new index-Get path
+    // (previously exercised only for non-index Get and Scan).
+    Get getWithIndex =
+        Get.newBuilder(prepareGetWithIndex())
+            .where(column(ANY_NAME_4).isEqualToInt(ANY_INT_2))
+            .build();
+    Scan mainIndexScan = toIndexScanForStorageFrom(getWithIndex);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    TransactionResult committedResult = prepareResult(TransactionState.COMMITTED);
+    when(storage.scan(mainIndexScan)).thenReturn(scannerOf(committedResult));
+
+    // Act
+    Optional<TransactionResult> result =
+        handler.read(null, getWithIndex, context, TRANSACTION_TABLE_METADATA);
+
+    // Assert
+    assertThat(result).isNotPresent();
+    verify(recoveryExecutor, never()).execute(any(), any(), any(), any(), any());
+    verify(snapshot, never()).putIntoReadSet(any(), any());
+    // The row was dropped by the conjunction (not the index-key) filter, so the absent result is
+    // still cached as empty in the get set.
+    verify(snapshot).putIntoGetSet(getWithIndex, Optional.empty());
+  }
+
+  @Test
+  void read_GetWithIndexAndInflightRecord_ShouldPropagateUncommittedRecordException()
+      throws Exception {
+    // Arrange: the index scan returns a single uncommitted (PREPARED) row whose writer is still
+    // in-flight and not expired. Lazy recovery surfaces UncommittedRecordException (a retriable
+    // conflict). resolveIndexGet must propagate it unchanged - it must NOT be swallowed or turned
+    // into the exact-match IllegalArgumentException.
+    Get getWithIndex = prepareGetWithIndex();
+    Scan mainIndexScan = toIndexScanForStorageFrom(getWithIndex);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    TransactionResult preparedResult = prepareResult(TransactionState.PREPARED);
+    when(storage.scan(mainIndexScan)).thenReturn(scannerOf(preparedResult));
+
+    Snapshot.Key key = new Snapshot.Key(getWithIndex, preparedResult, TABLE_METADATA);
+    when(recoveryExecutor.execute(
+            eq(key),
+            eq(getWithIndex),
+            eq(new TransactionResult(preparedResult)),
+            eq(ANY_ID_1),
+            eq(RecoveryExecutor.RecoveryType.RETURN_LATEST_RESULT_AND_RECOVER)))
+        .thenThrow(
+            new UncommittedRecordException(
+                getWithIndex, preparedResult, "Record is uncommitted", ANY_ID_1));
+
+    // Act Assert
+    assertThatThrownBy(() -> handler.read(null, getWithIndex, context, TRANSACTION_TABLE_METADATA))
+        .isInstanceOf(UncommittedRecordException.class);
+    verify(snapshot, never()).putIntoReadSet(any(), any());
+    verify(snapshot, never()).putIntoGetSet(any(), any());
+  }
+
+  @Test
+  public void
+      read_GetWithIndexAndRuntimeExceptionWithExecutionExceptionCauseThrownByScanner_ShouldThrowCrudException()
+          throws ExecutionException, IOException {
+    // Arrange: the index scan iteration fails with a RuntimeException whose cause is an
+    // ExecutionException (how DistributedStorage surfaces a scan failure through the Iterator).
+    // resolveIndexGet must unwrap it into a CrudException and still close the scanner. A dedicated
+    // index scanner is used so it does not collide with the default before-index scanner from
+    // setUp.
+    Get getWithIndex = prepareGetWithIndex();
+    Scan mainIndexScan = toIndexScanForStorageFrom(getWithIndex);
+    Scanner indexScanner = mock(Scanner.class);
+    @SuppressWarnings("unchecked")
+    Iterator<Result> iterator = mock(Iterator.class);
+    ExecutionException executionException = mock(ExecutionException.class);
+    RuntimeException runtimeException = new RuntimeException(executionException);
+    when(iterator.hasNext()).thenThrow(runtimeException);
+    when(indexScanner.iterator()).thenReturn(iterator);
+    when(storage.scan(mainIndexScan)).thenReturn(indexScanner);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    // Act Assert
+    assertThatThrownBy(() -> handler.read(null, getWithIndex, context, TRANSACTION_TABLE_METADATA))
+        .isInstanceOf(CrudException.class)
+        .hasCause(executionException);
+    verify(indexScanner).close();
+    verify(snapshot, never()).putIntoReadSet(any(), any());
+    verify(snapshot, never()).putIntoGetSet(any(), any());
+  }
+
+  @Test
+  public void
+      read_GetWithIndexAndRuntimeExceptionWithoutExecutionExceptionCauseThrownByScanner_ShouldThrowRuntimeException()
+          throws ExecutionException, IOException {
+    // Arrange: a RuntimeException with no ExecutionException cause must be rethrown as-is, not
+    // turned into a CrudException. This pins the catch ordering and the bare `throw e` fallthrough
+    // in the RuntimeException branch of resolveIndexGet.
+    Get getWithIndex = prepareGetWithIndex();
+    Scan mainIndexScan = toIndexScanForStorageFrom(getWithIndex);
+    Scanner indexScanner = mock(Scanner.class);
+    @SuppressWarnings("unchecked")
+    Iterator<Result> iterator = mock(Iterator.class);
+    RuntimeException runtimeException = mock(RuntimeException.class);
+    when(iterator.hasNext()).thenThrow(runtimeException);
+    when(indexScanner.iterator()).thenReturn(iterator);
+    when(storage.scan(mainIndexScan)).thenReturn(indexScanner);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    // Act Assert
+    assertThatThrownBy(() -> handler.read(null, getWithIndex, context, TRANSACTION_TABLE_METADATA))
+        .isSameAs(runtimeException);
+    verify(indexScanner).close();
+  }
+
+  @Test
+  public void read_GetWithIndexAndScannerCloseThrowsIOException_ShouldSwallowAndReturnResult()
+      throws ExecutionException, IOException, CrudException {
+    // Arrange: the index scan returns a single committed record, but closing the scanner throws an
+    // IOException. resolveIndexGet must swallow the close failure (only logging it) and still
+    // return the resolved record. A dedicated index scanner is used so it does not collide with the
+    // default before-index scanner from setUp.
+    Get getWithIndex = prepareGetWithIndex();
+    Scan mainIndexScan = toIndexScanForStorageFrom(getWithIndex);
+    TransactionResult committedResult = prepareResult(TransactionState.COMMITTED);
+    Scanner indexScanner = mock(Scanner.class);
+    when(indexScanner.iterator())
+        .thenReturn(Collections.<Result>singletonList(committedResult).iterator());
+    doThrow(new IOException("Failed to close")).when(indexScanner).close();
+    when(storage.scan(mainIndexScan)).thenReturn(indexScanner);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    // Act
+    Optional<TransactionResult> result =
+        handler.read(null, getWithIndex, context, TRANSACTION_TABLE_METADATA);
+
+    // Assert
+    assertThat(result).isPresent();
+    assertThat(result.get()).isEqualTo(committedResult);
+    verify(indexScanner).close();
+  }
+
+  @Test
+  public void get_GetWithIndexExistsInGetSet_ShouldReturnFromSnapshotAndNotScanStorage()
+      throws Exception {
+    // Arrange: a repeated same-transaction index Get whose key is already in the get set must
+    // short-circuit on containsKeyInGetSet and must NOT issue a second storage scan. This
+    // short-circuit lives upstream of read() and is unchanged by the index-Get scan resolution, so
+    // this is pre-existing behavior kept under regression coverage.
+    Get getWithIndex = prepareGetWithIndex();
+    Optional<TransactionResult> cached = Optional.of(prepareResult(TransactionState.COMMITTED));
+    when(snapshot.containsKeyInGetSet(getWithIndex)).thenReturn(true);
+    when(snapshot.getResult(null, getWithIndex)).thenReturn(cached);
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+
+    // Act
+    Optional<Result> actual = handler.get(getWithIndex, context);
+
+    // Assert
+    assertThat(actual)
+        .isEqualTo(
+            Optional.of(
+                new FilteredResult(cached.get(), Collections.emptyList(), TABLE_METADATA, false)));
+    verify(storage, never()).scan(any(Scan.class));
+    verify(storage, never()).get(any(Get.class));
   }
 
   @ParameterizedTest
@@ -3806,5 +4703,52 @@ public class CrudHandlerTest {
     SCAN,
     SCANNER_ONE,
     SCANNER_ALL
+  }
+
+  @Test
+  public void
+      waitForRecoveryCompletion_RecoveryFailedWithRetriableExecutionException_ShouldThrowCrudConflictException()
+          throws Exception {
+    // Arrange
+    Snapshot.Key key = new Snapshot.Key(prepareGet());
+    @SuppressWarnings("unchecked")
+    Future<Void> recoveryFuture = mock(Future.class);
+    RetriableExecutionException cause = new RetriableExecutionException("conflict");
+    when(recoveryFuture.get()).thenThrow(new java.util.concurrent.ExecutionException(cause));
+
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+    context.recoveryResults.add(
+        new RecoveryExecutor.Result(key, Optional.empty(), recoveryFuture, true));
+
+    // Act Assert
+    assertThatThrownBy(() -> handler.waitForRecoveryCompletion(context))
+        .isInstanceOf(CrudConflictException.class)
+        .hasMessageStartingWith(
+            CoreError.CONSENSUS_COMMIT_CONFLICT_OCCURRED_WHEN_RECOVERING_RECORDS.buildCode())
+        .hasCause(cause);
+  }
+
+  @Test
+  public void
+      waitForRecoveryCompletion_RecoveryFailedWithNonConflictExecutionException_ShouldThrowCrudException()
+          throws Exception {
+    // Arrange
+    Snapshot.Key key = new Snapshot.Key(prepareGet());
+    @SuppressWarnings("unchecked")
+    Future<Void> recoveryFuture = mock(Future.class);
+    ExecutionException cause = new ExecutionException("error");
+    when(recoveryFuture.get()).thenThrow(new java.util.concurrent.ExecutionException(cause));
+
+    TransactionContext context =
+        new TransactionContext(ANY_ID_1, snapshot, Isolation.SNAPSHOT, false, false);
+    context.recoveryResults.add(
+        new RecoveryExecutor.Result(key, Optional.empty(), recoveryFuture, true));
+
+    // Act Assert
+    assertThatThrownBy(() -> handler.waitForRecoveryCompletion(context))
+        .isInstanceOf(CrudException.class)
+        .isNotInstanceOf(CrudConflictException.class)
+        .hasCause(cause);
   }
 }

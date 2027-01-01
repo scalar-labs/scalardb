@@ -4,7 +4,6 @@ import com.scalar.db.api.LikeExpression;
 import com.scalar.db.api.ScanAll;
 import com.scalar.db.api.Selection.Conjunction;
 import com.scalar.db.api.TableMetadata;
-import com.scalar.db.exception.storage.ExecutionException;
 import com.scalar.db.io.DataType;
 import com.scalar.db.io.DateColumn;
 import com.scalar.db.io.TimeColumn;
@@ -12,6 +11,7 @@ import com.scalar.db.io.TimestampColumn;
 import com.scalar.db.io.TimestampTZColumn;
 import com.scalar.db.storage.jdbc.query.SelectQuery;
 import com.scalar.db.storage.jdbc.query.UpsertQuery;
+import com.zaxxer.hikari.HikariConfig;
 import java.sql.Connection;
 import java.sql.JDBCType;
 import java.sql.PreparedStatement;
@@ -38,9 +38,21 @@ public interface RdbEngineStrategy {
 
   boolean isDuplicateTableError(SQLException e);
 
-  boolean isDuplicateKeyError(SQLException e);
+  default boolean isCollationClauseRejectedError(SQLException e) {
+    return false;
+  }
 
-  boolean isUndefinedTableError(SQLException e);
+  /**
+   * Throws if the exception is caused by the database rejecting a column collation clause.
+   *
+   * @param e the exception that a DDL statement raised
+   * @throws SQLException if the database rejected a column collation clause
+   */
+  default void throwIfCollationClauseRejectedError(SQLException e) throws SQLException {
+    // Do nothing
+  }
+
+  boolean isDuplicateKeyError(SQLException e);
 
   boolean isConflict(SQLException e);
 
@@ -66,6 +78,111 @@ public interface RdbEngineStrategy {
 
   String getTextType(int charLength, boolean isKey);
 
+  /**
+   * Returns the clause that makes a TEXT column compare and sort by UTF-8 bytes.
+   *
+   * @return the clause, or "" when the engine has no column collation clause
+   */
+  default String getBinaryTextCollationClause() {
+    return "";
+  }
+
+  /**
+   * Returns a query that reads the collation of a character column, or null when the engine does
+   * not restate column collations. The query binds the namespace, the table and the column, and
+   * returns at most one row with the collation and the charset, the latter of which may be null.
+   *
+   * @return the query, or null
+   */
+  @Nullable
+  default String textColumnCollationSql() {
+    return null;
+  }
+
+  /**
+   * Returns the collation and charset of the character columns of a table, keyed by column name as
+   * stored. Columns that are not character columns are absent.
+   *
+   * @param connection the connection to read the catalog with
+   * @param namespace the namespace of the table
+   * @param table the table name
+   * @return the collation of each character column, keyed by column name
+   * @throws SQLException if the catalog query fails
+   */
+  default Map<String, TextColumnCollation> getTextColumnCollations(
+      Connection connection, String namespace, String table) throws SQLException {
+    return Collections.emptyMap();
+  }
+
+  /**
+   * Throws an exception if the database rejects every column collation clause.
+   *
+   * @param connection the connection to read the database setting with
+   * @throws SQLException if a column collation clause fails on this database, or if reading the
+   *     database setting fails
+   */
+  default void throwIfCollationClausesRejected(Connection connection) throws SQLException {
+    // Do nothing
+  }
+
+  /**
+   * Returns the collation that columns of the schema get when they declare none, on engines whose
+   * column collation clause depends on a database setting.
+   *
+   * @param connection the connection to read the catalog with
+   * @param namespace the schema to read the default collation of
+   * @return the default collation, or null when the engine does not read it
+   * @throws SQLException if the catalog query fails
+   */
+  @Nullable
+  default String getSchemaDefaultCollation(Connection connection, String namespace)
+      throws SQLException {
+    return null;
+  }
+
+  /**
+   * Returns the clause that declares the given collation on a column.
+   *
+   * @param collation a collation read by {@link #textColumnCollationSql} or {@link
+   *     #getTextColumnCollations}
+   * @return the clause, or "" when the engine has no column collation clause
+   */
+  default String getCollationClause(TextColumnCollation collation) {
+    return "";
+  }
+
+  /**
+   * Returns how a TEXT column with the collation orders and stores values.
+   *
+   * @param collation a collation read by {@link #getTextColumnCollations}
+   * @return the kind of the collation
+   */
+  default TextColumnCollationKind classify(TextColumnCollation collation) {
+    return TextColumnCollationKind.CODE_POINT_ORDER;
+  }
+
+  /**
+   * Returns the database settings that keep TEXT columns from behaving as ScalarDB expects, on
+   * engines whose columns cannot choose their encoding or their collation.
+   *
+   * @param connection the connection to read the settings with
+   * @return the issues, empty when the settings have none or the engine does not read them
+   * @throws SQLException if the query fails
+   */
+  default List<DatabaseTextIssue> getDatabaseTextIssues(Connection connection) throws SQLException {
+    return Collections.emptyList();
+  }
+
+  /**
+   * Returns whether importing a table also checks the database encoding, on engines whose column
+   * character sets do not reflect the encoding that string parameters go through.
+   *
+   * @return {@code true} if {@link #getDatabaseTextIssues} applies to imported tables
+   */
+  default boolean checksDatabaseEncodingOnImport() {
+    return false;
+  }
+
   String computeBooleanValue(boolean value);
 
   String[] createSchemaSqls(String fullSchema);
@@ -88,7 +205,7 @@ public interface RdbEngineStrategy {
 
   String tryAddIfNotExistsToCreateTableSql(String createTableSql);
 
-  boolean isCreateMetadataSchemaDuplicateSchemaError(SQLException e);
+  boolean isDuplicateSchemaError(SQLException e);
 
   String deleteMetadataSchemaSql(String metadataSchema);
 
@@ -97,9 +214,6 @@ public interface RdbEngineStrategy {
   default String truncateTableSql(String namespace, String table) {
     return "TRUNCATE TABLE " + encloseFullTableName(namespace, table);
   }
-
-  void dropNamespaceTranslateSQLException(SQLException e, String namespace)
-      throws ExecutionException;
 
   default String[] dropColumnSql(String namespace, String table, String columnName) {
     return new String[] {
@@ -115,7 +229,7 @@ public interface RdbEngineStrategy {
       String table,
       String oldColumnName,
       String newColumnName,
-      String columnType) {
+      String columnDefinition) {
     return "ALTER TABLE "
         + encloseFullTableName(namespace, table)
         + " RENAME COLUMN "
@@ -124,11 +238,50 @@ public interface RdbEngineStrategy {
         + enclose(newColumnName);
   }
 
+  /**
+   * Returns whether {@link #renameColumnSql} uses its {@code columnDefinition} argument.
+   *
+   * @return {@code true} if the rename statement restates the column type
+   */
+  default boolean renameColumnRestatesType() {
+    return false;
+  }
+
   String renameTableSql(String namespace, String oldTableName, String newTableName);
 
-  String[] alterColumnTypeSql(String namespace, String table, String columnName, String columnType);
+  String[] alterColumnTypeSql(
+      String namespace, String table, String columnName, String columnDefinition);
 
-  String internalTableExistsCheckSql(String fullTableName);
+  /**
+   * Returns a parameterized SQL that checks whether the specified table exists by querying the
+   * database's system catalog. The returned SQL uses {@code ?} placeholders for the schema and
+   * table name; use {@link #bindInternalTableExistsCheckParams(PreparedStatement, String, String)}
+   * to bind them. Unlike a direct {@code SELECT} against the target table, the returned SQL
+   * succeeds (returning zero rows) when the table does not exist, so it avoids the noisy
+   * server-side error log that the underlying driver/database emits for an undefined-table error.
+   *
+   * @return a SQL string with {@code ?} placeholders whose result set is non-empty iff the table
+   *     exists
+   */
+  String internalTableExistsCheckSql();
+
+  /**
+   * Binds the schema and table parameters of the SQL returned by {@link
+   * #internalTableExistsCheckSql()}. The default binds {@code schema} to parameter 1 and {@code
+   * table} to parameter 2. Engines whose SQL has a different parameter shape (e.g., SQLite, which
+   * keys on a composite {@code schema$table} name) override this.
+   *
+   * @param preparedStatement the prepared statement built from {@link
+   *     #internalTableExistsCheckSql()}
+   * @param schema the schema (namespace) name
+   * @param table the table name
+   * @throws SQLException if a database access error occurs while binding parameters
+   */
+  default void bindInternalTableExistsCheckParams(
+      PreparedStatement preparedStatement, String schema, String table) throws SQLException {
+    preparedStatement.setString(1, schema);
+    preparedStatement.setString(2, table);
+  }
 
   default String createIndexSql(
       String schema, String table, String indexName, String indexedColumn) {
@@ -147,9 +300,24 @@ public interface RdbEngineStrategy {
    * Returns {@code true} if this RDB engine requires an explicit index drop before dropping a
    * column that has a secondary index. Some engines (e.g. SQL Server, SQLite) do not automatically
    * drop the index when the column is dropped.
+   *
+   * @return {@code true} if an explicit index drop is required before dropping a column that has a
+   *     secondary index, {@code false} otherwise
    */
   default boolean requiresExplicitDropIndexBeforeDropColumn() {
     return false;
+  }
+
+  /**
+   * Returns {@code true} if this RDB engine allows an UPDATE statement to assign a value to a
+   * primary key column. Some engines (e.g. Spanner) reject such an assignment even when the value
+   * does not change.
+   *
+   * @return {@code true} if an UPDATE statement can assign a value to a primary key column, {@code
+   *     false} otherwise
+   */
+  default boolean isPrimaryKeyColumnAssignableInUpdate() {
+    return true;
   }
 
   String[] renameIndexSqls(
@@ -174,6 +342,40 @@ public interface RdbEngineStrategy {
   String getDriverClassName();
 
   default void throwIfImportNotSupported() {}
+
+  /**
+   * Returns a SQL statement that retrieves the engine-specific attributes of the columns of a table
+   * to import, or {@code null} if the standard JDBC metadata ({@code IS_GENERATEDCOLUMN} and {@code
+   * IS_AUTOINCREMENT} of {@link java.sql.DatabaseMetaData#getColumns(String, String, String,
+   * String)}) is enough to detect the columns that prevent the table from being imported.
+   *
+   * <p>The statement takes two placeholders, the schema name and the table name in this order, and
+   * returns one row per column. Each row is passed to {@link
+   * #validateImportColumnAttributes(ResultSet, String, String, Set)}.
+   *
+   * @return a SQL statement with {@code ?} placeholders, or {@code null} if the engine does not
+   *     need an engine-specific check
+   */
+  @Nullable
+  default String importColumnAttributesSql() {
+    return null;
+  }
+
+  /**
+   * Validates a row of the result set of {@link #importColumnAttributesSql()}, i.e., the
+   * engine-specific attributes of a column of a table to import.
+   *
+   * @param resultSet a result set positioned at the row to validate
+   * @param namespace the namespace of the table to import
+   * @param table the name of the table to import
+   * @param primaryKeyColumnNames the names of the primary key columns of the table to import
+   * @throws IllegalArgumentException if the column prevents the table from being imported, e.g., a
+   *     generated column or an auto-increment column
+   * @throws SQLException if reading the result set fails
+   */
+  default void validateImportColumnAttributes(
+      ResultSet resultSet, String namespace, String table, Set<String> primaryKeyColumnNames)
+      throws SQLException {}
 
   /**
    * Return properly-preprocessed like pattern for each underlying database.
@@ -288,6 +490,10 @@ public interface RdbEngineStrategy {
     return projections.stream().map(this::enclose).collect(Collectors.joining(","));
   }
 
+  default String getOrderingColumnSql(String schema, String table, String columnName) {
+    return enclose(columnName);
+  }
+
   /**
    * Throws an exception if the given SQLWarning is a duplicate index warning.
    *
@@ -356,6 +562,10 @@ public interface RdbEngineStrategy {
    * isolation level that guarantees a consistent snapshot across all source tables involved in a
    * virtual table read.
    *
+   * <p>A virtual table is read with a single SELECT statement on the view that joins its source
+   * tables, so the returned level only has to make that one statement read all source tables as of
+   * the same point in time.
+   *
    * @return the minimum isolation level required for consistent virtual table reads
    */
   int getMinimumIsolationLevelForConsistentVirtualTableRead();
@@ -380,5 +590,22 @@ public interface RdbEngineStrategy {
    */
   default int getHighestIsolationLevel() {
     return Connection.TRANSACTION_SERIALIZABLE;
+  }
+
+  /**
+   * Configure the credentials
+   *
+   * @param config the JdbcConfig object containing the connection credentials, such as username and
+   *     password
+   * @param connectionConfig the HikariConfig object where the connection credentials will be set
+   */
+  default void setConnectionCredentials(JdbcConfig config, HikariConfig connectionConfig) {
+    config.getUsername().ifPresent(connectionConfig::setUsername);
+    config.getPassword().ifPresent(connectionConfig::setPassword);
+  }
+
+  default String[] dropTableInternalSqlsBeforeDropTable(
+      String schema, String table, TableMetadata metadata) {
+    return new String[] {};
   }
 }

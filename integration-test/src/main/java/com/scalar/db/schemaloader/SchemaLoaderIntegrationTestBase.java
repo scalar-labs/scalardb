@@ -16,7 +16,7 @@ import com.scalar.db.service.StorageFactory;
 import com.scalar.db.service.TransactionFactory;
 import com.scalar.db.transaction.consensuscommit.Attribute;
 import com.scalar.db.transaction.consensuscommit.ConsensusCommitConfig;
-import com.scalar.db.transaction.consensuscommit.Coordinator;
+import com.scalar.db.transaction.consensuscommit.CoordinatorStateAccessor;
 import com.scalar.db.util.AdminTestUtils;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -29,6 +29,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import javax.annotation.Nullable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -220,7 +221,7 @@ public abstract class SchemaLoaderIntegrationTestBase {
                     .put("col12", "INT")
                     .put("col13", "BLOB")
                     .build())
-            .put("secondary-index", Arrays.asList("col3", "col12"))
+            .put("secondary-index", Arrays.asList("col8", "col12"))
             .put("compaction-strategy", "LCS")
             .put("network-strategy", "SimpleStrategy")
             .put("replication-factor", "1")
@@ -262,17 +263,18 @@ public abstract class SchemaLoaderIntegrationTestBase {
         .build();
   }
 
-  protected List<String> getCommandArgsForReparation(Path configFilePath, Path schemaFilePath) {
-    return ImmutableList.of(
-        "--config",
-        configFilePath.toString(),
-        "--schema-file",
-        schemaFilePath.toString(),
-        "--repair-all");
+  protected List<String> getCommandArgsForReparation(
+      Path configFilePath, @Nullable Path schemaFilePath) {
+    ImmutableList.Builder<String> args =
+        ImmutableList.<String>builder().add("--config", configFilePath.toString());
+    if (schemaFilePath != null) {
+      args.add("--schema-file", schemaFilePath.toString());
+    }
+    return args.add("--repair-all").build();
   }
 
   protected List<String> getCommandArgsForReparationWithCoordinator(
-      Path configFilePath, Path schemaFilePath) {
+      Path configFilePath, @Nullable Path schemaFilePath) {
     return ImmutableList.<String>builder()
         .addAll(getCommandArgsForReparation(configFilePath, schemaFilePath))
         .add("--coordinator")
@@ -465,6 +467,29 @@ public abstract class SchemaLoaderIntegrationTestBase {
   }
 
   @Test
+  public void
+      createTablesThenDropCoordinatorTablesThenRepairAllWithCoordinatorWithoutSchemaFile_ShouldExecuteProperly()
+          throws Exception {
+    // Arrange
+    int exitCodeCreation =
+        executeWithArgs(
+            getCommandArgsForCreationWithCoordinator(CONFIG_FILE_PATH, SCHEMA_FILE_PATH));
+    assertThat(exitCodeCreation).isZero();
+    transactionAdmin.dropCoordinatorTables();
+    waitForCreationIfNecessary();
+    assertThat(adminTestUtils.areTableAndMetadataForCoordinatorTablesPresent()).isFalse();
+
+    // Act
+    int exitCodeReparation =
+        executeWithArgs(getCommandArgsForReparationWithCoordinator(CONFIG_FILE_PATH, null));
+
+    // Assert
+    assertThat(exitCodeReparation).isZero();
+    waitForCreationIfNecessary();
+    assertThat(adminTestUtils.areTableAndMetadataForCoordinatorTablesPresent()).isTrue();
+  }
+
+  @Test
   public void createTableThenAlterTables_ShouldExecuteProperly() throws Exception {
     // Arrange
     int exitCodeCreation =
@@ -478,7 +503,7 @@ public abstract class SchemaLoaderIntegrationTestBase {
             .addColumn("col13", DataType.BLOB)
             .removeSecondaryIndex("col1")
             .removeSecondaryIndex("col5")
-            .addSecondaryIndex("col3")
+            .addSecondaryIndex("col8")
             .addSecondaryIndex("col12")
             .build();
     TableMetadata expectedTable2Metadata =
@@ -536,7 +561,7 @@ public abstract class SchemaLoaderIntegrationTestBase {
     TableMetadata oldCoordinatorTableMetadata =
         TableMetadata.newBuilder()
             .addColumn(Attribute.ID, DataType.TEXT)
-            // `tx_child_ids` is missing.
+            // `tx_child_ids` and `tx_write_set` are missing.
             .addColumn(Attribute.STATE, DataType.INT)
             .addColumn(Attribute.CREATED_AT, DataType.BIGINT)
             .addPartitionKey(Attribute.ID)
@@ -545,7 +570,7 @@ public abstract class SchemaLoaderIntegrationTestBase {
     storageAdmin.createNamespace(getCoordinatorNamespaceName(), storageOption());
     storageAdmin.createTable(
         getCoordinatorNamespaceName(),
-        Coordinator.TABLE,
+        CoordinatorStateAccessor.TABLE,
         oldCoordinatorTableMetadata,
         storageOption());
 
@@ -557,8 +582,10 @@ public abstract class SchemaLoaderIntegrationTestBase {
     assertThat(exitCode).isEqualTo(0);
     waitForCreationIfNecessary();
     assertThat(transactionAdmin.coordinatorTablesExist()).isTrue();
-    assertThat(storageAdmin.getTableMetadata(getCoordinatorNamespaceName(), Coordinator.TABLE))
-        .isEqualTo(Coordinator.TABLE_METADATA);
+    assertThat(
+            storageAdmin.getTableMetadata(
+                getCoordinatorNamespaceName(), CoordinatorStateAccessor.TABLE))
+        .isEqualTo(CoordinatorStateAccessor.TABLE_METADATA);
   }
 
   private void deleteTables_ShouldDeleteTablesWithCoordinator() throws Exception {

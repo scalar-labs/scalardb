@@ -31,6 +31,7 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.Random;
 import java.util.stream.Stream;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIf;
 import org.junit.jupiter.params.provider.Arguments;
@@ -39,13 +40,35 @@ public class JdbcDatabaseColumnValueIntegrationTest
     extends DistributedStorageColumnValueIntegrationTestBase {
 
   private RdbEngineStrategy rdbEngine;
+  private JdbcAdminTestUtils jdbcAdminTestUtils;
 
   @Override
   protected Properties getProperties(String testName) {
     Properties properties = JdbcEnv.getProperties(testName);
     JdbcConfig config = new JdbcConfig(new DatabaseConfig(properties));
     rdbEngine = RdbEngineFactory.create(config);
+    if (JdbcEnv.isYugabyte() && jdbcAdminTestUtils == null) {
+      jdbcAdminTestUtils = new JdbcAdminTestUtils(properties);
+    }
     return properties;
+  }
+
+  @AfterAll
+  void closeJdbcAdminTestUtils() throws Exception {
+    if (jdbcAdminTestUtils != null) {
+      jdbcAdminTestUtils.close();
+    }
+  }
+
+  @Override
+  protected void truncateTable() throws ExecutionException {
+    // Use DML DELETE for YugabyteDB: TRUNCATE is DDL that conflicts with table locking.
+    // This only affects @BeforeEach cleanup. The actual truncateTable() API is tested in admin ITs.
+    if (JdbcEnv.isYugabyte()) {
+      jdbcAdminTestUtils.deleteAllRowsWithSql(getNamespace(), TABLE);
+      return;
+    }
+    super.truncateTable();
   }
 
   @Override
@@ -88,11 +111,6 @@ public class JdbcDatabaseColumnValueIntegrationTest
         return JdbcTestUtils.getMaxOracleDoubleValue(columnName);
       }
     }
-    if (JdbcTestUtils.isSqlServer(rdbEngine)) {
-      if (dataType == DataType.TEXT) {
-        return JdbcTestUtils.getMaxSqlServerTextValue(columnName);
-      }
-    }
     return super.getColumnWithMaxValue(columnName, dataType);
   }
 
@@ -111,20 +129,22 @@ public class JdbcDatabaseColumnValueIntegrationTest
       // TiDB default row max size is 6MB
       args.add(Arguments.of(6_000_000, "6 MB"));
     } else if (JdbcTestUtils.isMariaDB(rdbEngine)) {
-      // MariaDB default maximum packet size is 16MB, but the Put operation is translated to an
-      // INSERT ... ON DUPLICATE KEY UPDATE SQL statement, which contains the non-key columns twice.
-      // So the maximum size of a BLOB value is around half the maximum packet size, about 8MB.
-      args.add(Arguments.of(8_000_000, "8 MB"));
+      // MariaDB default maximum packet size is 16MB. The driver sends the BLOB value escaped in the
+      // statement text, which leaves a little less than 16MB for the value.
+      args.add(Arguments.of(16_000_000, "16 MB"));
     } else if (JdbcTestUtils.isMysql(rdbEngine)) {
-      // MySQL default maximum packet size is 4MB for Mysql 5.7 (64 MB for newer versions), but the
-      // Put operation is translated to an INSERT ... ON DUPLICATE KEY UPDATE SQL statement, which
-      // contains the non-key columns twice. So the maximum size of a BLOB value is around half
-      // the maximum packet size, about 2MB.
-      args.add(Arguments.of(2_000_000, "2 MB"));
+      // MySQL default maximum packet size is 4MB for MySQL 5.7 (64MB for newer versions). The
+      // driver sends the BLOB value escaped in the statement text, which leaves a little less than
+      // 4MB for the value.
+      args.add(Arguments.of(4_000_000, "4 MB"));
     } else if (JdbcTestUtils.isSqlServer(rdbEngine)) {
       // A BLOB column is mapped to SQLServer `varbinary(8000)` which accepts a maximum size of
       // 8,000 bytes.
       args.add(Arguments.of(8_000, "8 KB"));
+    } else if (JdbcTestUtils.isSpanner(rdbEngine)) {
+      // Spanner maximum size for the column of a record is 10MB and the maximum size for a query is
+      // also 10MB
+      args.add(Arguments.of(10_000_000, "10 MB"));
     } else {
       return super.provideLargeBlobSizes();
     }

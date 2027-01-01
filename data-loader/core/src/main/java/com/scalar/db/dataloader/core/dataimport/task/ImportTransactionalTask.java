@@ -7,6 +7,7 @@ import com.scalar.db.io.Column;
 import com.scalar.db.io.Key;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * An import task that operates within a {@link DistributedTransaction} context.
@@ -18,10 +19,15 @@ import java.util.Optional;
  * <p>The task uses a single {@link DistributedTransaction} instance throughout its lifecycle, which
  * is passed during construction. This transaction must be managed (committed or aborted) by the
  * caller.
+ *
+ * <p>Once a data operation fails in the transaction, the transaction is going to be aborted. The
+ * import targets that have not been processed at that point are aborted without executing data
+ * operations for them. This applies to all the tasks that use the same transaction.
  */
 public class ImportTransactionalTask extends ImportTask {
 
   private final DistributedTransaction transaction;
+  private final AtomicBoolean transactionFailed;
 
   /**
    * Constructs an {@code ImportTransactionalTask} with the specified parameters and transaction.
@@ -29,10 +35,21 @@ public class ImportTransactionalTask extends ImportTask {
    * @param params the import task parameters containing configuration and DAO objects
    * @param transaction the distributed transaction to be used for all data operations. This
    *     transaction should be properly managed (committed/aborted) by the caller
+   * @param transactionFailed whether a data operation has failed in the transaction. This must be
+   *     shared by all the tasks that use the same transaction
    */
-  public ImportTransactionalTask(ImportTaskParams params, DistributedTransaction transaction) {
+  public ImportTransactionalTask(
+      ImportTaskParams params,
+      DistributedTransaction transaction,
+      AtomicBoolean transactionFailed) {
     super(params);
     this.transaction = transaction;
+    this.transactionFailed = transactionFailed;
+  }
+
+  @Override
+  protected boolean isAborted() {
+    return transactionFailed.get();
   }
 
   /**
@@ -54,7 +71,12 @@ public class ImportTransactionalTask extends ImportTask {
   protected Optional<Result> getDataRecord(
       String namespace, String tableName, Key partitionKey, Key clusteringKey)
       throws ScalarDbDaoException {
-    return params.getDao().get(namespace, tableName, partitionKey, clusteringKey, transaction);
+    try {
+      return params.getDao().get(namespace, tableName, partitionKey, clusteringKey, transaction);
+    } catch (ScalarDbDaoException e) {
+      transactionFailed.set(true);
+      throw e;
+    }
   }
 
   /**
@@ -79,6 +101,11 @@ public class ImportTransactionalTask extends ImportTask {
       Key clusteringKey,
       List<Column<?>> columns)
       throws ScalarDbDaoException {
-    params.getDao().put(namespace, tableName, partitionKey, clusteringKey, columns, transaction);
+    try {
+      params.getDao().put(namespace, tableName, partitionKey, clusteringKey, columns, transaction);
+    } catch (ScalarDbDaoException e) {
+      transactionFailed.set(true);
+      throw e;
+    }
   }
 }

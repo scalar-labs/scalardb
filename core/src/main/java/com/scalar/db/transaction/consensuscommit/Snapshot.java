@@ -7,7 +7,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.common.base.MoreObjects;
 import com.google.common.collect.ComparisonChain;
 import com.google.common.collect.Iterators;
-import com.scalar.db.api.ConditionSetBuilder;
+import com.google.common.collect.Ordering;
 import com.scalar.db.api.ConditionalExpression;
 import com.scalar.db.api.Delete;
 import com.scalar.db.api.DistributedStorage;
@@ -45,7 +45,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.Immutable;
 import javax.annotation.concurrent.NotThreadSafe;
@@ -76,9 +75,17 @@ public class Snapshot {
   private final List<ScannerInfo> scannerSet;
 
   // The write set stores information about writes in this transaction.
+  //
+  // Invariant: a key must never leave writeSet ∪ deleteSet, not even transiently on an exception
+  // path. Scanners test membership of this union at the moment they produce a record to decide
+  // whether a write happened before or after the read, so a key that briefly belongs to neither set
+  // would be misread as never written. putIntoWriteSet and putIntoDeleteSet are currently the only
+  // mutators of these two maps and both preserve it; any new mutator must preserve it too. See
+  // putIntoWriteSet for the details.
   private final Map<Key, Put> writeSet;
 
-  // The delete set stores information about deletes in this transaction.
+  // The delete set stores information about deletes in this transaction. See the invariant
+  // documented on writeSet above.
   private final Map<Key, Delete> deleteSet;
 
   public Snapshot(
@@ -134,13 +141,25 @@ public class Snapshot {
     scanSet.put(scan, results);
   }
 
+  /**
+   * Adds the specified {@link Put} to the write set.
+   *
+   * <p>Invariant: a key must never leave {@code writeSet ∪ deleteSet}. Together with {@link
+   * #putIntoDeleteSet}, this method is the only mutator of those two sets, and both preserve the
+   * invariant even on their exception paths. Scanners rely on it: they decide whether a write
+   * happened before or after a record was read by testing membership of that union at the moment
+   * the record is produced, so a key that temporarily belongs to neither set would be misread as
+   * never written.
+   *
+   * @param key the key of the record to write
+   * @param put the put operation to add
+   * @throws CrudException if retrieving the table metadata fails
+   */
   public void putIntoWriteSet(Key key, Put put) throws CrudException {
     if (deleteSet.containsKey(key)) {
       // If a Put is performed on a previously deleted record within the same transaction, move it
       // from the delete set to the write set. Since Delete clears all column values, any columns
       // not explicitly specified in the Put must be set to null to ensure correct behavior.
-
-      deleteSet.remove(key);
 
       PutBuilder.BuildableFromExisting putBuilder = Put.newBuilder(put);
 
@@ -164,7 +183,12 @@ public class Snapshot {
       // preparation.
       putBuilder = putBuilder.enableImplicitPreRead();
 
-      writeSet.put(key, putBuilder.build());
+      // Build the merged Put before touching either set. Everything above can throw, and moving the
+      // key out of the delete set first would leave it in neither set, breaking the invariant
+      // documented on this method.
+      Put mergedPut = putBuilder.build();
+      deleteSet.remove(key);
+      writeSet.put(key, mergedPut);
     } else if (writeSet.containsKey(key)) {
       if (isInsertModeEnabled(put)) {
         throw new IllegalArgumentException(
@@ -192,6 +216,16 @@ public class Snapshot {
     }
   }
 
+  /**
+   * Adds the specified {@link Delete} to the delete set.
+   *
+   * <p>Preserves the {@code writeSet ∪ deleteSet} invariant documented on {@link #putIntoWriteSet}:
+   * the insert-mode rejection below throws before the key is removed from the write set, and
+   * nothing runs between that removal and the insertion into the delete set.
+   *
+   * @param key the key of the record to delete
+   * @param delete the delete operation to add
+   */
   public void putIntoDeleteSet(Key key, Delete delete) {
     Put put = writeSet.get(key);
     if (put != null) {
@@ -349,8 +383,9 @@ public class Snapshot {
   }
 
   /**
-   * Verifies that the scan does not overlap with the previous write or delete operations of the
-   * same transaction to prevent incorrect results.
+   * Verifies that the scan does not overlap with the write or delete operations of the same
+   * transaction, ignoring the keys that the scan is known to have produced before they were
+   * written, to prevent incorrect results.
    *
    * <p>For instance, consider the following records in the database, where X is the partition key
    * and Y is the clustering key: R1(X=1, Y=1), R2(X=1, Y=2), R3(X=1, Y=3), and R4(X=1, Y=4).
@@ -374,46 +409,82 @@ public class Snapshot {
    * impossible to determine whether the scanned results include any records that match the keys
    * from previous writes or deletes.
    *
+   * <p>The exempt keys carry the ordering information that plain overlap detection lacks. Both
+   * examples above are writes that happened <i>before</i> the scan, which is why the scan result is
+   * wrong. A write issued <i>after</i> the scan already returned the record is harmless: the caller
+   * has seen the value it would have seen under "run the whole scan, then apply the write". A
+   * scanner therefore records a key as exempt only when the key was absent from both the write set
+   * and the delete set at the moment the record was produced, and those keys are skipped here. A
+   * key written before the scan produced it is never recorded as exempt and is still rejected.
+   *
+   * <p>The exemption is per-scan. A different scan or scanner covering the same key does not
+   * inherit it, because that other read would return a stale record. Pass an empty set for a scan
+   * that carries no ordering information, such as the batch scan path, which reproduces the
+   * behaviour of rejecting every overlap.
+   *
    * @param scan the scan to be verified
    * @param results the results of the scan
+   * @param exemptKeys the keys that this scan produced before the transaction wrote them
    */
-  public void verifyNoOverlap(Scan scan, Map<Snapshot.Key, TransactionResult> results) {
-    if (isWriteSetOrDeleteSetOverlappedWith(scan, results)) {
+  public void verifyNoOverlap(
+      Scan scan, Map<Snapshot.Key, TransactionResult> results, Set<Snapshot.Key> exemptKeys) {
+    Key overlappedKey = getKeyOverlappedWithWriteSetOrDeleteSet(scan, results, exemptKeys);
+    if (overlappedKey != null) {
       throw new IllegalArgumentException(
           CoreError.CONSENSUS_COMMIT_SCANNING_ALREADY_WRITTEN_OR_DELETED_DATA_NOT_ALLOWED
-              .buildMessage());
+              .buildMessage(overlappedKey));
     }
   }
 
-  private boolean isWriteSetOrDeleteSetOverlappedWith(
-      Scan scan, Map<Snapshot.Key, TransactionResult> results) {
-    if (isDeleteSetOverlappedWith(results)) {
-      return true;
+  /**
+   * Returns a key that this transaction has written or deleted and that the given scan covers, or
+   * null if there is none. When several keys overlap, the returned one is whichever is found first
+   * while iterating the write set or the delete set, so it is not defined which one it is. It is
+   * intended as a pointer for the user, not as an exhaustive report.
+   */
+  @Nullable
+  private Key getKeyOverlappedWithWriteSetOrDeleteSet(
+      Scan scan, Map<Snapshot.Key, TransactionResult> results, Set<Snapshot.Key> exemptKeys) {
+    Key key = getKeyOverlappedWithDeleteSet(results, exemptKeys);
+    if (key != null) {
+      return key;
     }
 
     if (scan instanceof ScanWithIndex) {
-      return isWriteSetOverlappedWith((ScanWithIndex) scan, results);
+      return getKeyOverlappedWithWriteSet((ScanWithIndex) scan, results, exemptKeys);
     } else if (scan instanceof ScanAll) {
-      return isWriteSetOverlappedWith((ScanAll) scan, results);
+      return getKeyOverlappedWithWriteSet((ScanAll) scan, results, exemptKeys);
     } else {
-      return isWriteSetOverlappedWith(scan, results);
+      return getKeyOverlappedWithWriteSet(scan, results, exemptKeys);
     }
   }
 
-  private boolean isDeleteSetOverlappedWith(Map<Snapshot.Key, TransactionResult> results) {
+  @Nullable
+  private Key getKeyOverlappedWithDeleteSet(
+      Map<Snapshot.Key, TransactionResult> results, Set<Snapshot.Key> exemptKeys) {
     for (Map.Entry<Key, Delete> entry : deleteSet.entrySet()) {
+      if (exemptKeys.contains(entry.getKey())) {
+        continue;
+      }
       if (results.containsKey(entry.getKey())) {
-        return true;
+        return entry.getKey();
       }
     }
-    return false;
+    return null;
   }
 
-  private boolean isWriteSetOverlappedWith(
-      ScanWithIndex scanWithIndex, Map<Snapshot.Key, TransactionResult> results) {
+  @Nullable
+  private Key getKeyOverlappedWithWriteSet(
+      ScanWithIndex scanWithIndex,
+      Map<Snapshot.Key, TransactionResult> results,
+      Set<Snapshot.Key> exemptKeys) {
     for (Map.Entry<Key, Put> entry : writeSet.entrySet()) {
+      if (exemptKeys.contains(entry.getKey())) {
+        continue;
+      }
+
       if (results.containsKey(entry.getKey())) {
-        return true;
+        return entry.getKey();
       }
 
       Put put = entry.getValue();
@@ -431,14 +502,15 @@ public class Snapshot {
       String indexColumnName = indexColumn.getName();
       if (columns.containsKey(indexColumnName)
           && columns.get(indexColumnName).equals(indexColumn)) {
-        return true;
+        return entry.getKey();
       }
     }
-    return false;
+    return null;
   }
 
-  private boolean isWriteSetOverlappedWith(
-      ScanAll scanAll, Map<Snapshot.Key, TransactionResult> results) {
+  @Nullable
+  private Key getKeyOverlappedWithWriteSet(
+      ScanAll scanAll, Map<Snapshot.Key, TransactionResult> results, Set<Snapshot.Key> exemptKeys) {
     for (Map.Entry<Key, Put> entry : writeSet.entrySet()) {
       // We need to consider three cases here to prevent scan-after-write.
       //   1) A put operation overlaps the scan range regardless of the update (put) results.
@@ -453,9 +525,15 @@ public class Snapshot {
       // case, we cannot find the overlap using the scan results since the database is not updated
       // yet. Thus, we need to evaluate if the scan condition potentially matches put operations.
 
+      // An exempt key is excluded from all three cases. Case 3 in particular would otherwise fire
+      // on a record the scan already returned whose updated columns still match the conjunctions.
+      if (exemptKeys.contains(entry.getKey())) {
+        continue;
+      }
+
       // Check for cases 1 and 2
       if (results.containsKey(entry.getKey())) {
-        return true;
+        return entry.getKey();
       }
 
       // Check for case 3
@@ -466,17 +544,22 @@ public class Snapshot {
       }
 
       if (areConjunctionsOverlapped(put, scanAll)) {
-        return true;
+        return entry.getKey();
       }
     }
-    return false;
+    return null;
   }
 
-  private boolean isWriteSetOverlappedWith(
-      Scan scan, Map<Snapshot.Key, TransactionResult> results) {
+  @Nullable
+  private Key getKeyOverlappedWithWriteSet(
+      Scan scan, Map<Snapshot.Key, TransactionResult> results, Set<Snapshot.Key> exemptKeys) {
     for (Map.Entry<Key, Put> entry : writeSet.entrySet()) {
+      if (exemptKeys.contains(entry.getKey())) {
+        continue;
+      }
+
       if (results.containsKey(entry.getKey())) {
-        return true;
+        return entry.getKey();
       }
 
       Put put = entry.getValue();
@@ -492,7 +575,7 @@ public class Snapshot {
 
       // If partition keys match and a primary key does not have a clustering key
       if (!put.getClusteringKey().isPresent()) {
-        return true;
+        return entry.getKey();
       }
 
       com.scalar.db.io.Key writtenKey = put.getClusteringKey().get();
@@ -501,39 +584,70 @@ public class Snapshot {
 
       // If no range is specified, which means it scans the whole partition space
       if (!isStartGiven && !isEndGiven) {
-        return true;
+        return entry.getKey();
       }
 
-      if (isStartGiven && isEndGiven) {
-        com.scalar.db.io.Key startKey = scan.getStartClusteringKey().get();
-        com.scalar.db.io.Key endKey = scan.getEndClusteringKey().get();
-        // If startKey <= writtenKey <= endKey
-        if ((scan.getStartInclusive() && writtenKey.equals(startKey))
-            || (writtenKey.compareTo(startKey) > 0 && writtenKey.compareTo(endKey) < 0)
-            || (scan.getEndInclusive() && writtenKey.equals(endKey))) {
-          return true;
-        }
-      }
-
-      if (isStartGiven && !isEndGiven) {
-        com.scalar.db.io.Key startKey = scan.getStartClusteringKey().get();
-        // If startKey <= writtenKey
-        if ((scan.getStartInclusive() && startKey.equals(writtenKey))
-            || writtenKey.compareTo(startKey) > 0) {
-          return true;
-        }
-      }
-
-      if (!isStartGiven) {
-        com.scalar.db.io.Key endKey = scan.getEndClusteringKey().get();
-        // If writtenKey <= endKey
-        if ((scan.getEndInclusive() && writtenKey.equals(endKey))
-            || writtenKey.compareTo(endKey) < 0) {
-          return true;
-        }
+      // A written key overlaps with the range only when it is within every given boundary. The
+      // comparison assumes that the in-memory order of the columns matches the order of the values
+      // in the storage, regardless of the ASC or DESC clustering order. This assumption is about
+      // the supported configurations (binary UTF-8 collations) and is not enforced at table
+      // creation. There is no conservative branch for the case where the orders do not match.
+      boolean isWithinStart =
+          !isStartGiven
+              || isWithinStartBoundary(
+                  writtenKey, scan.getStartClusteringKey().get(), scan.getStartInclusive());
+      boolean isWithinEnd =
+          !isEndGiven
+              || isWithinEndBoundary(
+                  writtenKey, scan.getEndClusteringKey().get(), scan.getEndInclusive());
+      if (isWithinStart && isWithinEnd) {
+        return entry.getKey();
       }
     }
-    return false;
+    return null;
+  }
+
+  private boolean isWithinStartBoundary(
+      com.scalar.db.io.Key writtenKey, com.scalar.db.io.Key boundary, boolean inclusive) {
+    if (!matchesPrecedingBoundaryColumns(writtenKey, boundary)) {
+      return false;
+    }
+    int comparison = compareWithLastBoundaryColumn(writtenKey, boundary);
+    return comparison > 0 || (inclusive && comparison == 0);
+  }
+
+  private boolean isWithinEndBoundary(
+      com.scalar.db.io.Key writtenKey, com.scalar.db.io.Key boundary, boolean inclusive) {
+    if (!matchesPrecedingBoundaryColumns(writtenKey, boundary)) {
+      return false;
+    }
+    int comparison = compareWithLastBoundaryColumn(writtenKey, boundary);
+    return comparison < 0 || (inclusive && comparison == 0);
+  }
+
+  /**
+   * Checks the equality conditions of a boundary. As in the storages, the columns before the last
+   * boundary column are equality conditions, the last boundary column is the range condition, and
+   * the columns after it are not conditions. A written key with fewer columns than the boundary is
+   * malformed and does not match, which leaves it to the validation at commit time.
+   */
+  private boolean matchesPrecedingBoundaryColumns(
+      com.scalar.db.io.Key writtenKey, com.scalar.db.io.Key boundary) {
+    int lastIndex = boundary.size() - 1;
+    if (writtenKey.size() <= lastIndex) {
+      return false;
+    }
+    return writtenKey
+        .getColumns()
+        .subList(0, lastIndex)
+        .equals(boundary.getColumns().subList(0, lastIndex));
+  }
+
+  private int compareWithLastBoundaryColumn(
+      com.scalar.db.io.Key writtenKey, com.scalar.db.io.Key boundary) {
+    int lastIndex = boundary.size() - 1;
+    return Ordering.<Column<?>>natural()
+        .compare(writtenKey.getColumns().get(lastIndex), boundary.getColumns().get(lastIndex));
   }
 
   private boolean areConjunctionsOverlapped(Put put, Scan scan) {
@@ -778,18 +892,7 @@ public class Snapshot {
     // If this transaction or another transaction inserts records into the index range,
     // the Get with index operation may retrieve multiple records, which would result in
     // an IllegalArgumentException. Therefore, we use Scan with index instead.
-    Scan scanWithIndex =
-        Scan.newBuilder()
-            .namespace(get.forNamespace().get())
-            .table(get.forTable().get())
-            .indexKey(get.getPartitionKey())
-            .whereOr(
-                get.getConjunctions().stream()
-                    .map(c -> ConditionSetBuilder.andConditionSet(c.getConditions()).build())
-                    .collect(Collectors.toSet()))
-            .consistency(get.getConsistency())
-            .attributes(get.getAttributes())
-            .build();
+    Scan scanWithIndex = ConsensusCommitUtils.createScanWithIndexFromGet(get);
 
     LinkedHashMap<Key, TransactionResult> results = new LinkedHashMap<>(1);
     originalResult.ifPresent(r -> results.put(new Snapshot.Key(scanWithIndex, r, metadata), r));

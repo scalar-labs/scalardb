@@ -32,6 +32,8 @@ import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import javax.annotation.concurrent.ThreadSafe;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -94,6 +96,8 @@ import software.amazon.awssdk.services.dynamodb.model.UpdateTableRequest;
  */
 @ThreadSafe
 public class DynamoAdmin implements DistributedStorageAdmin {
+  private static final Logger logger = LoggerFactory.getLogger(DynamoAdmin.class);
+
   public static final String NO_SCALING = "no-scaling";
   public static final String NO_BACKUP = "no-backup";
   public static final String REQUEST_UNIT = "ru";
@@ -277,7 +281,7 @@ public class DynamoAdmin implements DistributedStorageAdmin {
     try {
       boolean noBackup = Boolean.parseBoolean(options.getOrDefault(NO_BACKUP, DEFAULT_NO_BACKUP));
       createNamespacesTableIfNotExists(noBackup);
-      createTableInternal(nonPrefixedNamespace, table, metadata, false, options);
+      createTableInternal(nonPrefixedNamespace, table, metadata, options);
     } catch (ExecutionException e) {
       throw new ExecutionException(
           String.format(
@@ -291,8 +295,24 @@ public class DynamoAdmin implements DistributedStorageAdmin {
       String nonPrefixedNamespace,
       String table,
       TableMetadata metadata,
-      boolean ifNotExists,
       Map<String, String> options)
+      throws ExecutionException {
+    createTableInternal(nonPrefixedNamespace, table, metadata, false, options, false);
+  }
+
+  /**
+   * Creates the table unless {@code ifNotExists} is true and the table already exists, and then
+   * writes its metadata.
+   *
+   * @return true if this method created the table, false if the table already existed
+   */
+  private boolean createTableInternal(
+      String nonPrefixedNamespace,
+      String table,
+      TableMetadata metadata,
+      boolean ifNotExists,
+      Map<String, String> options,
+      boolean skipMetadataWriteWhenAlreadyUpToDate)
       throws ExecutionException {
     Namespace namespace = Namespace.of(namespacePrefix, nonPrefixedNamespace);
     checkMetadata(metadata);
@@ -307,10 +327,12 @@ public class DynamoAdmin implements DistributedStorageAdmin {
         ProvisionedThroughput.builder().readCapacityUnits(ru).writeCapacityUnits(ru).build());
     requestBuilder.tableName(getFullTableName(namespace, table));
 
+    boolean tableCreated = false;
     try {
       if (!(ifNotExists && internalTableExists(namespace, table))) {
         client.createTable(requestBuilder.build());
         waitForTableCreation(namespace, table);
+        tableCreated = true;
       }
     } catch (Exception e) {
       throw new ExecutionException(
@@ -318,7 +340,10 @@ public class DynamoAdmin implements DistributedStorageAdmin {
     }
 
     boolean noScaling = Boolean.parseBoolean(options.getOrDefault(NO_SCALING, DEFAULT_NO_SCALING));
-    if (!noScaling) {
+    if (tableCreated && !noScaling) {
+      // Auto scaling is enabled here for a table this method creates, together with the secondary
+      // indexes created with it. For an existing table, repairTable() enables only the missing auto
+      // scaling so that the registered scaling ranges are kept.
       enableAutoScaling(namespace, table, metadata.getSecondaryIndexNames(), ru);
     }
 
@@ -328,7 +353,33 @@ public class DynamoAdmin implements DistributedStorageAdmin {
     }
 
     createMetadataTableIfNotExists(noBackup);
-    upsertTableMetadata(namespace, table, metadata);
+    if (skipMetadataWriteWhenAlreadyUpToDate
+        && tableMetadataAlreadyUpToDate(nonPrefixedNamespace, table, metadata)) {
+      logger.debug(
+          "The metadata for the {} table is already up to date; skipping the metadata update",
+          getFullTableName(namespace, table));
+    } else {
+      upsertTableMetadata(namespace, table, metadata);
+    }
+    return tableCreated;
+  }
+
+  /**
+   * Returns whether the stored table metadata already equals the desired metadata. Fails open: if
+   * reading the current metadata throws (e.g. the metadata is corrupt and cannot be parsed), this
+   * returns {@code false} so the caller rewrites the metadata rather than skipping the repair.
+   */
+  private boolean tableMetadataAlreadyUpToDate(
+      String nonPrefixedNamespace, String table, TableMetadata metadata) {
+    try {
+      return metadata.equals(getTableMetadata(nonPrefixedNamespace, table));
+    } catch (Exception e) {
+      logger.debug(
+          "Failed to read the stored metadata for the {} table; proceeding with the metadata update",
+          getFullTableName(Namespace.of(namespacePrefix, nonPrefixedNamespace), table),
+          e);
+      return false;
+    }
   }
 
   private void checkMetadata(TableMetadata metadata) {
@@ -615,6 +666,64 @@ public class DynamoAdmin implements DistributedStorageAdmin {
 
     registerScalableTarget(registerScalableTargetRequestList);
     putScalingPolicy(putScalingPolicyRequestList);
+  }
+
+  /**
+   * Enables the auto scaling of an existing table and its existing secondary indexes where it is
+   * missing, for example because the DDL that created them failed before enabling it. The scaling
+   * policy of each scalable target is put first, and only the scalable targets found to be
+   * unregistered are registered with the given request unit, so the scaling ranges of the
+   * registered ones are kept. As in enableAutoScaling(), all the missing scalable targets are
+   * registered before their scaling policies are put.
+   */
+  private void enableMissingAutoScaling(
+      Namespace namespace, String table, List<String> secondaryIndexes, long ru)
+      throws ExecutionException {
+    List<RegisterScalableTargetRequest> registerScalableTargetRequestList = new ArrayList<>();
+    List<PutScalingPolicyRequest> putScalingPolicyRequestList = new ArrayList<>();
+
+    // write, read scaling of table
+    for (String scalingType : TABLE_SCALING_TYPE_SET) {
+      String resourceID = getTableResourceID(namespace, table);
+      if (!putScalingPolicyIfScalableTargetRegistered(resourceID, scalingType)) {
+        registerScalableTargetRequestList.add(
+            buildRegisterScalableTargetRequest(resourceID, scalingType, (int) ru));
+        putScalingPolicyRequestList.add(buildPutScalingPolicyRequest(resourceID, scalingType));
+      }
+    }
+
+    // write, read scaling of global indexes (secondary indexes)
+    for (String secondaryIndex : secondaryIndexes) {
+      for (String scalingType : SECONDARY_INDEX_SCALING_TYPE_SET) {
+        String resourceID = getGlobalIndexResourceID(namespace, table, secondaryIndex);
+        if (!putScalingPolicyIfScalableTargetRegistered(resourceID, scalingType)) {
+          registerScalableTargetRequestList.add(
+              buildRegisterScalableTargetRequest(resourceID, scalingType, (int) ru));
+          putScalingPolicyRequestList.add(buildPutScalingPolicyRequest(resourceID, scalingType));
+        }
+      }
+    }
+
+    registerScalableTarget(registerScalableTargetRequestList);
+    putScalingPolicy(putScalingPolicyRequestList);
+  }
+
+  /**
+   * Puts the scaling policy of the scalable target.
+   *
+   * @return true if the scaling policy is put, false if the scalable target is not registered
+   */
+  private boolean putScalingPolicyIfScalableTargetRegistered(String resourceID, String type)
+      throws ExecutionException {
+    try {
+      applicationAutoScalingClient.putScalingPolicy(buildPutScalingPolicyRequest(resourceID, type));
+      return true;
+    } catch (ObjectNotFoundException e) {
+      // Thrown when the scalable target is not registered
+      return false;
+    } catch (Exception e) {
+      throw new ExecutionException("Unable to put scaling policy request for " + resourceID, e);
+    }
   }
 
   private RegisterScalableTargetRequest buildRegisterScalableTargetRequest(
@@ -1278,6 +1387,10 @@ public class DynamoAdmin implements DistributedStorageAdmin {
         return null;
       }
       return createTableMetadata(metadata);
+    } catch (ResourceNotFoundException e) {
+      // The metadata table does not exist. It is created with the first table and deleted with the
+      // last one, so no table has metadata in this state
+      return null;
     } catch (Exception e) {
       throw new ExecutionException(
           "Failed to read the table metadata for the " + fullName + " table", e);
@@ -1405,13 +1518,36 @@ public class DynamoAdmin implements DistributedStorageAdmin {
       Map<String, String> options)
       throws ExecutionException {
     try {
-      createTableInternal(nonPrefixedNamespace, table, metadata, true, options);
+      boolean tableCreated =
+          createTableInternal(nonPrefixedNamespace, table, metadata, true, options, true);
+
+      List<String> existingIndexes = new ArrayList<>();
+      List<String> missingIndexes = new ArrayList<>();
       for (String indexColumnName : metadata.getSecondaryIndexNames()) {
-        if (!rawIndexExists(nonPrefixedNamespace, table, indexColumnName)) {
-          createIndex(nonPrefixedNamespace, table, indexColumnName, options);
+        if (rawIndexExists(nonPrefixedNamespace, table, indexColumnName)) {
+          existingIndexes.add(indexColumnName);
+        } else {
+          missingIndexes.add(indexColumnName);
         }
       }
-    } catch (RuntimeException e) {
+
+      boolean noScaling =
+          Boolean.parseBoolean(options.getOrDefault(NO_SCALING, DEFAULT_NO_SCALING));
+      if (!tableCreated && !noScaling) {
+        // The DDL that created the existing table or its secondary indexes may have failed before
+        // enabling their auto scaling
+        long ru = Long.parseLong(options.getOrDefault(REQUEST_UNIT, DEFAULT_REQUEST_UNIT));
+        enableMissingAutoScaling(
+            Namespace.of(namespacePrefix, nonPrefixedNamespace), table, existingIndexes, ru);
+      }
+
+      // createIndex() also enables the auto scaling of the index it creates
+      for (String indexColumnName : missingIndexes) {
+        createIndex(nonPrefixedNamespace, table, indexColumnName, options);
+      }
+    } catch (IllegalArgumentException e) {
+      throw e;
+    } catch (Exception e) {
       throw new ExecutionException(
           String.format(
               "Repairing the %s table failed",

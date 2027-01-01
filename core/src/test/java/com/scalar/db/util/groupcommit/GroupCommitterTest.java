@@ -3,6 +3,7 @@ package com.scalar.db.util.groupcommit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
@@ -21,6 +22,8 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -32,18 +35,20 @@ class GroupCommitterTest {
   private static final int OLD_GROUP_ABORT_TIMEOUT_MILLIS = 10000;
   private static final int TIMEOUT_CHECK_INTERVAL_MILLIS = 10;
 
-  @Mock private Emittable<String, String, Integer> emitter;
-  @Mock private GroupManager<String, String, String, String, String, Integer> groupManager;
+  @Mock private Emittable<String, String, Integer, Void> emitter;
+  @Mock private GroupManager<String, String, String, String, String, Integer, Void> groupManager;
 
   @Mock
-  private GroupSizeFixWorker<String, String, String, String, String, Integer> groupSizeFixWorker;
+  private GroupSizeFixWorker<String, String, String, String, String, Integer, Void>
+      groupSizeFixWorker;
 
   @Mock
-  private DelayedSlotMoveWorker<String, String, String, String, String, Integer>
+  private DelayedSlotMoveWorker<String, String, String, String, String, Integer, Void>
       delayedSlotMoveWorker;
 
   @Mock
-  private GroupCleanupWorker<String, String, String, String, String, Integer> groupCleanupWorker;
+  private GroupCleanupWorker<String, String, String, String, String, Integer, Void>
+      groupCleanupWorker;
 
   @Mock private GroupCommitMonitor groupCommitMonitor;
   @Mock private GroupCommitMetrics groupCommitMetrics;
@@ -57,7 +62,7 @@ class GroupCommitterTest {
 
   // Use only a single instance at most in a test case.
   private class TestableGroupCommitter
-      extends GroupCommitter<String, String, String, String, String, Integer> {
+      extends GroupCommitter<String, String, String, String, String, Integer, Void> {
 
     TestableGroupCommitter(
         GroupCommitConfig config,
@@ -66,7 +71,7 @@ class GroupCommitterTest {
     }
 
     @Override
-    GroupManager<String, String, String, String, String, Integer> createGroupManager(
+    GroupManager<String, String, String, String, String, Integer, Void> createGroupManager(
         GroupCommitConfig config,
         GroupCommitKeyManipulator<String, String, String, String, String> keyManipulator) {
       testableGroupCommitterGroupManagerCreated.set(true);
@@ -74,34 +79,37 @@ class GroupCommitterTest {
     }
 
     @Override
-    GroupSizeFixWorker<String, String, String, String, String, Integer> createGroupSizeFixWorker(
-        String label,
-        GroupCommitConfig config,
-        GroupManager<String, String, String, String, String, Integer> groupManager,
-        DelayedSlotMoveWorker<String, String, String, String, String, Integer>
-            delayedSlotMoveWorker,
-        GroupCleanupWorker<String, String, String, String, String, Integer> groupCleanupWorker) {
+    GroupSizeFixWorker<String, String, String, String, String, Integer, Void>
+        createGroupSizeFixWorker(
+            String label,
+            GroupCommitConfig config,
+            GroupManager<String, String, String, String, String, Integer, Void> groupManager,
+            DelayedSlotMoveWorker<String, String, String, String, String, Integer, Void>
+                delayedSlotMoveWorker,
+            GroupCleanupWorker<String, String, String, String, String, Integer, Void>
+                groupCleanupWorker) {
       testableGroupCommitterGroupSizeFixWorkerCreated.set(true);
       return groupSizeFixWorker;
     }
 
     @Override
-    DelayedSlotMoveWorker<String, String, String, String, String, Integer>
+    DelayedSlotMoveWorker<String, String, String, String, String, Integer, Void>
         createDelayedSlotMoveWorker(
             String label,
             GroupCommitConfig config,
-            GroupManager<String, String, String, String, String, Integer> groupManager,
-            GroupCleanupWorker<String, String, String, String, String, Integer>
+            GroupManager<String, String, String, String, String, Integer, Void> groupManager,
+            GroupCleanupWorker<String, String, String, String, String, Integer, Void>
                 groupCleanupWorker) {
       testableGroupCommitterDelayedSlotMoveWorkerCreated.set(true);
       return delayedSlotMoveWorker;
     }
 
     @Override
-    GroupCleanupWorker<String, String, String, String, String, Integer> createGroupCleanupWorker(
-        String label,
-        GroupCommitConfig config,
-        GroupManager<String, String, String, String, String, Integer> groupManager) {
+    GroupCleanupWorker<String, String, String, String, String, Integer, Void>
+        createGroupCleanupWorker(
+            String label,
+            GroupCommitConfig config,
+            GroupManager<String, String, String, String, String, Integer, Void> groupManager) {
       testableGroupCommitterGroupCleanupWorkerCreated.set(true);
       return groupCleanupWorker;
     }
@@ -127,8 +135,9 @@ class GroupCommitterTest {
     testableGroupCommitterGroupCommitMonitorCreated.set(false);
   }
 
-  private GroupCommitter<String, String, String, String, String, Integer> createGroupCommitter(
-      int slotCapacity, int groupSizeFixTimeoutMillis, int delayedSlotMoveTimeoutMillis) {
+  private GroupCommitter<String, String, String, String, String, Integer, Void>
+      createGroupCommitter(
+          int slotCapacity, int groupSizeFixTimeoutMillis, int delayedSlotMoveTimeoutMillis) {
     return new GroupCommitter<>(
         "test",
         new GroupCommitConfig(
@@ -177,7 +186,7 @@ class GroupCommitterTest {
   @Test
   void reserve_GivenArbitraryChildKey_ShouldReturnFullKeyProperly() throws Exception {
     // Arrange
-    try (GroupCommitter<String, String, String, String, String, Integer> groupCommitter =
+    try (GroupCommitter<String, String, String, String, String, Integer, Void> groupCommitter =
         createGroupCommitter(2, 100, 400)) {
       groupCommitter.setEmitter(emitter);
 
@@ -203,7 +212,7 @@ class GroupCommitterTest {
   @Test
   void reserve_WhenAlreadyClosed_ShouldThrowException() {
     // Arrange
-    GroupCommitter<String, String, String, String, String, Integer> groupCommitter =
+    GroupCommitter<String, String, String, String, String, Integer, Void> groupCommitter =
         createGroupCommitter(2, 100, 400);
     groupCommitter.setEmitter(emitter);
     groupCommitter.close();
@@ -217,7 +226,7 @@ class GroupCommitterTest {
   void ready_WhenTwoSlotsAreReadyInNormalGroup_WithSuccessfulEmitTask_ShouldEmitThem()
       throws Exception {
     // Arrange
-    try (GroupCommitter<String, String, String, String, String, Integer> groupCommitter =
+    try (GroupCommitter<String, String, String, String, String, Integer, Void> groupCommitter =
         createGroupCommitter(2, 100, 400)) {
       groupCommitter.setEmitter(emitter);
       ExecutorService executorService = Executors.newCachedThreadPool();
@@ -256,21 +265,21 @@ class GroupCommitterTest {
   @Test
   void ready_WhenTwoSlotsAreReadyInNormalGroup_WithFailingEmitTask_ShouldFail() throws Exception {
     // Arrange
-    Emittable<String, String, Integer> failingEmitter =
+    Emittable<String, String, Integer, Void> failingEmitter =
         spy(
-            new Emittable<String, String, Integer>() {
+            new Emittable<String, String, Integer, Void>() {
               @Override
-              public void emitNormalGroup(String parentKey, List<Integer> values) {
+              public Void emitNormalGroup(String parentKey, List<Integer> values) {
                 throw new RuntimeException("Something is wrong");
               }
 
               @Override
-              public void emitDelayedGroup(String fullKey, Integer value) throws Exception {
+              public Void emitDelayedGroup(String fullKey, Integer value) throws Exception {
                 throw new RuntimeException("Something is wrong");
               }
             });
 
-    try (GroupCommitter<String, String, String, String, String, Integer> groupCommitter =
+    try (GroupCommitter<String, String, String, String, String, Integer, Void> groupCommitter =
         createGroupCommitter(2, 100, 400)) {
       groupCommitter.setEmitter(failingEmitter);
       ExecutorService executorService = Executors.newCachedThreadPool();
@@ -313,7 +322,7 @@ class GroupCommitterTest {
     // Arrange
 
     // `delayedSlotMoveTimeoutMillis` is enough long to wait `ready()`.
-    try (GroupCommitter<String, String, String, String, String, Integer> groupCommitter =
+    try (GroupCommitter<String, String, String, String, String, Integer, Void> groupCommitter =
         createGroupCommitter(2, 100, 2000)) {
       groupCommitter.setEmitter(emitter);
       ExecutorService executorService = Executors.newCachedThreadPool();
@@ -354,7 +363,7 @@ class GroupCommitterTest {
   void ready_WhenSlotIsReadyInDelayedGroup_WithSuccessfulEmitTask_ShouldEmitThem()
       throws Exception {
     // Arrange
-    try (GroupCommitter<String, String, String, String, String, Integer> groupCommitter =
+    try (GroupCommitter<String, String, String, String, String, Integer, Void> groupCommitter =
         createGroupCommitter(2, 100, 400)) {
       groupCommitter.setEmitter(emitter);
       ExecutorService executorService = Executors.newCachedThreadPool();
@@ -398,21 +407,21 @@ class GroupCommitterTest {
   @Test
   void ready_WhenSlotIsReadyInDelayedGroup_WithFailingEmitTask_ShouldFail() throws Exception {
     // Arrange
-    Emittable<String, String, Integer> failingEmitter =
+    Emittable<String, String, Integer, Void> failingEmitter =
         spy(
-            new Emittable<String, String, Integer>() {
+            new Emittable<String, String, Integer, Void>() {
               @Override
-              public void emitNormalGroup(String parentKey, List<Integer> values) {
+              public Void emitNormalGroup(String parentKey, List<Integer> values) {
                 throw new RuntimeException("Something is wrong");
               }
 
               @Override
-              public void emitDelayedGroup(String fullKey, Integer value) throws Exception {
+              public Void emitDelayedGroup(String fullKey, Integer value) throws Exception {
                 throw new RuntimeException("Something is wrong");
               }
             });
 
-    try (GroupCommitter<String, String, String, String, String, Integer> groupCommitter =
+    try (GroupCommitter<String, String, String, String, String, Integer, Void> groupCommitter =
         createGroupCommitter(2, 100, 400)) {
       groupCommitter.setEmitter(failingEmitter);
       ExecutorService executorService = Executors.newCachedThreadPool();
@@ -459,7 +468,7 @@ class GroupCommitterTest {
   void remove_GivenKeyForOpenGroup_ShouldRemoveIt() throws Exception {
     // Arrange
     // `slotCapacity` is 3 to prevent the group from being size-fixed.
-    try (GroupCommitter<String, String, String, String, String, Integer> groupCommitter =
+    try (GroupCommitter<String, String, String, String, String, Integer, Void> groupCommitter =
         createGroupCommitter(3, 100, 400)) {
       groupCommitter.setEmitter(emitter);
 
@@ -488,7 +497,7 @@ class GroupCommitterTest {
   @Test
   void remove_GivenKeyForSizeFixedGroup_ShouldRemoveIt() throws Exception {
     // Arrange
-    try (GroupCommitter<String, String, String, String, String, Integer> groupCommitter =
+    try (GroupCommitter<String, String, String, String, String, Integer, Void> groupCommitter =
         createGroupCommitter(2, 100, 400)) {
       groupCommitter.setEmitter(emitter);
 
@@ -518,21 +527,22 @@ class GroupCommitterTest {
   void remove_GivenKeyForReadyGroup_ShouldFail() throws Exception {
     // Arrange
     CountDownLatch countDownLatch = new CountDownLatch(1);
-    Emittable<String, String, Integer> testableEmitter =
+    Emittable<String, String, Integer, Void> testableEmitter =
         spy(
-            new Emittable<String, String, Integer>() {
+            new Emittable<String, String, Integer, Void>() {
               @Override
-              public void emitNormalGroup(String parentKey, List<Integer> values) throws Exception {
+              public Void emitNormalGroup(String parentKey, List<Integer> values) throws Exception {
                 countDownLatch.await();
+                return null;
               }
 
               @Override
-              public void emitDelayedGroup(String fullKey, Integer value) {
+              public Void emitDelayedGroup(String fullKey, Integer value) {
                 throw new AssertionError();
               }
             });
 
-    try (GroupCommitter<String, String, String, String, String, Integer> groupCommitter =
+    try (GroupCommitter<String, String, String, String, String, Integer, Void> groupCommitter =
         createGroupCommitter(2, 100, 400)) {
       groupCommitter.setEmitter(testableEmitter);
       ExecutorService executorService = Executors.newCachedThreadPool();
@@ -575,7 +585,7 @@ class GroupCommitterTest {
   }
 
   @Test
-  void close_WithMetricsMonitorLogEnabled_ShouldCloseAllResources() throws InterruptedException {
+  void close_WithMetricsMonitorLogEnabled_ShouldCloseAllResources() {
     // Arrange
     doReturn(false).when(groupCommitMetrics).hasRemaining();
     TestableGroupCommitter groupCommitter =
@@ -584,7 +594,6 @@ class GroupCommitterTest {
             new TestableGroupCommitKeyManipulator());
     // Act
     groupCommitter.close();
-    TimeUnit.SECONDS.sleep(4);
 
     // Assert
     verify(groupSizeFixWorker).close();
@@ -594,8 +603,7 @@ class GroupCommitterTest {
   }
 
   @Test
-  void close_WithMetricsMonitorLogDisabled_ShouldCloseAllResourcesExceptForMonitor()
-      throws InterruptedException {
+  void close_WithMetricsMonitorLogDisabled_ShouldCloseAllResourcesExceptForMonitor() {
     // Arrange
     doReturn(false).when(groupCommitMetrics).hasRemaining();
     TestableGroupCommitter groupCommitter =
@@ -604,7 +612,6 @@ class GroupCommitterTest {
             new TestableGroupCommitKeyManipulator());
     // Act
     groupCommitter.close();
-    TimeUnit.SECONDS.sleep(4);
 
     // Assert
     verify(groupSizeFixWorker).close();
@@ -614,22 +621,30 @@ class GroupCommitterTest {
   }
 
   @Test
-  void close_WhenNoOngoingGroup_ShouldCloseAllResources()
+  void close_WhenOngoingGroupRemains_ShouldNotCloseResourcesUntilNoGroupRemains()
       throws InterruptedException, ExecutionException, TimeoutException {
     // Arrange
     doReturn(true).when(groupCommitMetrics).hasRemaining();
+    CountDownLatch metricsReadTwice = new CountDownLatch(2);
     TestableGroupCommitter groupCommitter =
         new TestableGroupCommitter(
             new GroupCommitConfig(20, 100, 400, 60000, 10),
-            new TestableGroupCommitKeyManipulator());
+            new TestableGroupCommitKeyManipulator()) {
+          @Override
+          GroupCommitMetrics getMetrics() {
+            metricsReadTwice.countDown();
+            return super.getMetrics();
+          }
+        };
     ExecutorService executorService = Executors.newCachedThreadPool();
 
     // Act
     // Assert
     Future<?> future = executorService.submit(groupCommitter::close);
     executorService.shutdown();
-    TimeUnit.SECONDS.sleep(2);
 
+    // The second read means that close() didn't close the resources with the first metrics.
+    assertThat(metricsReadTwice.await(10, TimeUnit.SECONDS)).isTrue();
     verify(groupSizeFixWorker, never()).close();
     verify(delayedSlotMoveWorker, never()).close();
     verify(groupCleanupWorker, never()).close();
@@ -642,5 +657,73 @@ class GroupCommitterTest {
     verify(delayedSlotMoveWorker).close();
     verify(groupCleanupWorker).close();
     verify(groupCommitMonitor, never()).close();
+  }
+
+  @Test
+  void close_WhenReserveFinishesWhileReadingMetrics_ShouldNotCloseResourcesUntilNoGroupRemains()
+      throws InterruptedException, ExecutionException, TimeoutException {
+    // Arrange
+    CountDownLatch reserveStarted = new CountDownLatch(1);
+    CountDownLatch reserveAllowedToFinish = new CountDownLatch(1);
+    doAnswer(
+            invocation -> {
+              reserveStarted.countDown();
+              reserveAllowedToFinish.await();
+              return "0000:child-key";
+            })
+        .when(groupManager)
+        .reserveNewSlot(any());
+    GroupCommitMetrics noGroupRemaining = new GroupCommitMetrics(0, 0, 0, 0, 0);
+    GroupCommitMetrics oneGroupRemaining = new GroupCommitMetrics(1, 0, 0, 1, 0);
+    AtomicReference<GroupCommitMetrics> latestMetrics = new AtomicReference<>(oneGroupRemaining);
+    AtomicInteger metricsReadCount = new AtomicInteger();
+    CountDownLatch firstMetricsReadStarted = new CountDownLatch(1);
+    CountDownLatch firstMetricsReadAllowedToFinish = new CountDownLatch(1);
+    CountDownLatch secondMetricsReadStarted = new CountDownLatch(1);
+    TestableGroupCommitter groupCommitter =
+        new TestableGroupCommitter(
+            new GroupCommitConfig(20, 100, 400, 60000, 10),
+            new TestableGroupCommitKeyManipulator()) {
+          @Override
+          GroupCommitMetrics getMetrics() {
+            if (metricsReadCount.getAndIncrement() == 0) {
+              // The first metrics are taken before the reserve() call registers its slot, so they
+              // don't reflect the slot.
+              firstMetricsReadStarted.countDown();
+              Uninterruptibles.awaitUninterruptibly(firstMetricsReadAllowedToFinish);
+              return noGroupRemaining;
+            }
+            secondMetricsReadStarted.countDown();
+            return latestMetrics.get();
+          }
+        };
+    ExecutorService executorService = Executors.newCachedThreadPool();
+
+    // Act
+    // Assert
+    Future<String> reserveFuture =
+        executorService.submit(() -> groupCommitter.reserve("child-key"));
+    assertThat(reserveStarted.await(10, TimeUnit.SECONDS)).isTrue();
+    Future<?> closeFuture = executorService.submit(groupCommitter::close);
+    executorService.shutdown();
+
+    // Let the reserve() call finish while close() is reading the first metrics.
+    assertThat(firstMetricsReadStarted.await(10, TimeUnit.SECONDS)).isTrue();
+    reserveAllowedToFinish.countDown();
+    reserveFuture.get(10, TimeUnit.SECONDS);
+    firstMetricsReadAllowedToFinish.countDown();
+
+    // The second read means that close() didn't close the resources with the first metrics.
+    assertThat(secondMetricsReadStarted.await(10, TimeUnit.SECONDS)).isTrue();
+    verify(groupSizeFixWorker, never()).close();
+    verify(delayedSlotMoveWorker, never()).close();
+    verify(groupCleanupWorker, never()).close();
+
+    latestMetrics.set(noGroupRemaining);
+    closeFuture.get(10, TimeUnit.SECONDS);
+
+    verify(groupSizeFixWorker).close();
+    verify(delayedSlotMoveWorker).close();
+    verify(groupCleanupWorker).close();
   }
 }

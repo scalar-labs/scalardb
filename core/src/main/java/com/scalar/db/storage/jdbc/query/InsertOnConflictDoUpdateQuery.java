@@ -14,6 +14,12 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 import javax.annotation.concurrent.ThreadSafe;
 
+/**
+ * An UPSERT query using {@code INSERT ... ON CONFLICT (pk) DO UPDATE SET col=excluded.col}.
+ *
+ * <p>The SET clause reads the proposed row through the {@code excluded} alias, so each value is
+ * bound once. Spanner PostgreSQL also rejects bind parameters in the SET clause.
+ */
 @ThreadSafe
 public class InsertOnConflictDoUpdateQuery implements UpsertQuery {
 
@@ -40,10 +46,16 @@ public class InsertOnConflictDoUpdateQuery implements UpsertQuery {
   public String sql() {
     return "INSERT INTO "
         + rdbEngine.encloseFullTableName(schema, table)
+        + targetAlias()
         + " "
         + makeValuesSqlString()
         + " "
         + makeOnConflictDoUpdateSqlString();
+  }
+
+  // A target table named excluded makes excluded.col ambiguous, and an alias hides the table name.
+  private String targetAlias() {
+    return table.equalsIgnoreCase("excluded") ? " AS t1" : "";
   }
 
   private String makeValuesSqlString() {
@@ -72,7 +84,7 @@ public class InsertOnConflictDoUpdateQuery implements UpsertQuery {
       sql.append("UPDATE SET ")
           .append(
               columns.keySet().stream()
-                  .map(n -> rdbEngine.enclose(n) + "=?")
+                  .map(n -> rdbEngine.enclose(n) + "=excluded." + rdbEngine.enclose(n))
                   .collect(Collectors.joining(",")));
     } else {
       sql.append("NOTHING");
@@ -97,12 +109,6 @@ public class InsertOnConflictDoUpdateQuery implements UpsertQuery {
       }
     }
 
-    for (Column<?> column : columns.values()) {
-      column.accept(binder);
-      binder.throwSQLExceptionIfOccurred();
-    }
-
-    // For ON DUPLICATE KEY UPDATE
     for (Column<?> column : columns.values()) {
       column.accept(binder);
       binder.throwSQLExceptionIfOccurred();

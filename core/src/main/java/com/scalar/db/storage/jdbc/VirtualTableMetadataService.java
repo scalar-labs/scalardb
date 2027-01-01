@@ -32,12 +32,17 @@ public class VirtualTableMetadataService {
 
   private final String metadataSchema;
   private final RdbEngineStrategy rdbEngine;
+  private final String createdTextCollationClause;
   private final boolean requiresExplicitCommit;
 
   VirtualTableMetadataService(
-      String metadataSchema, RdbEngineStrategy rdbEngine, boolean requiresExplicitCommit) {
+      String metadataSchema,
+      RdbEngineStrategy rdbEngine,
+      String createdTextCollationClause,
+      boolean requiresExplicitCommit) {
     this.metadataSchema = metadataSchema;
     this.rdbEngine = rdbEngine;
+    this.createdTextCollationClause = createdTextCollationClause;
     this.requiresExplicitCommit = requiresExplicitCommit;
   }
 
@@ -48,28 +53,36 @@ public class VirtualTableMetadataService {
             + "("
             + enclose(COL_FULL_TABLE_NAME)
             + " "
-            + getTextType(128, true)
+            + getTextColumnDefinition(128, true)
             + ", "
             + enclose(COL_LEFT_SOURCE_TABLE_FULL_TABLE_NAME)
             + " "
-            + getTextType(128, true)
+            + getTextColumnDefinition(128, true)
             + ", "
             + enclose(COL_RIGHT_SOURCE_TABLE_FULL_TABLE_NAME)
             + " "
-            + getTextType(128, true)
+            + getTextColumnDefinition(128, true)
             + ", "
             + enclose(COL_JOIN_TYPE)
             + " "
-            + getTextType(20, false)
+            + getTextColumnDefinition(20, false)
             + ", "
             + enclose(COL_ATTRIBUTES)
             + " "
-            + rdbEngine.getDataTypeForEngine(DataType.TEXT)
+            + JdbcAdmin.appendCollationClause(
+                rdbEngine.getDataTypeForEngine(DataType.TEXT), createdTextCollationClause)
             + ", "
             + "PRIMARY KEY ("
             + enclose(COL_FULL_TABLE_NAME)
             + "))";
-    createTable(connection, createTableStatement, true);
+    JdbcAdmin.createTable(
+        connection,
+        rdbEngine,
+        createTableStatement,
+        true,
+        metadataSchema,
+        TABLE_NAME,
+        requiresExplicitCommit);
   }
 
   void deleteVirtualTablesTableIfEmpty(Connection connection) throws SQLException {
@@ -80,7 +93,8 @@ public class VirtualTableMetadataService {
 
   private boolean isVirtualTablesTableEmpty(Connection connection) throws SQLException {
     String selectAllTables = "SELECT * FROM " + encloseFullTableName(metadataSchema, TABLE_NAME);
-    return executeQuery(connection, selectAllTables, requiresExplicitCommit, rs -> !rs.next());
+    return executeQuery(
+        connection, rdbEngine, selectAllTables, requiresExplicitCommit, rs -> !rs.next());
   }
 
   void insertIntoVirtualTablesTable(
@@ -98,6 +112,7 @@ public class VirtualTableMetadataService {
         "INSERT INTO " + encloseFullTableName(metadataSchema, TABLE_NAME) + " VALUES (?,?,?,?,?)";
     executeUpdate(
         connection,
+        rdbEngine,
         insertStatement,
         requiresExplicitCommit,
         ps -> {
@@ -119,6 +134,7 @@ public class VirtualTableMetadataService {
             + " = ?";
     executeUpdate(
         connection,
+        rdbEngine,
         deleteStatement,
         requiresExplicitCommit,
         ps -> ps.setString(1, getFullTableName(namespace, table)));
@@ -139,6 +155,7 @@ public class VirtualTableMetadataService {
             + " = ?";
     return executeQuery(
         connection,
+        rdbEngine,
         selectStatement,
         requiresExplicitCommit,
         ps -> ps.setString(1, getFullTableName(namespace, table)),
@@ -166,6 +183,7 @@ public class VirtualTableMetadataService {
             + " = ?";
     return executeQuery(
         connection,
+        rdbEngine,
         selectStatement,
         requiresExplicitCommit,
         ps -> {
@@ -255,6 +273,7 @@ public class VirtualTableMetadataService {
     String prefix = namespace + ".";
     return executeQuery(
         connection,
+        rdbEngine,
         selectTablesOfNamespaceStatement,
         requiresExplicitCommit,
         ps -> ps.setString(1, prefix + "%"),
@@ -280,6 +299,7 @@ public class VirtualTableMetadataService {
             + encloseFullTableName(metadataSchema, TABLE_NAME);
     return executeQuery(
         connection,
+        rdbEngine,
         selectAllTableNames,
         requiresExplicitCommit,
         rs -> {
@@ -293,45 +313,20 @@ public class VirtualTableMetadataService {
         });
   }
 
-  private String getTextType(int charLength, boolean isKey) {
-    return rdbEngine.getTextType(charLength, isKey);
-  }
-
-  private void createTable(Connection connection, String createTableStatement, boolean ifNotExists)
-      throws SQLException {
-    String stmt = createTableStatement;
-    if (ifNotExists) {
-      stmt = rdbEngine.tryAddIfNotExistsToCreateTableSql(createTableStatement);
-    }
-    try {
-      execute(connection, stmt, requiresExplicitCommit);
-    } catch (SQLException e) {
-      // Suppress the exception thrown when the table already exists
-      if (!(ifNotExists && rdbEngine.isDuplicateTableError(e))) {
-        throw e;
-      }
-    }
+  private String getTextColumnDefinition(int charLength, boolean isKey) {
+    return JdbcAdmin.appendCollationClause(
+        rdbEngine.getTextType(charLength, isKey), createdTextCollationClause);
   }
 
   private boolean internalTableExists(Connection connection, String namespace, String table)
       throws SQLException {
-    String fullTableName = encloseFullTableName(namespace, table);
-    String sql = rdbEngine.internalTableExistsCheckSql(fullTableName);
-    try {
-      execute(connection, sql, requiresExplicitCommit);
-      return true;
-    } catch (SQLException e) {
-      // An exception will be thrown if the table does not exist when executing the select query
-      if (rdbEngine.isUndefinedTableError(e)) {
-        return false;
-      }
-      throw e;
-    }
+    return JdbcAdmin.internalTableExists(
+        connection, rdbEngine, namespace, table, requiresExplicitCommit);
   }
 
   private void deleteTable(Connection connection, String fullTableName) throws SQLException {
     String dropTableStatement = "DROP TABLE " + fullTableName;
-    execute(connection, dropTableStatement, requiresExplicitCommit);
+    execute(connection, rdbEngine, dropTableStatement, requiresExplicitCommit);
   }
 
   private String enclose(String name) {

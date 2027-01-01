@@ -14,7 +14,6 @@ import com.scalar.db.exception.transaction.CommitException;
 import com.scalar.db.exception.transaction.CrudConflictException;
 import com.scalar.db.exception.transaction.CrudException;
 import com.scalar.db.exception.transaction.TransactionException;
-import com.scalar.db.exception.transaction.TransactionNotFoundException;
 import com.scalar.db.exception.transaction.UnsatisfiedConditionException;
 import com.scalar.db.io.BigIntColumn;
 import com.scalar.db.io.BlobColumn;
@@ -43,6 +42,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -148,7 +148,15 @@ public abstract class DistributedTransactionIntegrationTestBase {
 
   @BeforeEach
   public void setUp() throws Exception {
-    admin.truncateTable(namespace, TABLE);
+    truncateTable(namespace, TABLE);
+    truncateCoordinatorTables();
+  }
+
+  protected void truncateTable(String namespace, String table) throws ExecutionException {
+    admin.truncateTable(namespace, table);
+  }
+
+  protected void truncateCoordinatorTables() throws ExecutionException {
     admin.truncateCoordinatorTables();
   }
 
@@ -1020,6 +1028,33 @@ public abstract class DistributedTransactionIntegrationTestBase {
   }
 
   @Test
+  public void batch_ManyGetsGiven_ShouldReturnTheirResultsInOrder() throws TransactionException {
+    // Arrange
+    populateRecords();
+    List<Get> gets = new ArrayList<>();
+    for (int i = 0; i < NUM_ACCOUNTS; i++) {
+      for (int j = 0; j < NUM_TYPES; j++) {
+        gets.add(prepareGet(i, j));
+      }
+    }
+    gets.add(prepareGet(1, 2)); // A record that another Get of the batch also reads
+    gets.add(prepareGet(NUM_ACCOUNTS, 0)); // A record that does not exist
+
+    // Act
+    DistributedTransaction tx = manager.start();
+    List<CrudOperable.BatchResult> results = tx.batch(gets);
+    tx.commit();
+
+    // Assert
+    assertThat(results).hasSize(gets.size());
+    for (int i = 0; i < NUM_ACCOUNTS * NUM_TYPES; i++) {
+      assertResult(i / NUM_TYPES, i % NUM_TYPES, results.get(i).getGetResult());
+    }
+    assertResult(1, 2, results.get(NUM_ACCOUNTS * NUM_TYPES).getGetResult());
+    assertThat(results.get(NUM_ACCOUNTS * NUM_TYPES + 1).getGetResult()).isEmpty();
+  }
+
+  @Test
   public void batch_ShouldBatchProperly() throws TransactionException {
     // Arrange
     populateRecords();
@@ -1193,6 +1228,44 @@ public abstract class DistributedTransactionIntegrationTestBase {
   }
 
   @Test
+  public void rollback_AfterCommit_ShouldDoNothing() throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = manager.begin();
+    transaction.get(prepareGet(0, 0));
+    transaction.put(Put.newBuilder(preparePut(0, 0)).intValue(BALANCE, 1).build());
+    transaction.commit();
+
+    // Act Assert
+    assertThatCode(transaction::rollback).doesNotThrowAnyException();
+
+    // The commit stays in effect
+    DistributedTransaction another = manager.begin();
+    Optional<Result> result = another.get(prepareGet(0, 0));
+    another.commit();
+    assertThat(result).isPresent();
+    assertThat(result.get().getInt(BALANCE)).isEqualTo(1);
+  }
+
+  @Test
+  public void abort_AfterCommit_ShouldDoNothing() throws TransactionException {
+    // Arrange
+    DistributedTransaction transaction = manager.begin();
+    transaction.get(prepareGet(0, 0));
+    transaction.put(Put.newBuilder(preparePut(0, 0)).intValue(BALANCE, 1).build());
+    transaction.commit();
+
+    // Act Assert
+    assertThatCode(transaction::abort).doesNotThrowAnyException();
+
+    // The commit stays in effect
+    DistributedTransaction another = manager.begin();
+    Optional<Result> result = another.get(prepareGet(0, 0));
+    another.commit();
+    assertThat(result).isPresent();
+    assertThat(result.get().getInt(BALANCE)).isEqualTo(1);
+  }
+
+  @Test
   public void
       get_GetWithProjectionOnNonPrimaryKeyColumnsForGivenForCommittedRecord_ShouldReturnOnlyProjectedColumns()
           throws TransactionException {
@@ -1284,55 +1357,6 @@ public abstract class DistributedTransactionIntegrationTestBase {
   }
 
   @Test
-  public void resume_WithBeginningTransaction_ShouldReturnBegunTransaction()
-      throws TransactionException {
-    // Arrange
-    DistributedTransaction transaction = manager.begin();
-
-    // Act
-    DistributedTransaction resumed = manager.resume(transaction.getId());
-
-    // Assert
-    assertThat(resumed.getId()).isEqualTo(transaction.getId());
-
-    transaction.commit();
-  }
-
-  @Test
-  public void resume_WithoutBeginningTransaction_ShouldThrowTransactionNotFoundException() {
-    // Arrange
-
-    // Act Assert
-    assertThatThrownBy(() -> manager.resume("txId"))
-        .isInstanceOf(TransactionNotFoundException.class);
-  }
-
-  @Test
-  public void resume_WithBeginningAndCommittingTransaction_ShouldThrowTransactionNotFoundException()
-      throws TransactionException {
-    // Arrange
-    DistributedTransaction transaction = manager.begin();
-    transaction.commit();
-
-    // Act Assert
-    assertThatThrownBy(() -> manager.resume(transaction.getId()))
-        .isInstanceOf(TransactionNotFoundException.class);
-  }
-
-  @Test
-  public void
-      resume_WithBeginningAndRollingBackTransaction_ShouldThrowTransactionNotFoundException()
-          throws TransactionException {
-    // Arrange
-    DistributedTransaction transaction = manager.begin();
-    transaction.rollback();
-
-    // Act Assert
-    assertThatThrownBy(() -> manager.resume(transaction.getId()))
-        .isInstanceOf(TransactionNotFoundException.class);
-  }
-
-  @Test
   public void get_DefaultNamespaceGiven_ShouldWorkProperly() throws TransactionException {
     Properties properties = getProperties(getTestName());
     properties.put(DatabaseConfig.DEFAULT_NAMESPACE_NAME, namespace);
@@ -1377,6 +1401,74 @@ public abstract class DistributedTransactionIntegrationTestBase {
               })
           .doesNotThrowAnyException();
     }
+  }
+
+  @Test
+  public void getScanner_WhenUpdatingEachReturnedRecord_ShouldUpdateAllOfThem()
+      throws TransactionException {
+    // Arrange
+    populateRecords();
+    Scan scan = prepareScan(0, 0, NUM_TYPES - 1);
+
+    DistributedTransaction transaction = manager.start();
+
+    // Act
+    try (TransactionCrudOperable.Scanner scanner = transaction.getScanner(scan)) {
+      Optional<Result> result;
+      while ((result = scanner.one()).isPresent()) {
+        transaction.update(
+            Update.newBuilder()
+                .namespace(namespace)
+                .table(TABLE)
+                .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+                .clusteringKey(Key.ofInt(ACCOUNT_TYPE, result.get().getInt(ACCOUNT_TYPE)))
+                .intValue(BALANCE, getBalance(result.get()) + 100)
+                .build());
+      }
+    }
+    transaction.commit();
+
+    // Assert
+    DistributedTransaction another = manager.start();
+    List<Result> results = another.scan(scan);
+    another.commit();
+
+    assertThat(results).hasSize(NUM_TYPES);
+    results.forEach(result -> assertThat(getBalance(result)).isEqualTo(INITIAL_BALANCE + 100));
+  }
+
+  @Test
+  public void getScanner_WhenDeletingEachReturnedRecord_ShouldDeleteAllOfThem()
+      throws TransactionException {
+    // Arrange
+    populateRecords();
+    Scan scan = prepareScan(0, 0, NUM_TYPES - 1);
+
+    DistributedTransaction transaction = manager.start();
+
+    // Act
+    try (TransactionCrudOperable.Scanner scanner = transaction.getScanner(scan)) {
+      Optional<Result> result;
+      while ((result = scanner.one()).isPresent()) {
+        transaction.delete(
+            Delete.newBuilder()
+                .namespace(namespace)
+                .table(TABLE)
+                .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+                .clusteringKey(Key.ofInt(ACCOUNT_TYPE, result.get().getInt(ACCOUNT_TYPE)))
+                .build());
+      }
+    }
+    transaction.commit();
+
+    // Assert
+    DistributedTransaction another = manager.start();
+    List<Result> results = another.scan(scan);
+    Optional<Result> untouched = another.get(prepareGet(1, 0));
+    another.commit();
+
+    assertThat(results).isEmpty();
+    assertThat(untouched).isPresent();
   }
 
   @Test
@@ -2289,6 +2381,92 @@ public abstract class DistributedTransactionIntegrationTestBase {
   }
 
   @Test
+  public void
+      put_withPutIfWithNotEqualConditionOnNullColumn_shouldThrowUnsatisfiedConditionException()
+          throws TransactionException {
+    // Arrange
+    Put initialData = Put.newBuilder(preparePut(0, 0)).intValue(BALANCE, INITIAL_BALANCE).build();
+    put(initialData);
+
+    Put putIf =
+        Put.newBuilder(initialData)
+            .intValue(BALANCE, 2)
+            .condition(
+                ConditionBuilder.putIf(ConditionBuilder.column(SOME_COLUMN).isNotEqualToInt(1))
+                    .build())
+            .enableImplicitPreRead()
+            .build();
+
+    // Act Assert
+    assertThatThrownBy(() -> put(putIf)).isInstanceOf(UnsatisfiedConditionException.class);
+
+    Optional<Result> optResult = get(prepareGet(0, 0));
+    assertThat(optResult.isPresent()).isTrue();
+    Result result = optResult.get();
+    assertThat(result.getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
+    assertThat(result.isNull(SOME_COLUMN)).isTrue();
+  }
+
+  @Test
+  public void
+      update_withUpdateIfWithNotEqualConditionOnNullColumn_shouldThrowUnsatisfiedConditionException()
+          throws TransactionException {
+    // Arrange
+    Put initialData = Put.newBuilder(preparePut(0, 0)).intValue(BALANCE, INITIAL_BALANCE).build();
+    put(initialData);
+
+    Update updateIf =
+        Update.newBuilder()
+            .namespace(namespace)
+            .table(TABLE)
+            .partitionKey(Key.ofInt(ACCOUNT_ID, 0))
+            .clusteringKey(Key.ofInt(ACCOUNT_TYPE, 0))
+            .intValue(BALANCE, 2)
+            .condition(
+                ConditionBuilder.updateIf(ConditionBuilder.column(SOME_COLUMN).isNotEqualToInt(1))
+                    .build())
+            .build();
+
+    DistributedTransaction transaction = manager.start();
+
+    // Act Assert
+    assertThatThrownBy(() -> transaction.update(updateIf))
+        .isInstanceOf(UnsatisfiedConditionException.class);
+    transaction.rollback();
+
+    Optional<Result> optResult = get(prepareGet(0, 0));
+    assertThat(optResult.isPresent()).isTrue();
+    Result result = optResult.get();
+    assertThat(result.getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
+    assertThat(result.isNull(SOME_COLUMN)).isTrue();
+  }
+
+  @Test
+  public void
+      delete_withDeleteIfWithNotEqualConditionOnNullColumn_shouldThrowUnsatisfiedConditionException()
+          throws TransactionException {
+    // Arrange
+    Put initialData = Put.newBuilder(preparePut(0, 0)).intValue(BALANCE, INITIAL_BALANCE).build();
+    put(initialData);
+
+    Delete deleteIf =
+        Delete.newBuilder(prepareDelete(0, 0))
+            .condition(
+                ConditionBuilder.deleteIf(ConditionBuilder.column(SOME_COLUMN).isNotEqualToInt(1))
+                    .build())
+            .build();
+
+    // Act Assert
+    assertThatThrownBy(() -> delete(deleteIf)).isInstanceOf(UnsatisfiedConditionException.class);
+
+    Optional<Result> optResult = get(prepareGet(0, 0));
+    assertThat(optResult.isPresent()).isTrue();
+    Result result = optResult.get();
+    assertThat(result.getInt(BALANCE)).isEqualTo(INITIAL_BALANCE);
+    assertThat(result.isNull(SOME_COLUMN)).isTrue();
+  }
+
+  @Test
   public void getAndUpdate_ShouldGetAndUpdateCorrectly() throws TransactionException {
     // Arrange
     populateRecords();
@@ -3148,6 +3326,54 @@ public abstract class DistributedTransactionIntegrationTestBase {
       Optional<Result> deleteResult = get(prepareGet(0, 1));
       assertThat(deleteResult).isEmpty();
     }
+  }
+
+  @Test
+  public void
+      scan_CrossPartitionScanDisabledByTransactionAttribute_ShouldThrowIllegalArgumentException()
+          throws TransactionException {
+    // Arrange
+    Map<String, String> attributes = new HashMap<>();
+    DatabaseOperationAttributes.setCrossPartitionScanEnabled(attributes, false);
+    Scan scanAll = Scan.newBuilder().namespace(namespace).table(TABLE).all().build();
+
+    // Act Assert: the transaction-scoped attribute is propagated to the scan and overrides the
+    // config default, so cross-partition scan must be rejected.
+    DistributedTransaction transaction = manager.begin(attributes);
+    try {
+      assertThatThrownBy(() -> transaction.scan(scanAll))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessageContaining("Cross-partition scan is not enabled");
+    } finally {
+      transaction.rollback();
+    }
+  }
+
+  @Test
+  public void
+      scan_CrossPartitionScanDisabledByTransactionAttributeButEnabledByScanAttribute_ShouldScanProperly()
+          throws TransactionException {
+    // Arrange
+    populateRecords();
+    Map<String, String> attributes = new HashMap<>();
+    DatabaseOperationAttributes.setCrossPartitionScanEnabled(attributes, false);
+    // The scan-level attribute is authoritative over the transaction-scoped attribute: fast-path
+    // in the propagating decorator keeps the scan's value of "true".
+    Scan scanAll =
+        Scan.newBuilder()
+            .namespace(namespace)
+            .table(TABLE)
+            .all()
+            .attribute(DatabaseOperationAttributes.CROSS_PARTITION_SCAN_ENABLED, "true")
+            .build();
+
+    // Act
+    DistributedTransaction transaction = manager.begin(attributes);
+    List<Result> results = transaction.scan(scanAll);
+    transaction.commit();
+
+    // Assert
+    assertThat(results).hasSize(NUM_ACCOUNTS * NUM_TYPES);
   }
 
   protected Optional<Result> get(Get get) throws TransactionException {

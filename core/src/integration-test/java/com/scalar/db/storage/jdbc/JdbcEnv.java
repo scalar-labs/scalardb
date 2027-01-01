@@ -7,14 +7,10 @@ public final class JdbcEnv {
   private static final String PROP_JDBC_URL = "scalardb.jdbc.url";
   private static final String PROP_JDBC_USERNAME = "scalardb.jdbc.username";
   private static final String PROP_JDBC_PASSWORD = "scalardb.jdbc.password";
-  private static final String PROP_JDBC_NORMAL_USERNAME = "scalardb.jdbc.normal_username";
-  private static final String PROP_JDBC_NORMAL_PASSWORD = "scalardb.jdbc.normal_password";
 
   private static final String DEFAULT_JDBC_URL = "jdbc:postgresql://localhost:5432/";
   private static final String DEFAULT_JDBC_USERNAME = "postgres";
   private static final String DEFAULT_JDBC_PASSWORD = "postgres";
-  private static final String DEFAULT_JDBC_NORMAL_USERNAME = "test";
-  private static final String DEFAULT_JDBC_NORMAL_PASSWORD = "test";
 
   private JdbcEnv() {}
 
@@ -25,8 +21,12 @@ public final class JdbcEnv {
 
     Properties properties = new Properties();
     properties.setProperty(DatabaseConfig.CONTACT_POINTS, jdbcUrl);
-    properties.setProperty(DatabaseConfig.USERNAME, username);
-    properties.setProperty(DatabaseConfig.PASSWORD, password);
+    if (!username.isEmpty()) {
+      properties.setProperty(DatabaseConfig.USERNAME, username);
+    }
+    if (!password.isEmpty()) {
+      properties.setProperty(DatabaseConfig.PASSWORD, password);
+    }
     properties.setProperty(DatabaseConfig.STORAGE, "jdbc");
     properties.setProperty(DatabaseConfig.CROSS_PARTITION_SCAN, "true");
     properties.setProperty(DatabaseConfig.CROSS_PARTITION_SCAN_FILTERING, "true");
@@ -49,15 +49,10 @@ public final class JdbcEnv {
     return properties;
   }
 
-  public static Properties getPropertiesForNormalUser(String testName) {
-    String username = System.getProperty(PROP_JDBC_NORMAL_USERNAME, DEFAULT_JDBC_NORMAL_USERNAME);
-    String password = System.getProperty(PROP_JDBC_NORMAL_PASSWORD, DEFAULT_JDBC_NORMAL_PASSWORD);
-
-    Properties properties = getProperties(testName);
-    properties.setProperty(DatabaseConfig.USERNAME, username);
-    properties.setProperty(DatabaseConfig.PASSWORD, password);
-
-    return properties;
+  /** Returns true for MySQL, MariaDB, and TiDB, all of which {@link RdbEngineMysql} handles. */
+  public static boolean isMysql() {
+    return System.getProperty(PROP_JDBC_URL, DEFAULT_JDBC_URL).startsWith("jdbc:mysql:")
+        || System.getProperty(PROP_JDBC_URL, DEFAULT_JDBC_URL).startsWith("jdbc:mariadb:");
   }
 
   public static boolean isOracle() {
@@ -74,5 +69,19 @@ public final class JdbcEnv {
 
   public static boolean isDb2() {
     return System.getProperty(PROP_JDBC_URL, DEFAULT_JDBC_URL).startsWith("jdbc:db2:");
+  }
+
+  public static boolean isSpanner() {
+    return System.getProperty(PROP_JDBC_URL, DEFAULT_JDBC_URL).startsWith("jdbc:cloudspanner:")
+        || System.getProperty(PROP_JDBC_URL, DEFAULT_JDBC_URL).startsWith("jdbc:spanner:");
+  }
+
+  public static boolean isYugabyte() {
+    return System.getProperty(PROP_JDBC_URL, DEFAULT_JDBC_URL).startsWith("jdbc:yugabytedb:");
+  }
+
+  public static boolean isSpannerEmulator() {
+    return isSpanner()
+        && System.getProperty(PROP_JDBC_URL, DEFAULT_JDBC_URL).contains("autoConfigEmulator");
   }
 }

@@ -7,6 +7,7 @@ import java.io.Closeable;
 import java.time.Instant;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.ThreadSafe;
 import org.slf4j.Logger;
@@ -25,21 +26,23 @@ import org.slf4j.LoggerFactory;
  * @param <EMIT_PARENT_KEY> A parent-key type that Emitter can interpret.
  * @param <EMIT_FULL_KEY> A full-key type that Emitter can interpret.
  * @param <V> A value type to be set to a slot.
+ * @param <R> A result type returned by an emit and handed back to every slot in the emitted group;
+ *     it is the return type of {@link #ready(Object, Object)}.
  */
 @ThreadSafe
-public class GroupCommitter<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V>
+public class GroupCommitter<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V, R>
     implements Closeable {
   private static final Logger logger = LoggerFactory.getLogger(GroupCommitter.class);
 
   // Background workers
   private final GroupSizeFixWorker<
-          PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V>
+          PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V, R>
       groupSizeFixWorker;
   private final DelayedSlotMoveWorker<
-          PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V>
+          PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V, R>
       delayedSlotMoveWorker;
   private final GroupCleanupWorker<
-          PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V>
+          PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V, R>
       groupCleanupWorker;
 
   // Monitor
@@ -50,10 +53,16 @@ public class GroupCommitter<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EM
           PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY>
       keyManipulator;
 
-  private final GroupManager<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V>
+  private final GroupManager<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V, R>
       groupManager;
 
   private final AtomicBoolean closing = new AtomicBoolean();
+
+  // The number of reserve() calls in progress. A call that has passed the check of `closing` may
+  // not have registered its slot yet, so close() doesn't stop the workers while this is positive.
+  private final AtomicInteger ongoingReserveCount = new AtomicInteger();
+
+  private final long timeoutCheckIntervalMillis;
 
   /**
    * @param label A label used for thread name.
@@ -67,6 +76,7 @@ public class GroupCommitter<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EM
           keyManipulator) {
     logger.info("Starting GroupCommitter. Label: {}, Config: {}", label, config);
     this.keyManipulator = keyManipulator;
+    this.timeoutCheckIntervalMillis = config.timeoutCheckIntervalMillis();
     this.groupManager = createGroupManager(config, keyManipulator);
     this.groupCleanupWorker = createGroupCleanupWorker(label, config, groupManager);
     this.delayedSlotMoveWorker =
@@ -98,7 +108,7 @@ public class GroupCommitter<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EM
    *
    * @param emitter An emitter.
    */
-  public void setEmitter(Emittable<EMIT_PARENT_KEY, EMIT_FULL_KEY, V> emitter) {
+  public void setEmitter(Emittable<EMIT_PARENT_KEY, EMIT_FULL_KEY, V, R> emitter) {
     groupManager.setEmitter(emitter);
   }
 
@@ -110,20 +120,27 @@ public class GroupCommitter<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EM
    * @return The full key associated with the reserved slot.
    */
   public FULL_KEY reserve(CHILD_KEY childKey) {
-    if (closing.get()) {
-      throw new GroupCommitException(
-          String.format(
-              "Reserving a new slot isn't allowed since already closed. Child key: %s", childKey));
-    }
-
-    while (true) {
-      FULL_KEY fullKey = groupManager.reserveNewSlot(childKey);
-      if (fullKey != null) {
-        return fullKey;
+    // This must be incremented before `closing` is checked. See close().
+    ongoingReserveCount.incrementAndGet();
+    try {
+      if (closing.get()) {
+        throw new GroupCommitException(
+            String.format(
+                "Reserving a new slot isn't allowed since already closed. Child key: %s",
+                childKey));
       }
-      logger.debug(
-          "Failed to reserve a new value slot since the group was already size-fixed. Retrying. Key: {}",
-          childKey);
+
+      while (true) {
+        FULL_KEY fullKey = groupManager.reserveNewSlot(childKey);
+        if (fullKey != null) {
+          return fullKey;
+        }
+        logger.debug(
+            "Failed to reserve a new value slot since the group was already size-fixed. Retrying. Key: {}",
+            childKey);
+      }
+    } finally {
+      ongoingReserveCount.decrementAndGet();
     }
   }
 
@@ -135,16 +152,20 @@ public class GroupCommitter<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EM
    *     GroupCommitter#reserve}.
    * @param value A value to be set to the slot. It will be committed with other values contained in
    *     slots of the same group.
+   * @return the emit result produced when the group containing this slot is emitted. May be null:
+   *     an emit can legitimately produce a null result, so null does not indicate a failure.
    * @throws GroupCommitException when group commit fails
    */
-  public void ready(FULL_KEY fullKey, V value) throws GroupCommitException {
+  @Nullable
+  public R ready(FULL_KEY fullKey, V value) throws GroupCommitException {
     Keys<PARENT_KEY, CHILD_KEY, FULL_KEY> keys = keyManipulator.keysFromFullKey(fullKey);
     boolean failed = false;
     while (true) {
-      Group<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V> group =
+      Group<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V, R> group =
           groupManager.getGroup(keys);
-      if (group.putValueToSlotAndWait(keys.childKey, value)) {
-        return;
+      Group.EmitResult<R> result = group.putValueToSlotAndWait(keys.childKey, value);
+      if (result != null) {
+        return result.value;
       }
       // Failing to put a value to the slot can happen only when the slot is moved from the original
       // NormalGroup to a new DelayedGroup. So, only a single retry must be enough.
@@ -186,9 +207,12 @@ public class GroupCommitter<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EM
     long loggingIntervalMillis = 10000;
     Instant nextLoggingAt = Instant.now().plusMillis(loggingIntervalMillis);
     do {
-      Uninterruptibles.sleepUninterruptibly(200, TimeUnit.MILLISECONDS);
+      // The count must be read before the metrics. A reserve() call that saw `closing` unset
+      // incremented the count before `closing` was set. So, if the count is zero here, the call
+      // has already registered its slot, and the metrics read below reflect it.
+      boolean reserving = ongoingReserveCount.get() > 0;
       GroupCommitMetrics groupCommitMetrics = getMetrics();
-      if (!groupCommitMetrics.hasRemaining()) {
+      if (!reserving && !groupCommitMetrics.hasRemaining()) {
         logger.info("No ongoing group remains. Closing all the resources");
         if (groupCommitMonitor != null) {
           groupCommitMonitor.close();
@@ -203,11 +227,12 @@ public class GroupCommitter<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EM
         logger.info("Ongoing slot still remains. Metrics: {}", groupCommitMetrics);
         nextLoggingAt = Instant.now().plusMillis(loggingIntervalMillis);
       }
+      Uninterruptibles.sleepUninterruptibly(timeoutCheckIntervalMillis, TimeUnit.MILLISECONDS);
     } while (true);
   }
 
   @VisibleForTesting
-  GroupManager<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V>
+  GroupManager<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V, R>
       createGroupManager(
           GroupCommitConfig config,
           GroupCommitKeyManipulator<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY>
@@ -216,45 +241,50 @@ public class GroupCommitter<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EM
   }
 
   @VisibleForTesting
-  GroupCleanupWorker<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V>
+  GroupCleanupWorker<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V, R>
       createGroupCleanupWorker(
           String label,
           GroupCommitConfig config,
-          GroupManager<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V>
+          GroupManager<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V, R>
               groupManager) {
-    GroupCleanupWorker<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V> worker =
-        new GroupCleanupWorker<>(label, config.timeoutCheckIntervalMillis(), groupManager);
+    GroupCleanupWorker<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V, R>
+        worker = new GroupCleanupWorker<>(label, config.timeoutCheckIntervalMillis(), groupManager);
     groupManager.setGroupCleanupWorker(worker);
     return worker;
   }
 
   @VisibleForTesting
-  DelayedSlotMoveWorker<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V>
+  DelayedSlotMoveWorker<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V, R>
       createDelayedSlotMoveWorker(
           String label,
           GroupCommitConfig config,
-          GroupManager<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V>
+          GroupManager<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V, R>
               groupManager,
-          GroupCleanupWorker<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V>
+          GroupCleanupWorker<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V, R>
               groupCleanupWorker) {
     return new DelayedSlotMoveWorker<>(
         label, config.timeoutCheckIntervalMillis(), groupManager, groupCleanupWorker);
   }
 
   @VisibleForTesting
-  GroupSizeFixWorker<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V>
+  GroupSizeFixWorker<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V, R>
       createGroupSizeFixWorker(
           String label,
           GroupCommitConfig config,
-          GroupManager<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V>
+          GroupManager<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V, R>
               groupManager,
-          DelayedSlotMoveWorker<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V>
+          DelayedSlotMoveWorker<
+                  PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V, R>
               delayedSlotMoveWorker,
-          GroupCleanupWorker<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V>
+          GroupCleanupWorker<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V, R>
               groupCleanupWorker) {
-    GroupSizeFixWorker<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V> worker =
-        new GroupSizeFixWorker<>(
-            label, config.timeoutCheckIntervalMillis(), delayedSlotMoveWorker, groupCleanupWorker);
+    GroupSizeFixWorker<PARENT_KEY, CHILD_KEY, FULL_KEY, EMIT_PARENT_KEY, EMIT_FULL_KEY, V, R>
+        worker =
+            new GroupSizeFixWorker<>(
+                label,
+                config.timeoutCheckIntervalMillis(),
+                delayedSlotMoveWorker,
+                groupCleanupWorker);
     groupManager.setGroupSizeFixWorker(worker);
     return worker;
   }

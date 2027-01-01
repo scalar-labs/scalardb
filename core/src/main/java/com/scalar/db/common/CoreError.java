@@ -222,12 +222,6 @@ public enum CoreError implements ScalarDbError {
       Category.USER_ERROR, "0042", "Invalid ID specified. ID: %d", "", ""),
   TRANSACTION_NOT_ACTIVE(
       Category.USER_ERROR, "0043", "The transaction is not active. Status: %s", "", ""),
-  TRANSACTION_ALREADY_COMMITTED(
-      Category.USER_ERROR,
-      "0044",
-      "The transaction has already been committed. Status: %s",
-      "",
-      ""),
   TRANSACTION_NOT_PREPARED(
       Category.USER_ERROR, "0045", "The transaction has not been prepared. Status: %s", "", ""),
   TRANSACTION_NOT_PREPARED_OR_VALIDATED(
@@ -237,13 +231,6 @@ public enum CoreError implements ScalarDbError {
       "",
       ""),
   TRANSACTION_ALREADY_EXISTS(Category.USER_ERROR, "0047", "The transaction already exists", "", ""),
-  TRANSACTION_NOT_FOUND(
-      Category.USER_ERROR,
-      "0048",
-      "A transaction associated with the specified transaction ID is not found. "
-          + "The transaction might have expired",
-      "",
-      ""),
   SYSTEM_NAMESPACE_SPECIFIED(
       Category.USER_ERROR, "0049", "%s is the system namespace name", "", ""),
   NAMESPACE_ALREADY_EXISTS(
@@ -459,14 +446,8 @@ public enum CoreError implements ScalarDbError {
   CONSENSUS_COMMIT_SCANNING_ALREADY_WRITTEN_OR_DELETED_DATA_NOT_ALLOWED(
       Category.USER_ERROR,
       "0106",
-      "Scanning data already-written or already-deleted by the same transaction is not allowed",
-      "",
-      ""),
-  CONSENSUS_COMMIT_TRANSACTION_NOT_VALIDATED_IN_SERIALIZABLE(
-      Category.USER_ERROR,
-      "0107",
-      "The transaction is not validated. When using the SERIALIZABLE isolation level,"
-          + " you need to call validate() before calling commit()",
+      "Scanning data already-written or already-deleted by the same transaction is not allowed."
+          + " Record: %s",
       "",
       ""),
   DYNAMO_BATCH_SIZE_EXCEEDED(
@@ -523,18 +504,6 @@ public enum CoreError implements ScalarDbError {
       Category.USER_ERROR,
       "0139",
       "Beginning a transaction is not allowed in single CRUD operation transactions",
-      "",
-      ""),
-  SINGLE_CRUD_OPERATION_TRANSACTION_RESUMING_TRANSACTION_NOT_ALLOWED(
-      Category.USER_ERROR,
-      "0140",
-      "Resuming a transaction is not allowed in single CRUD operation transactions",
-      "",
-      ""),
-  CONSENSUS_COMMIT_GROUP_COMMIT_WITH_TWO_PHASE_COMMIT_INTERFACE_NOT_ALLOWED(
-      Category.USER_ERROR,
-      "0141",
-      "Using the group commit feature on the Coordinator table with a two-phase commit interface is not allowed",
       "",
       ""),
   GET_BUILD_ERROR_OPERATION_SUPPORTED_ONLY_WHEN_NO_CONDITIONS_ARE_SPECIFIED(
@@ -638,12 +607,6 @@ public enum CoreError implements ScalarDbError {
       Category.USER_ERROR,
       "0205",
       "Some scanners were not closed. All scanners must be closed before committing the transaction",
-      "",
-      ""),
-  TWO_PHASE_CONSENSUS_COMMIT_SCANNER_NOT_CLOSED(
-      Category.USER_ERROR,
-      "0206",
-      "Some scanners were not closed. All scanners must be closed before preparing the transaction",
       "",
       ""),
   MUTATION_NOT_ALLOWED_IN_READ_ONLY_TRANSACTION(
@@ -1053,6 +1016,165 @@ public enum CoreError implements ScalarDbError {
       "This column value is out of range for BigInt in Object Storage. Value: %s",
       "",
       ""),
+  JDBC_SPANNER_RENAME_COLUMN_NOT_SUPPORTED(
+      Category.USER_ERROR, "0283", "Spanner does not support renaming columns", "", ""),
+  JDBC_SPANNER_UNSUPPORTED_COLUMN_TYPE_CONVERSION(
+      Category.USER_ERROR,
+      "0284",
+      "Spanner does not support column type conversion except from BLOB to TEXT. Conversion: from %s to %s",
+      "",
+      ""),
+  JDBC_SPANNER_RENAME_TABLE_NOT_SUPPORTED(
+      Category.USER_ERROR, "0285", "Spanner does not support renaming tables", "", ""),
+  JDBC_SPANNER_LIKE_ESCAPE_CHARACTER_NOT_SUPPORTED(
+      Category.USER_ERROR,
+      "0286",
+      "Spanner uses '\\' as the default LIKE escape character and it cannot be configured or disabled. Escape character: '%s'",
+      "",
+      ""),
+  JDBC_SPANNER_SERVICE_ACCOUNT_KEY_LOAD_FAILED(
+      Category.USER_ERROR, "0287", "Failed to load the service account key for Spanner", "", ""),
+  JDBC_SPANNER_CREDENTIALS_LIMIT_EXCEEDED(
+      Category.USER_ERROR,
+      "0288",
+      "All %d Spanner credential slots are already in use. ScalarDB's Spanner adapter supports up to that many distinct sets of Spanner credentials per JVM",
+      "",
+      ""),
+  JDBC_TRANSACTION_FINISHING_TRANSACTION_NOT_SUPPORTED(
+      Category.USER_ERROR,
+      "0289",
+      "Finishing a transaction is not supported in JDBC transactions",
+      "",
+      ""),
+  SINGLE_CRUD_OPERATION_TRANSACTION_FINISHING_TRANSACTION_NOT_SUPPORTED(
+      Category.USER_ERROR,
+      "0290",
+      "Finishing a transaction is not supported in single CRUD operation transactions",
+      "",
+      ""),
+  JDBC_TRANSACTION_RECOVERING_RECORD_NOT_SUPPORTED(
+      Category.USER_ERROR,
+      "0291",
+      "Recovering a record is not supported in JDBC transactions",
+      "",
+      ""),
+  SINGLE_CRUD_OPERATION_TRANSACTION_RECOVERING_RECORD_NOT_SUPPORTED(
+      Category.USER_ERROR,
+      "0292",
+      "Recovering a record is not supported in single CRUD operation transactions",
+      "",
+      ""),
+  CONSENSUS_COMMIT_PARTICIPANT_ID_IS_REQUIRED(
+      Category.USER_ERROR,
+      "0293",
+      "A participant ID is required for the new TwoPhaseCommitParticipant. "
+          + "Set the property: scalar.db.consensus_commit.participant_id",
+      "",
+      ""),
+  JDBC_TRANSACTION_TWO_PHASE_COMMIT_NOT_SUPPORTED(
+      Category.USER_ERROR,
+      "0294",
+      "Two-phase commit is not supported in JDBC transactions",
+      "",
+      ""),
+  SINGLE_CRUD_OPERATION_TRANSACTION_TWO_PHASE_COMMIT_NOT_SUPPORTED(
+      Category.USER_ERROR,
+      "0295",
+      "Two-phase commit is not supported in single CRUD operation transactions",
+      "",
+      ""),
+  CONSENSUS_COMMIT_GLOBAL_TRANSACTION_NOT_SUPPORTED(
+      Category.USER_ERROR,
+      "0296",
+      "Global transactions are not supported in Consensus Commit transactions",
+      "",
+      ""),
+  JDBC_TRANSACTION_GLOBAL_TRANSACTION_NOT_SUPPORTED(
+      Category.USER_ERROR,
+      "0297",
+      "Global transactions are not supported in JDBC transactions",
+      "",
+      ""),
+  SINGLE_CRUD_OPERATION_TRANSACTION_GLOBAL_TRANSACTION_NOT_SUPPORTED(
+      Category.USER_ERROR,
+      "0298",
+      "Global transactions are not supported in single CRUD operation transactions",
+      "",
+      ""),
+  BRANCH_TRANSACTION_ALREADY_ENDED(
+      Category.USER_ERROR, "0299", "The branch has already been ended. Transaction ID: %s", "", ""),
+  COORDINATOR_ONLY_GLOBAL_TRANSACTION_MANAGER_BRANCH_NOT_SUPPORTED(
+      Category.USER_ERROR,
+      "0300",
+      "Branches are not supported by this coordinator-only global transaction manager because no participant is configured",
+      "",
+      ""),
+  BRANCH_TRANSACTION_SCANNER_NOT_CLOSED(
+      Category.USER_ERROR,
+      "0301",
+      "Some scanners were not closed. All scanners must be closed before ending the branch. Transaction ID: %s",
+      "",
+      ""),
+  JDBC_RDB_ENGINE_NOT_SUPPORTED_WITH_AWS_ADVANCED_JDBC_WRAPPER(
+      Category.USER_ERROR,
+      "0302",
+      "The RDB engine is not supported with the AWS Advanced JDBC Wrapper. Only Aurora PostgreSQL and Aurora MySQL are supported. JDBC connection URL: %s",
+      "",
+      ""),
+  JDBC_HIKARICP_EXCEPTION_OVERRIDE_NOT_SUPPORTED(
+      Category.USER_ERROR,
+      "0303",
+      "The HikariCP exceptionOverrideClassName setting is not supported. ScalarDB determines whether a failed commit left the transaction in an unknown state by checking whether the connection survived, which relies on HikariCP discarding a connection that reports a connection exception. An override that keeps such a connection alive would make an unknown outcome be reported as a definite failure, which the caller is told is safe to retry. Configured class: %s",
+      "",
+      ""),
+  CONSENSUS_COMMIT_CONDITION_NOT_PROPERLY_SPECIFIED(
+      Category.USER_ERROR,
+      "0304",
+      "The condition is not properly specified. Table: %s; Expressions: %s",
+      "",
+      ""),
+  JDBC_ORACLE_EXTENDED_MAX_STRING_SIZE_REQUIRED(
+      Category.USER_ERROR,
+      "0305",
+      "Oracle accepts a column collation only when the MAX_STRING_SIZE initialization parameter is EXTENDED. ScalarDB declares the BINARY collation on every TEXT column, so set MAX_STRING_SIZE to EXTENDED, or set the property scalar.db.jdbc.column_collation.enabled to false",
+      "",
+      ""),
+  JDBC_VIRTUAL_TABLE_SOURCE_KEYS_HAVE_DIFFERENT_COLLATIONS(
+      Category.USER_ERROR,
+      "0306",
+      "The source tables must have the same collation for each TEXT primary key column, because the database cannot join keys with different collations. Column: %s; Left source table: %s; Left collation: %s; Right source table: %s; Right collation: %s",
+      "",
+      ""),
+  JDBC_IMPORT_GENERATED_COLUMN_NOT_SUPPORTED(
+      Category.USER_ERROR,
+      "0307",
+      "Importing a table with a generated column is not supported. Table: %s; Column: %s",
+      "",
+      ""),
+  JDBC_IMPORT_AUTO_INCREMENT_COLUMN_NOT_SUPPORTED(
+      Category.USER_ERROR,
+      "0308",
+      "Importing a table with an auto-increment column (e.g., AUTO_INCREMENT, IDENTITY, or AUTO_RANDOM) is not supported. Table: %s; Column: %s",
+      "",
+      ""),
+  TRANSACTION_ALREADY_FAILED(
+      Category.USER_ERROR,
+      "0309",
+      "The transaction has already failed due to an error in a previous operation and can only be rolled back. Previous error: %s",
+      "",
+      ""),
+  JDBC_IMPORT_PRIMARY_KEY_COLUMN_WITH_ON_UPDATE_NOT_SUPPORTED(
+      Category.USER_ERROR,
+      "0310",
+      "Importing a table with a primary key column that has the ON UPDATE attribute is not supported. Table: %s; Column: %s",
+      "",
+      ""),
+  MULTI_STORAGE_STORAGE_PROPERTY_NOT_SPECIFIED(
+      Category.USER_ERROR,
+      "0311",
+      "The storage property is not specified for a storage in the multi-storage configuration. Storage: %s; Property: %s",
+      "",
+      ""),
 
   //
   // Errors for the concurrency error category
@@ -1102,10 +1224,10 @@ public enum CoreError implements ScalarDbError {
       "The %s condition of the %s operation is not satisfied. Targeting column(s): %s",
       "",
       ""),
-  CONSENSUS_COMMIT_PREPARING_RECORD_EXISTS(
+  CONSENSUS_COMMIT_CONDITIONAL_MUTATION_NOT_APPLIED(
       Category.CONCURRENCY_ERROR,
       "0013",
-      "The record being prepared already exists. Details: %s",
+      "A conflict occurred. Either a record being inserted already exists or is being written by another transaction, or a record being updated or deleted has been modified by another transaction. Details: %s",
       "",
       ""),
   CONSENSUS_COMMIT_CONFLICT_OCCURRED_WHEN_PREPARING_RECORDS(
@@ -1196,6 +1318,25 @@ public enum CoreError implements ScalarDbError {
       Category.CONCURRENCY_ERROR,
       "0029",
       "Records that need recovery were found during the before-image index check when closing the scanner. Transaction ID: %s",
+      "",
+      ""),
+  CONSENSUS_COMMIT_RESOLVING_UNCOMMITTED_RECORD_RETRY_LIMIT_EXCEEDED(
+      Category.CONCURRENCY_ERROR,
+      "0030",
+      "Resolving an uncommitted record exceeded the retry limit during recovery. Transaction ID: %s",
+      "",
+      ""),
+  TRANSACTION_NOT_FOUND(
+      Category.CONCURRENCY_ERROR,
+      "0031",
+      "A transaction associated with the specified transaction ID is not found. "
+          + "The transaction might have expired",
+      "",
+      ""),
+  CONSENSUS_COMMIT_CONFLICT_OCCURRED_WHEN_RECOVERING_RECORDS(
+      Category.CONCURRENCY_ERROR,
+      "0032",
+      "A conflict occurred when recovering records. Details: %s",
       "",
       ""),
 
@@ -1320,13 +1461,6 @@ public enum CoreError implements ScalarDbError {
       "Scanning records from the underlying storage failed. Details: %s",
       "",
       ""),
-  CONSENSUS_COMMIT_ROLLBACK_FAILED_BECAUSE_TRANSACTION_ALREADY_COMMITTED(
-      Category.INTERNAL_ERROR,
-      "0041",
-      "Rollback failed because the transaction has already been committed",
-      "",
-      ""),
-  CONSENSUS_COMMIT_ROLLBACK_FAILED(Category.INTERNAL_ERROR, "0042", "Rollback failed", "", ""),
   JDBC_TRANSACTION_INSERT_OPERATION_FAILED(
       Category.INTERNAL_ERROR, "0043", "The Insert operation failed. Details: %s", "", ""),
   JDBC_TRANSACTION_UPSERT_OPERATION_FAILED(
@@ -1399,6 +1533,24 @@ public enum CoreError implements ScalarDbError {
       "Getting the virtual table information failed. Table: %s",
       "",
       ""),
+  CONSENSUS_COMMIT_FINISHING_TRANSACTION_FAILED(
+      Category.INTERNAL_ERROR,
+      "0068",
+      "Finishing the transaction failed. Transaction ID: %s; Details: %s",
+      "",
+      ""),
+  CONSENSUS_COMMIT_RECOVERING_RECORD_FAILED(
+      Category.INTERNAL_ERROR,
+      "0069",
+      "Recovering the record failed. Table: %s; Partition Key: %s; Clustering Key: %s; Details: %s",
+      "",
+      ""),
+  DYNAMO_MUTATION_OUTCOME_UNKNOWN_AFTER_RETRY(
+      Category.INTERNAL_ERROR,
+      "0070",
+      "The mutation may have been applied because the AWS SDK retried the request, so its outcome is unknown. Details: %s",
+      "",
+      ""),
 
   //
   // Errors for the unknown transaction status error category
@@ -1407,12 +1559,6 @@ public enum CoreError implements ScalarDbError {
       Category.UNKNOWN_TRANSACTION_STATUS_ERROR,
       "0000",
       "Rolling back the transaction failed. Details: %s",
-      "",
-      ""),
-  CONSENSUS_COMMIT_COMMITTING_STATE_FAILED_WITH_NO_MUTATION_EXCEPTION_BUT_COORDINATOR_STATUS_DOES_NOT_EXIST(
-      Category.UNKNOWN_TRANSACTION_STATUS_ERROR,
-      "0001",
-      "Committing state failed with NoMutationException, but the coordinator status does not exist. Details: %s",
       "",
       ""),
   CONSENSUS_COMMIT_CANNOT_GET_COORDINATOR_STATUS(
@@ -1437,6 +1583,12 @@ public enum CoreError implements ScalarDbError {
       Category.UNKNOWN_TRANSACTION_STATUS_ERROR,
       "0005",
       "One-phase committing records failed. Details: %s",
+      "",
+      ""),
+  CONSENSUS_COMMIT_CONFLICT_OCCURRED_WHEN_COMMITTING_STATE_AFTER_RETRY(
+      Category.UNKNOWN_TRANSACTION_STATUS_ERROR,
+      "0006",
+      "The committing state in the coordinator conflicted after the write was retried. An earlier attempt may have been applied, so the transaction may have been committed. Details: %s",
       "",
       ""),
   ;

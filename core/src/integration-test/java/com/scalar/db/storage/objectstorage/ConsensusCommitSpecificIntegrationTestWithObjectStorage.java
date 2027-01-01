@@ -1,38 +1,14 @@
 package com.scalar.db.storage.objectstorage;
 
-import com.google.common.util.concurrent.Uninterruptibles;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.io.DataType;
 import com.scalar.db.transaction.consensuscommit.ConsensusCommitSpecificIntegrationTestBase;
 import com.scalar.db.transaction.consensuscommit.Isolation;
 import java.util.Properties;
-import java.util.concurrent.TimeUnit;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
 
 public class ConsensusCommitSpecificIntegrationTestWithObjectStorage
     extends ConsensusCommitSpecificIntegrationTestBase {
-
-  @Override
-  @BeforeEach
-  protected void setUp() throws Exception {
-    super.setUp();
-    if (ObjectStorageEnv.isCloudStorage()) {
-      // Sleep to mitigate rate limit errors
-      Uninterruptibles.sleepUninterruptibly(2, TimeUnit.SECONDS);
-    }
-  }
-
-  @Override
-  @AfterEach
-  public void tearDown() {
-    super.tearDown();
-    if (ObjectStorageEnv.isCloudStorage()) {
-      // Sleep to mitigate rate limit errors
-      Uninterruptibles.sleepUninterruptibly(2, TimeUnit.SECONDS);
-    }
-  }
 
   @Override
   protected TableMetadata getTableMetadata() {
@@ -317,4 +293,32 @@ public class ConsensusCommitSpecificIntegrationTestWithObjectStorage
   @Disabled("Object Storage does not support index-related operations")
   public void
       commit_GetScannerWithScanAllIndexConditionInSerializable_WhenBeforeIndexHasPreparedRecordFromOtherTransaction_ShouldThrowCommitConflictException() {}
+
+  @Override
+  @Disabled("Object Storage does not support index-related operations")
+  public void get_GetWithIndexForTransientDeletedAndPreparedRecords_ShouldResolveToSingleRecord(
+      Isolation isolation) {}
+
+  @Override
+  @Disabled("Object Storage does not support index-related operations")
+  public void
+      get_GetWithIndexForTransientDeletedAndPreparedRecordsWhenWriterAborted_ShouldResolveToNoRecord(
+          Isolation isolation) {}
+
+  @Override
+  @Disabled("Object Storage does not support index-related operations")
+  public void
+      get_GetWithIndexForExistingCommittedRecordAndTransientPreparedRecord_ShouldReturnCommittedRecordInAllIsolations(
+          Isolation isolation) {}
+
+  @Override
+  @Disabled("Object Storage does not support index-related operations")
+  public void get_GetWithIndexMatchingMultipleCommittedRecords_ShouldThrowIllegalArgumentException(
+      Isolation isolation) {}
+
+  @Override
+  @Disabled("Object Storage does not support index-related operations")
+  public void
+      commit_AfterScannerCloseFailedDueToBeforeIndexRecovery_ShouldThrowIllegalStateException(
+          Isolation isolation) {}
 }

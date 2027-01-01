@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
@@ -22,9 +23,11 @@ import com.scalar.db.api.Selection;
 import com.scalar.db.api.TableMetadata;
 import com.scalar.db.api.TransactionState;
 import com.scalar.db.common.StorageInfoProvider;
+import com.scalar.db.common.VirtualTableInfoManager;
 import com.scalar.db.config.DatabaseConfig;
 import com.scalar.db.exception.storage.ExecutionException;
 import com.scalar.db.exception.storage.RetriableExecutionException;
+import com.scalar.db.exception.transaction.CommitConflictException;
 import com.scalar.db.exception.transaction.TransactionException;
 import com.scalar.db.io.BigIntColumn;
 import com.scalar.db.io.Column;
@@ -71,10 +74,11 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
   private ConsensusCommitAdmin consensusCommitAdmin;
   protected String namespace;
   private ParallelExecutor parallelExecutor;
+  private AsyncExecutor asyncExecutor;
 
   private ConsensusCommitManager manager;
   private DistributedStorage storage;
-  private Coordinator coordinator;
+  private CoordinatorStateAccessor coordinator;
   private RecoveryHandler recovery;
   private RecoveryExecutor recoveryExecutor;
   @Nullable private CoordinatorGroupCommitter groupCommitter;
@@ -90,9 +94,6 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
 
     Properties properties = getProperties(testName);
 
-    // Add testName as a coordinator namespace suffix
-    ConsensusCommitTestUtils.addSuffixToCoordinatorNamespace(properties, testName);
-
     StorageFactory factory = StorageFactory.create(properties);
     admin = factory.getStorageAdmin();
     databaseConfig = new DatabaseConfig(properties);
@@ -100,6 +101,7 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
     consensusCommitAdmin = new ConsensusCommitAdmin(admin, consensusCommitConfig, false);
     originalStorage = factory.getStorage();
     parallelExecutor = new ParallelExecutor(consensusCommitConfig);
+    asyncExecutor = new AsyncExecutor(consensusCommitConfig);
 
     adminTestUtils = getAdminTestUtils(testName);
   }
@@ -125,12 +127,17 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
   @BeforeEach
   public void setUp() throws Exception {
     dropTables();
+    manager = createConsensusCommitManager(consensusCommitConfig.getIsolation(), false);
+  }
+
+  private ConsensusCommitManager createConsensusCommitManager(
+      Isolation isolation, boolean onePhaseCommitEnabled) {
     storage = spy(originalStorage);
-    coordinator = spy(new Coordinator(storage, consensusCommitConfig));
+    coordinator = spy(new CoordinatorStateAccessor(storage, consensusCommitConfig));
     TransactionTableMetadataManager tableMetadataManager =
         new TransactionTableMetadataManager(admin, -1);
     recovery = spy(new RecoveryHandler(storage, coordinator, tableMetadataManager));
-    recoveryExecutor = new RecoveryExecutor(coordinator, recovery, tableMetadataManager);
+    recoveryExecutor = new RecoveryExecutor(storage, coordinator, recovery, tableMetadataManager);
     groupCommitter = CoordinatorGroupCommitter.from(consensusCommitConfig).orElse(null);
     CrudHandler crud =
         new CrudHandler(
@@ -140,32 +147,38 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
             consensusCommitConfig.isIncludeMetadataEnabled(),
             consensusCommitConfig.isIndexEventuallyConsistentReadEnabled(),
             parallelExecutor);
-    CommitHandler commit = spy(createCommitHandler(tableMetadataManager, groupCommitter));
-    manager =
-        new ConsensusCommitManager(
-            storage,
-            admin,
-            consensusCommitConfig,
-            databaseConfig,
-            coordinator,
-            parallelExecutor,
-            recoveryExecutor,
-            crud,
-            commit,
-            consensusCommitConfig.getIsolation(),
-            groupCommitter);
+    CommitHandler commit =
+        spy(createCommitHandler(tableMetadataManager, groupCommitter, onePhaseCommitEnabled));
+    return new ConsensusCommitManager(
+        storage,
+        admin,
+        consensusCommitConfig,
+        databaseConfig,
+        coordinator,
+        parallelExecutor,
+        asyncExecutor,
+        recoveryExecutor,
+        crud,
+        commit,
+        isolation,
+        groupCommitter);
   }
 
   private CommitHandler createCommitHandler(
       TransactionTableMetadataManager tableMetadataManager,
-      @Nullable CoordinatorGroupCommitter groupCommitter) {
+      @Nullable CoordinatorGroupCommitter groupCommitter,
+      boolean onePhaseCommitEnabled) {
     MutationsGrouper mutationsGrouper = new MutationsGrouper(new StorageInfoProvider(admin));
+    VirtualTableInfoManager virtualTableInfoManager = new VirtualTableInfoManager(admin, -1);
     if (groupCommitter != null) {
       return new CommitHandlerWithGroupCommit(
           storage,
+          recoveryExecutor,
           coordinator,
           tableMetadataManager,
+          virtualTableInfoManager,
           parallelExecutor,
+          asyncExecutor,
           mutationsGrouper,
           true,
           false,
@@ -173,12 +186,15 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
     } else {
       return new CommitHandler(
           storage,
+          recoveryExecutor,
           coordinator,
           tableMetadataManager,
+          virtualTableInfoManager,
           parallelExecutor,
+          asyncExecutor,
           mutationsGrouper,
           true,
-          false);
+          onePhaseCommitEnabled);
     }
   }
 
@@ -191,11 +207,15 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
 
   @AfterAll
   public void afterAll() throws Exception {
+    // Close the executors first so that the work in flight can finish while the storage is still
+    // open, as the transaction managers do
+    asyncExecutor.close();
+    parallelExecutor.close();
+    recoveryExecutor.close();
+
     dropTables();
     consensusCommitAdmin.close();
     originalStorage.close();
-    parallelExecutor.close();
-    recoveryExecutor.close();
     adminTestUtils.close();
   }
 
@@ -207,6 +227,10 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
 
   protected String getImportedTableName() {
     return TABLE;
+  }
+
+  private boolean isGroupCommitEnabled() {
+    return consensusCommitConfig.isCoordinatorGroupCommitEnabled();
   }
 
   private void prepareImportedTableAndRecords() throws Exception {
@@ -237,12 +261,18 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
   }
 
   private void prepareImportedTableAndPreparedRecordWithNullAndCoordinatorStateRecord(
-      TransactionState recordState, long preparedAt, TransactionState coordinatorState)
+      TransactionState recordState, long preparedAtOffsetMillis, TransactionState coordinatorState)
       throws Exception {
     createStorageTable();
     adminTestUtils.truncateNamespacesTable();
     adminTestUtils.truncateMetadataTable();
     importTable();
+    consensusCommitAdmin.createCoordinatorTables(true, getCreationOptions());
+
+    // Compute preparedAt AFTER all DDL above. Otherwise, on storage with slow DDL
+    // (e.g., real Spanner), the time spent on DDL would exceed
+    // RecoveryHandler.TRANSACTION_LIFETIME_MILLIS, breaking some of the tests.
+    long preparedAt = System.currentTimeMillis() + preparedAtOffsetMillis;
 
     Put put =
         Put.newBuilder()
@@ -259,6 +289,7 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
             .value(IntColumn.of(Attribute.BEFORE_VERSION, 0))
             .value(BigIntColumn.ofNull(Attribute.BEFORE_PREPARED_AT))
             .value(BigIntColumn.ofNull(Attribute.BEFORE_COMMITTED_AT))
+            .value(createBalanceColumn(INITIAL_BALANCE).copyWith(Attribute.BEFORE_PREFIX + BALANCE))
             .build();
 
     // When using Oracle, a RetriableExecutionException may occur even without any conflicts. So, we
@@ -272,12 +303,11 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
       }
     }
 
-    consensusCommitAdmin.createCoordinatorTables(true, getCreationOptions());
-
     if (coordinatorState == null) {
       return;
     }
-    Coordinator.State state = new Coordinator.State(ANY_ID_1, coordinatorState);
+    CoordinatorStateAccessor.State state =
+        new CoordinatorStateAccessor.State(ANY_ID_1, coordinatorState, System.currentTimeMillis());
     coordinator.putState(state);
   }
 
@@ -379,6 +409,47 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
     return result.getColumns().get(BALANCE).getIntValue();
   }
 
+  /**
+   * Asserts that no transaction metadata is stored for the record, as for a record that no
+   * transaction has written since the table was imported.
+   *
+   * @param storage the storage to read the record with
+   * @param id the account ID of the record
+   * @throws ExecutionException if reading the record fails
+   */
+  protected void assertTransactionMetadataNotStored(DistributedStorage storage, int id)
+      throws ExecutionException {
+    Optional<Result> result =
+        storage.get(
+            Get.newBuilder()
+                .namespace(namespace)
+                .table(TABLE)
+                .partitionKey(createPartitionKey(id))
+                .build());
+    assertThat(result).isPresent();
+    for (String columnName : result.get().getContainedColumnNames()) {
+      if (columnName.equals(ACCOUNT_ID) || columnName.equals(BALANCE)) {
+        continue;
+      }
+      assertThat(result.get().isNull(columnName)).describedAs(columnName).isTrue();
+    }
+  }
+
+  private void rollBackPreparedRecordByLazyRecovery() throws Exception {
+    prepareImportedTableAndPreparedRecordWithNullAndCoordinatorStateRecord(
+        TransactionState.PREPARED, 0, TransactionState.ABORTED);
+    DistributedTransaction transaction = manager.begin();
+    Optional<Result> result = transaction.get(prepareGet(0));
+    transaction.commit();
+
+    // Wait for the recovery to complete
+    ((ConsensusCommit) transaction).waitForRecoveryCompletion();
+
+    assertThat(result).isPresent();
+    assertThat(getBalance(result.get())).isEqualTo(INITIAL_BALANCE);
+    verify(recovery).rollbackRecord(any(Selection.class), any(TransactionResult.class));
+  }
+
   private DistributedTransaction prepareTransfer(int fromId, int toId, int amount)
       throws TransactionException {
     DistributedTransaction transaction = manager.begin();
@@ -470,9 +541,9 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
   private void selection_SelectionGivenForPreparedWhenCoordinatorStateCommitted_ShouldRollforward(
       Selection s) throws Exception {
     // Arrange
-    long current = System.currentTimeMillis();
+    long preparedAtOffsetMillis = 0;
     prepareImportedTableAndPreparedRecordWithNullAndCoordinatorStateRecord(
-        TransactionState.PREPARED, current, TransactionState.COMMITTED);
+        TransactionState.PREPARED, preparedAtOffsetMillis, TransactionState.COMMITTED);
     DistributedTransaction transaction = manager.begin();
 
     // Act
@@ -498,8 +569,9 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
     ((ConsensusCommit) transaction).waitForRecoveryCompletion();
 
     // Assert
-    verify(recovery).recover(any(Selection.class), any(TransactionResult.class), any());
-    verify(recovery).rollforwardRecord(any(Selection.class), any(TransactionResult.class));
+    verify(recovery).tryRecover(any(Selection.class), any(TransactionResult.class), any());
+    verify(recovery)
+        .rollforwardRecord(any(Selection.class), any(TransactionResult.class), anyLong());
   }
 
   @Test
@@ -519,9 +591,9 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
   private void selection_SelectionGivenForPreparedWhenCoordinatorStateAborted_ShouldRollback(
       Selection s) throws Exception {
     // Arrange
-    long current = System.currentTimeMillis();
+    long preparedAtOffsetMillis = 0;
     prepareImportedTableAndPreparedRecordWithNullAndCoordinatorStateRecord(
-        TransactionState.PREPARED, current, TransactionState.ABORTED);
+        TransactionState.PREPARED, preparedAtOffsetMillis, TransactionState.ABORTED);
     DistributedTransaction transaction = manager.begin();
 
     // Act
@@ -547,7 +619,7 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
     ((ConsensusCommit) transaction).waitForRecoveryCompletion();
 
     // Assert
-    verify(recovery).recover(any(Selection.class), any(TransactionResult.class), any());
+    verify(recovery).tryRecover(any(Selection.class), any(TransactionResult.class), any());
     verify(recovery).rollbackRecord(any(Selection.class), any(TransactionResult.class));
   }
 
@@ -568,9 +640,9 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
       selection_SelectionGivenForPreparedWhenCoordinatorStateNotExistAndNotExpired_ShouldNotAbortTransaction(
           Selection s) throws Exception {
     // Arrange
-    long prepared_at = System.currentTimeMillis();
+    long preparedAtOffsetMillis = 0;
     prepareImportedTableAndPreparedRecordWithNullAndCoordinatorStateRecord(
-        TransactionState.PREPARED, prepared_at, null);
+        TransactionState.PREPARED, preparedAtOffsetMillis, null);
     DistributedTransaction transaction = manager.begin();
 
     // Act
@@ -587,9 +659,9 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
     transaction.rollback();
 
     // Assert
-    verify(recovery, never()).recover(any(Selection.class), any(TransactionResult.class), any());
+    verify(recovery, never()).tryRecover(any(Selection.class), any(TransactionResult.class), any());
     verify(recovery, never()).rollbackRecord(any(Selection.class), any(TransactionResult.class));
-    verify(coordinator, never()).putState(any(Coordinator.State.class));
+    verify(coordinator, never()).putState(any(CoordinatorStateAccessor.State.class));
   }
 
   @Test
@@ -614,9 +686,9 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
       selection_SelectionGivenForPreparedWhenCoordinatorStateNotExistAndExpired_ShouldAbortTransaction(
           Selection s) throws Exception {
     // Arrange
-    long prepared_at = System.currentTimeMillis() - RecoveryHandler.TRANSACTION_LIFETIME_MILLIS - 1;
+    long preparedAtOffsetMillis = -RecoveryHandler.TRANSACTION_LIFETIME_MILLIS - 1;
     prepareImportedTableAndPreparedRecordWithNullAndCoordinatorStateRecord(
-        TransactionState.PREPARED, prepared_at, null);
+        TransactionState.PREPARED, preparedAtOffsetMillis, null);
     DistributedTransaction transaction = manager.begin();
 
     // Act
@@ -642,9 +714,13 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
     ((ConsensusCommit) transaction).waitForRecoveryCompletion();
 
     // Assert
-    verify(recovery).recover(any(Selection.class), any(TransactionResult.class), any());
-    verify(coordinator).putState(new Coordinator.State(ANY_ID_1, TransactionState.ABORTED));
+    // With the default isolation, the read path aborts the expired transaction synchronously (its
+    // ABORTED coordinator state is written) before returning the result, then rolls the record back
+    // in the background. tryRecover() is not used on this path.
+    verify(recovery).tryAbortExpiredTransaction(ANY_ID_1);
+    verify(coordinator).forceAbort(ANY_ID_1);
     verify(recovery).rollbackRecord(any(Selection.class), any(TransactionResult.class));
+    verify(recovery, never()).tryRecover(any(Selection.class), any(TransactionResult.class), any());
   }
 
   @Test
@@ -667,9 +743,9 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
   private void selection_SelectionGivenForDeletedWhenCoordinatorStateCommitted_ShouldRollforward(
       Selection s) throws Exception {
     // Arrange
-    long current = System.currentTimeMillis();
+    long preparedAtOffsetMillis = 0;
     prepareImportedTableAndPreparedRecordWithNullAndCoordinatorStateRecord(
-        TransactionState.DELETED, current, TransactionState.COMMITTED);
+        TransactionState.DELETED, preparedAtOffsetMillis, TransactionState.COMMITTED);
     DistributedTransaction transaction = manager.begin();
 
     // Act
@@ -686,8 +762,9 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
     ((ConsensusCommit) transaction).waitForRecoveryCompletion();
 
     // Assert
-    verify(recovery).recover(any(Selection.class), any(TransactionResult.class), any());
-    verify(recovery).rollforwardRecord(any(Selection.class), any(TransactionResult.class));
+    verify(recovery).tryRecover(any(Selection.class), any(TransactionResult.class), any());
+    verify(recovery)
+        .rollforwardRecord(any(Selection.class), any(TransactionResult.class), anyLong());
   }
 
   @Test
@@ -707,9 +784,9 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
   private void selection_SelectionGivenForDeletedWhenCoordinatorStateAborted_ShouldRollback(
       Selection s) throws Exception {
     // Arrange
-    long current = System.currentTimeMillis();
+    long preparedAtOffsetMillis = 0;
     prepareImportedTableAndPreparedRecordWithNullAndCoordinatorStateRecord(
-        TransactionState.DELETED, current, TransactionState.ABORTED);
+        TransactionState.DELETED, preparedAtOffsetMillis, TransactionState.ABORTED);
     DistributedTransaction transaction = manager.begin();
 
     // Act
@@ -735,7 +812,7 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
     ((ConsensusCommit) transaction).waitForRecoveryCompletion();
 
     // Assert
-    verify(recovery).recover(any(Selection.class), any(TransactionResult.class), any());
+    verify(recovery).tryRecover(any(Selection.class), any(TransactionResult.class), any());
     verify(recovery).rollbackRecord(any(Selection.class), any(TransactionResult.class));
   }
 
@@ -756,9 +833,9 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
       selection_SelectionGivenForDeletedWhenCoordinatorStateNotExistAndNotExpired_ShouldNotAbortTransaction(
           Selection s) throws Exception {
     // Arrange
-    long prepared_at = System.currentTimeMillis();
+    long preparedAtOffsetMillis = 0;
     prepareImportedTableAndPreparedRecordWithNullAndCoordinatorStateRecord(
-        TransactionState.DELETED, prepared_at, null);
+        TransactionState.DELETED, preparedAtOffsetMillis, null);
     DistributedTransaction transaction = manager.begin();
 
     // Act
@@ -775,9 +852,9 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
     transaction.rollback();
 
     // Assert
-    verify(recovery, never()).recover(any(Selection.class), any(TransactionResult.class), any());
+    verify(recovery, never()).tryRecover(any(Selection.class), any(TransactionResult.class), any());
     verify(recovery, never()).rollbackRecord(any(Selection.class), any(TransactionResult.class));
-    verify(coordinator, never()).putState(any(Coordinator.State.class));
+    verify(coordinator, never()).putState(any(CoordinatorStateAccessor.State.class));
   }
 
   @Test
@@ -802,9 +879,9 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
       selection_SelectionGivenForDeletedWhenCoordinatorStateNotExistAndExpired_ShouldAbortTransaction(
           Selection s) throws Exception {
     // Arrange
-    long prepared_at = System.currentTimeMillis() - RecoveryHandler.TRANSACTION_LIFETIME_MILLIS - 1;
+    long preparedAtOffsetMillis = -RecoveryHandler.TRANSACTION_LIFETIME_MILLIS - 1;
     prepareImportedTableAndPreparedRecordWithNullAndCoordinatorStateRecord(
-        TransactionState.DELETED, prepared_at, null);
+        TransactionState.DELETED, preparedAtOffsetMillis, null);
     DistributedTransaction transaction = manager.begin();
 
     // Act
@@ -830,9 +907,13 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
     ((ConsensusCommit) transaction).waitForRecoveryCompletion();
 
     // Assert
-    verify(recovery).recover(any(Selection.class), any(TransactionResult.class), any());
-    verify(coordinator).putState(new Coordinator.State(ANY_ID_1, TransactionState.ABORTED));
+    // With the default isolation, the read path aborts the expired transaction synchronously (its
+    // ABORTED coordinator state is written) before returning the result, then rolls the record back
+    // in the background. tryRecover() is not used on this path.
+    verify(recovery).tryAbortExpiredTransaction(ANY_ID_1);
+    verify(coordinator).forceAbort(ANY_ID_1);
     verify(recovery).rollbackRecord(any(Selection.class), any(TransactionResult.class));
+    verify(recovery, never()).tryRecover(any(Selection.class), any(TransactionResult.class), any());
   }
 
   @Test
@@ -979,5 +1060,205 @@ public abstract class ConsensusCommitImportTableIntegrationTestBase {
     DistributedTransaction another = manager.begin();
     assertThat(another.get(get).isPresent()).isFalse();
     another.commit();
+  }
+
+  @Test
+  public void commit_DeleteGivenForExistingAfterReadWithOnePhaseCommit_ShouldDeleteRecord()
+      throws Exception {
+    if (isGroupCommitEnabled()) {
+      // Enabling both one-phase commit and group commit is not supported
+      return;
+    }
+
+    // Arrange
+    prepareImportedTableAndRecords();
+    ConsensusCommitManager onePhaseCommitManager =
+        createConsensusCommitManager(Isolation.SNAPSHOT, true);
+    DistributedTransaction transaction = onePhaseCommitManager.begin();
+
+    // Act
+    Optional<Result> result = transaction.get(prepareGet(0));
+    transaction.delete(prepareDelete(0));
+    transaction.commit();
+
+    // Assert
+    assertThat(result).isPresent();
+    DistributedTransaction another = onePhaseCommitManager.begin();
+    assertThat(another.get(prepareGet(0))).isEmpty();
+    another.commit();
+    assertThat(
+            originalStorage.get(
+                Get.newBuilder()
+                    .namespace(namespace)
+                    .table(TABLE)
+                    .partitionKey(createPartitionKey(0))
+                    .build()))
+        .isEmpty();
+  }
+
+  @Test
+  public void putAndCommit_PutGivenForRecordRolledBackByLazyRecovery_ShouldUpdateRecord()
+      throws Exception {
+    // Arrange
+    rollBackPreparedRecordByLazyRecovery();
+    assertTransactionMetadataNotStored(originalStorage, 0);
+
+    // Act
+    DistributedTransaction transaction = manager.begin();
+    Optional<Result> result = transaction.get(prepareGet(0));
+    assertThat(result).isPresent();
+    assertThat(getBalance(result.get())).isEqualTo(INITIAL_BALANCE);
+    int expected = INITIAL_BALANCE + 100;
+    transaction.put(preparePut(0, expected));
+    transaction.commit();
+
+    // Assert
+    DistributedTransaction another = manager.begin();
+    Optional<Result> r = another.get(prepareGet(0));
+    another.commit();
+    assertThat(r).isPresent();
+    assertThat(getBalance(r.get())).isEqualTo(expected);
+  }
+
+  @Test
+  public void deleteAndCommit_DeleteGivenForRecordRolledBackByLazyRecovery_ShouldDeleteRecord()
+      throws Exception {
+    // Arrange
+    rollBackPreparedRecordByLazyRecovery();
+    assertTransactionMetadataNotStored(originalStorage, 0);
+
+    // Act
+    DistributedTransaction transaction = manager.begin();
+    assertThat(transaction.get(prepareGet(0))).isPresent();
+    transaction.delete(prepareDelete(0));
+    transaction.commit();
+
+    // Assert
+    DistributedTransaction another = manager.begin();
+    assertThat(another.get(prepareGet(0))).isEmpty();
+    another.commit();
+  }
+
+  @Test
+  public void putAndCommit_PutGivenForRecordRolledBackAfterCommitConflict_ShouldUpdateRecord()
+      throws Exception {
+    // Arrange
+    prepareImportedTableAndRecords();
+    DistributedTransaction transaction = manager.begin();
+    assertThat(transaction.get(prepareGet(0))).isPresent();
+    transaction.put(preparePut(0, INITIAL_BALANCE + 100));
+
+    // Abort the transaction so that writing its COMMITTED state conflicts, which rolls back the
+    // prepared record
+    coordinator.forceAbort(transaction.getId());
+    assertThatThrownBy(transaction::commit).isInstanceOf(CommitConflictException.class);
+    assertTransactionMetadataNotStored(originalStorage, 0);
+
+    // Act
+    DistributedTransaction another = manager.begin();
+    Optional<Result> result = another.get(prepareGet(0));
+    assertThat(result).isPresent();
+    assertThat(getBalance(result.get())).isEqualTo(INITIAL_BALANCE);
+    int expected = INITIAL_BALANCE + 200;
+    another.put(preparePut(0, expected));
+    another.commit();
+
+    // Assert
+    DistributedTransaction third = manager.begin();
+    Optional<Result> r = third.get(prepareGet(0));
+    third.commit();
+    assertThat(r).isPresent();
+    assertThat(getBalance(r.get())).isEqualTo(expected);
+  }
+
+  @Test
+  public void
+      putAndCommit_PutGivenForRecordDeletedByAnotherTransactionAfterRead_ShouldThrowCommitConflictException()
+          throws Exception {
+    // Arrange
+    prepareImportedTableAndRecords();
+    DistributedTransaction transaction = manager.begin();
+    assertThat(transaction.get(prepareGet(0))).isPresent();
+
+    DistributedTransaction another = manager.begin();
+    assertThat(another.get(prepareGet(0))).isPresent();
+    another.delete(prepareDelete(0));
+    another.commit();
+
+    // Act
+    transaction.put(preparePut(0, INITIAL_BALANCE + 100));
+    assertThatThrownBy(transaction::commit).isInstanceOf(CommitConflictException.class);
+
+    // Assert
+    DistributedTransaction third = manager.begin();
+    assertThat(third.get(prepareGet(0))).isEmpty();
+    third.commit();
+    assertThat(
+            originalStorage.get(
+                Get.newBuilder()
+                    .namespace(namespace)
+                    .table(TABLE)
+                    .partitionKey(createPartitionKey(0))
+                    .build()))
+        .isEmpty();
+  }
+
+  @Test
+  public void
+      deleteAndCommit_DeleteGivenForRecordDeletedByAnotherTransactionAfterRead_ShouldThrowCommitConflictException()
+          throws Exception {
+    // Arrange
+    prepareImportedTableAndRecords();
+    DistributedTransaction transaction = manager.begin();
+    assertThat(transaction.get(prepareGet(0))).isPresent();
+
+    DistributedTransaction another = manager.begin();
+    assertThat(another.get(prepareGet(0))).isPresent();
+    another.delete(prepareDelete(0));
+    another.commit();
+
+    // Act
+    transaction.delete(prepareDelete(0));
+    assertThatThrownBy(transaction::commit).isInstanceOf(CommitConflictException.class);
+
+    // Assert
+    DistributedTransaction third = manager.begin();
+    assertThat(third.get(prepareGet(0))).isEmpty();
+    third.commit();
+    assertThat(
+            originalStorage.get(
+                Get.newBuilder()
+                    .namespace(namespace)
+                    .table(TABLE)
+                    .partitionKey(createPartitionKey(0))
+                    .build()))
+        .isEmpty();
+  }
+
+  @Test
+  public void
+      putAndCommit_PutGivenForRecordUpdatedByAnotherTransactionAfterRead_ShouldThrowCommitConflictException()
+          throws Exception {
+    // Arrange
+    prepareImportedTableAndRecords();
+    DistributedTransaction transaction = manager.begin();
+    assertThat(transaction.get(prepareGet(0))).isPresent();
+
+    int expected = INITIAL_BALANCE + 200;
+    DistributedTransaction another = manager.begin();
+    assertThat(another.get(prepareGet(0))).isPresent();
+    another.put(preparePut(0, expected));
+    another.commit();
+
+    // Act
+    transaction.put(preparePut(0, INITIAL_BALANCE + 100));
+    assertThatThrownBy(transaction::commit).isInstanceOf(CommitConflictException.class);
+
+    // Assert
+    DistributedTransaction third = manager.begin();
+    Optional<Result> r = third.get(prepareGet(0));
+    third.commit();
+    assertThat(r).isPresent();
+    assertThat(getBalance(r.get())).isEqualTo(expected);
   }
 }

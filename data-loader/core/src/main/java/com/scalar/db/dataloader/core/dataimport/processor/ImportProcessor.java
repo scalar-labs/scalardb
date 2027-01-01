@@ -31,6 +31,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Phaser;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.annotation.Nullable;
 import lombok.RequiredArgsConstructor;
@@ -285,6 +286,10 @@ public abstract class ImportProcessor {
       // Create the ScalarDB transaction
       transaction = params.getDistributedTransactionManager().start();
 
+      // The batch is aborted once a data operation fails in the transaction, so the tasks share
+      // this flag to leave the remaining import targets unprocessed
+      AtomicBoolean transactionFailed = new AtomicBoolean();
+
       // Loop over the transaction batch and process each record
       for (ImportRow importRow : transactionBatch.getSourceData()) {
         ImportTaskParams taskParams =
@@ -297,7 +302,8 @@ public abstract class ImportProcessor {
                 .tableMetadataByTableName(params.getTableMetadataByTableName())
                 .dao(params.getDao())
                 .build();
-        importRecordResult.add(new ImportTransactionalTask(taskParams, transaction).execute());
+        importRecordResult.add(
+            new ImportTransactionalTask(taskParams, transaction, transactionFailed).execute());
       }
       isSuccess =
           importRecordResult.stream()

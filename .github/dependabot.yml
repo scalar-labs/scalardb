@@ -47,6 +47,45 @@ updates:
       timezone: "Asia/Tokyo"
 
   - package-ecosystem: "github-actions"
+    target-branch: "3.20"
+    groups:
+      actions on branch 3.20:
+        patterns:
+          - "*"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "01:00"
+      timezone: "Asia/Tokyo"
+
+  - package-ecosystem: "github-actions"
+    target-branch: "3.19"
+    groups:
+      actions on branch 3.19:
+        patterns:
+          - "*"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "01:00"
+      timezone: "Asia/Tokyo"
+
+  - package-ecosystem: "github-actions"
+    target-branch: "3.18"
+    groups:
+      actions on branch 3.18:
+        patterns:
+          - "*"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "01:00"
+      timezone: "Asia/Tokyo"
+
+  - package-ecosystem: "github-actions"
     target-branch: "3.17"
     groups:
       actions on branch 3.17:
@@ -59,26 +98,30 @@ updates:
       time: "01:00"
       timezone: "Asia/Tokyo"
 
-  - package-ecosystem: "github-actions"
-    target-branch: "3.16"
+  # For Docker, update the base images pinned in all Dockerfiles on the default branch only
+  # The support and release branches are not covered here because base image updates are applied to them
+  # by backporting the changes merged into the default branch
+  # When a new Dockerfile is added, add its directory to the "directories" list below
+  # The hadolint image in /ci/hadolint is used by ci/dockerfile_lint.sh to lint Dockerfiles. It has its own group
+  # so that a hadolint update (including major versions, which may change the lint rules and fail the lint job)
+  # never blocks the base image updates in the same PR
+  # The Java major version is part of the JRE base image name (e.g., jre21), so Dependabot does not propose
+  # Java major version upgrades; upgrading the Java runtime of the released images is a manual change of
+  # the image name. The other base image updates are grouped into a single PR
+  - package-ecosystem: "docker"
     groups:
-      actions on branch 3.16:
+      container images on branch master:
         patterns:
           - "*"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-      time: "01:00"
-      timezone: "Asia/Tokyo"
-
-  - package-ecosystem: "github-actions"
-    target-branch: "3.15"
-    groups:
-      actions on branch 3.15:
+        exclude-patterns:
+          - "hadolint/hadolint"
+      hadolint on branch master:
         patterns:
-          - "*"
-    directory: "/"
+          - "hadolint/hadolint"
+    directories:
+      - "/ci/hadolint"
+      - "/data-loader/cli"
+      - "/schema-loader"
     schedule:
       interval: "weekly"
       day: "monday"

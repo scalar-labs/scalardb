@@ -4,7 +4,16 @@ plugins {
 }
 
 repositories {
+    maven {
+        name = 'MavenCentralMirror'
+        url = 'https://maven-central.storage-download.googleapis.com/maven2/'
+    }
+    gradlePluginPortal()
     mavenCentral()
+}
+
+dependencies {
+    implementation 'com.github.jk1:gradle-license-report:3.1.2'
 }
 
 gradlePlugin {

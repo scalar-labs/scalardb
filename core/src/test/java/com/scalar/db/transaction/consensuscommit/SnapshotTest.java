@@ -47,6 +47,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import org.junit.jupiter.api.BeforeEach;
@@ -265,6 +266,85 @@ public class SnapshotTest {
         .textValue(ANY_NAME_3, ANY_TEXT_3)
         .textValue(ANY_NAME_4, ANY_TEXT_4)
         .build();
+  }
+
+  private Put preparePutWithClusteringKey(Key clusteringKey) {
+    return Put.newBuilder()
+        .namespace(ANY_NAMESPACE_NAME)
+        .table(ANY_TABLE_NAME)
+        .partitionKey(Key.ofText(ANY_NAME_1, ANY_TEXT_1))
+        .clusteringKey(clusteringKey)
+        .textValue(ANY_NAME_5, ANY_TEXT_3)
+        .build();
+  }
+
+  private Key prepareIntClusteringKey(int... values) {
+    String[] names = {ANY_NAME_2, ANY_NAME_3, ANY_NAME_4};
+    Key.Builder builder = Key.newBuilder();
+    for (int i = 0; i < values.length; i++) {
+      builder.addInt(names[i], values[i]);
+    }
+    return builder.build();
+  }
+
+  private Snapshot.Key prepareSnapshotKey(Key clusteringKey) {
+    return new Snapshot.Key(preparePutWithClusteringKey(clusteringKey));
+  }
+
+  private Scan prepareScanWithoutRange() {
+    return Scan.newBuilder()
+        .namespace(ANY_NAMESPACE_NAME)
+        .table(ANY_TABLE_NAME)
+        .partitionKey(Key.ofText(ANY_NAME_1, ANY_TEXT_1))
+        .build();
+  }
+
+  private Scan prepareScanWithStart(Key start, boolean startInclusive) {
+    return Scan.newBuilder(prepareScanWithoutRange()).start(start, startInclusive).build();
+  }
+
+  private Scan prepareScanWithEnd(Key end, boolean endInclusive) {
+    return Scan.newBuilder(prepareScanWithoutRange()).end(end, endInclusive).build();
+  }
+
+  private Scan prepareScanWithRange(
+      Key start, boolean startInclusive, Key end, boolean endInclusive) {
+    return Scan.newBuilder(prepareScanWithoutRange())
+        .start(start, startInclusive)
+        .end(end, endInclusive)
+        .build();
+  }
+
+  private Throwable verifyNoOverlapAfterPut(Key writtenClusteringKey, Scan scan)
+      throws CrudException {
+    return verifyNoOverlapAfterPut(
+        writtenClusteringKey, scan, Collections.emptyMap(), Collections.emptySet());
+  }
+
+  private Throwable verifyNoOverlapAfterPut(
+      Key writtenClusteringKey,
+      Scan scan,
+      Map<Snapshot.Key, TransactionResult> results,
+      Set<Snapshot.Key> exemptKeys)
+      throws CrudException {
+    snapshot = prepareSnapshot();
+    Put put = preparePutWithClusteringKey(writtenClusteringKey);
+    snapshot.putIntoWriteSet(new Snapshot.Key(put), put);
+    return catchThrowable(() -> snapshot.verifyNoOverlap(scan, results, exemptKeys));
+  }
+
+  private void stubTableMetadataWithDescendingClusteringKeys(String... clusteringKeyNames)
+      throws Exception {
+    TableMetadata.Builder builder =
+        TableMetadata.newBuilder().addColumn(ANY_NAME_1, DataType.TEXT).addPartitionKey(ANY_NAME_1);
+    for (String name : clusteringKeyNames) {
+      builder.addColumn(name, DataType.INT).addClusteringKey(name, Scan.Ordering.Order.DESC);
+    }
+    TransactionTableMetadata metadata =
+        new TransactionTableMetadata(
+            ConsensusCommitUtils.buildTransactionTableMetadata(builder.build()));
+    when(tableMetadataManager.getTransactionTableMetadata(any())).thenReturn(metadata);
+    when(tableMetadataManager.getTransactionTableMetadata(any(), any())).thenReturn(metadata);
   }
 
   private Put preparePutWithPartitionKeyOnly() {
@@ -597,6 +677,77 @@ public class SnapshotTest {
     // Act Assert
     assertThatThrownBy(() -> snapshot.putIntoDeleteSet(key, delete))
         .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  public void
+      putIntoWriteSet_PutGivenAfterDeleteButGettingTableMetadataFailed_ShouldKeepDeleteInDeleteSet()
+          throws Exception {
+    // Arrange
+    snapshot = prepareSnapshot();
+    Delete delete = prepareDelete();
+    Snapshot.Key key = new Snapshot.Key(delete);
+    snapshot.putIntoDeleteSet(key, delete);
+
+    when(tableMetadataManager.getTransactionTableMetadata(any(), any()))
+        .thenThrow(new ExecutionException("error"));
+
+    Put put = preparePut();
+
+    // Act
+    Throwable thrown = catchThrowable(() -> snapshot.putIntoWriteSet(key, put));
+
+    // Assert
+    assertThat(thrown).isInstanceOf(CrudException.class);
+
+    // The key must not disappear from both the write set and the delete set. Otherwise, the delete
+    // is silently lost, and the read-time membership test used by scanners would wrongly consider
+    // the key unwritten.
+    assertThat(deleteSet).containsKey(key);
+    assertThat(writeSet).doesNotContainKey(key);
+  }
+
+  @Test
+  public void putIntoDeleteSet_DeleteGivenAfterPutWithInsertModeEnabled_ShouldKeepPutInWriteSet()
+      throws CrudException {
+    // Arrange
+    snapshot = prepareSnapshot();
+    Delete delete = prepareDelete();
+    Snapshot.Key key = new Snapshot.Key(delete);
+
+    Put putWithInsertModeEnabled = Put.newBuilder(preparePut()).enableInsertMode().build();
+    snapshot.putIntoWriteSet(key, putWithInsertModeEnabled);
+
+    // Act
+    Throwable thrown = catchThrowable(() -> snapshot.putIntoDeleteSet(key, delete));
+
+    // Assert
+    assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
+
+    // The rejection must happen before the key is removed from the write set
+    assertThat(writeSet).containsKey(key);
+    assertThat(deleteSet).doesNotContainKey(key);
+  }
+
+  @Test
+  public void
+      putIntoWriteSetAndDeleteSet_PutDeletePutGiven_ShouldAlwaysKeepKeyInWriteSetOrDeleteSet()
+          throws CrudException {
+    // Arrange
+    snapshot = prepareSnapshot();
+    Put put = preparePut();
+    Snapshot.Key key = new Snapshot.Key(put);
+    Delete delete = prepareDelete();
+
+    // Act Assert
+    snapshot.putIntoWriteSet(key, put);
+    assertThat(writeSet.containsKey(key) || deleteSet.containsKey(key)).isTrue();
+
+    snapshot.putIntoDeleteSet(key, delete);
+    assertThat(writeSet.containsKey(key) || deleteSet.containsKey(key)).isTrue();
+
+    snapshot.putIntoWriteSet(key, put);
+    assertThat(writeSet.containsKey(key) || deleteSet.containsKey(key)).isTrue();
   }
 
   @Test
@@ -1992,7 +2143,10 @@ public class SnapshotTest {
 
     // Act Assert
     Throwable thrown =
-        catchThrowable(() -> snapshot.verifyNoOverlap(scan, Collections.singletonMap(key, result)));
+        catchThrowable(
+            () ->
+                snapshot.verifyNoOverlap(
+                    scan, Collections.singletonMap(key, result), Collections.emptySet()));
 
     // Assert
     assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
@@ -2013,7 +2167,10 @@ public class SnapshotTest {
 
     // Act Assert
     Throwable thrown =
-        catchThrowable(() -> snapshot.verifyNoOverlap(scan, Collections.singletonMap(key, result)));
+        catchThrowable(
+            () ->
+                snapshot.verifyNoOverlap(
+                    scan, Collections.singletonMap(key, result), Collections.emptySet()));
 
     // Assert
     assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
@@ -2031,7 +2188,9 @@ public class SnapshotTest {
     Scan scan = prepareScan();
 
     // Act Assert
-    Throwable thrown = catchThrowable(() -> snapshot.verifyNoOverlap(scan, Collections.emptyMap()));
+    Throwable thrown =
+        catchThrowable(
+            () -> snapshot.verifyNoOverlap(scan, Collections.emptyMap(), Collections.emptySet()));
 
     // Assert
     assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
@@ -2056,7 +2215,9 @@ public class SnapshotTest {
             .build();
 
     // Act Assert
-    Throwable thrown = catchThrowable(() -> snapshot.verifyNoOverlap(scan, Collections.emptyMap()));
+    Throwable thrown =
+        catchThrowable(
+            () -> snapshot.verifyNoOverlap(scan, Collections.emptyMap(), Collections.emptySet()));
 
     // Assert
     assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
@@ -2080,7 +2241,9 @@ public class SnapshotTest {
             .build();
 
     // Act Assert
-    Throwable thrown = catchThrowable(() -> snapshot.verifyNoOverlap(scan, Collections.emptyMap()));
+    Throwable thrown =
+        catchThrowable(
+            () -> snapshot.verifyNoOverlap(scan, Collections.emptyMap(), Collections.emptySet()));
 
     // Assert
     assertThat(thrown).doesNotThrowAnyException();
@@ -2129,15 +2292,20 @@ public class SnapshotTest {
 
     // Act Assert
     Throwable thrown1 =
-        catchThrowable(() -> snapshot.verifyNoOverlap(scan1, Collections.emptyMap()));
+        catchThrowable(
+            () -> snapshot.verifyNoOverlap(scan1, Collections.emptyMap(), Collections.emptySet()));
     Throwable thrown2 =
-        catchThrowable(() -> snapshot.verifyNoOverlap(scan2, Collections.emptyMap()));
+        catchThrowable(
+            () -> snapshot.verifyNoOverlap(scan2, Collections.emptyMap(), Collections.emptySet()));
     Throwable thrown3 =
-        catchThrowable(() -> snapshot.verifyNoOverlap(scan3, Collections.emptyMap()));
+        catchThrowable(
+            () -> snapshot.verifyNoOverlap(scan3, Collections.emptyMap(), Collections.emptySet()));
     Throwable thrown4 =
-        catchThrowable(() -> snapshot.verifyNoOverlap(scan4, Collections.emptyMap()));
+        catchThrowable(
+            () -> snapshot.verifyNoOverlap(scan4, Collections.emptyMap(), Collections.emptySet()));
     Throwable thrown5 =
-        catchThrowable(() -> snapshot.verifyNoOverlap(scan5, Collections.emptyMap()));
+        catchThrowable(
+            () -> snapshot.verifyNoOverlap(scan5, Collections.emptyMap(), Collections.emptySet()));
 
     // Assert
     assertThat(thrown1).isInstanceOf(IllegalArgumentException.class);
@@ -2184,11 +2352,14 @@ public class SnapshotTest {
 
     // Act Assert
     Throwable thrown1 =
-        catchThrowable(() -> snapshot.verifyNoOverlap(scan1, Collections.emptyMap()));
+        catchThrowable(
+            () -> snapshot.verifyNoOverlap(scan1, Collections.emptyMap(), Collections.emptySet()));
     Throwable thrown2 =
-        catchThrowable(() -> snapshot.verifyNoOverlap(scan2, Collections.emptyMap()));
+        catchThrowable(
+            () -> snapshot.verifyNoOverlap(scan2, Collections.emptyMap(), Collections.emptySet()));
     Throwable thrown3 =
-        catchThrowable(() -> snapshot.verifyNoOverlap(scan3, Collections.emptyMap()));
+        catchThrowable(
+            () -> snapshot.verifyNoOverlap(scan3, Collections.emptyMap(), Collections.emptySet()));
 
     // Assert
     assertThat(thrown1).isInstanceOf(IllegalArgumentException.class);
@@ -2233,16 +2404,360 @@ public class SnapshotTest {
 
     // Act Assert
     Throwable thrown1 =
-        catchThrowable(() -> snapshot.verifyNoOverlap(scan1, Collections.emptyMap()));
+        catchThrowable(
+            () -> snapshot.verifyNoOverlap(scan1, Collections.emptyMap(), Collections.emptySet()));
     Throwable thrown2 =
-        catchThrowable(() -> snapshot.verifyNoOverlap(scan2, Collections.emptyMap()));
+        catchThrowable(
+            () -> snapshot.verifyNoOverlap(scan2, Collections.emptyMap(), Collections.emptySet()));
     Throwable thrown3 =
-        catchThrowable(() -> snapshot.verifyNoOverlap(scan3, Collections.emptyMap()));
+        catchThrowable(
+            () -> snapshot.verifyNoOverlap(scan3, Collections.emptyMap(), Collections.emptySet()));
 
     // Assert
     assertThat(thrown1).isInstanceOf(IllegalArgumentException.class);
     assertThat(thrown2).isInstanceOf(IllegalArgumentException.class);
     assertThat(thrown3).doesNotThrowAnyException();
+  }
+
+  @Test
+  public void
+      verifyNoOverlap_ScanWithEmptyOrReversedRangeBoundedByPutKeyGiven_ShouldNotThrowException()
+          throws CrudException {
+    // Arrange
+    Key written = Key.ofText(ANY_NAME_2, ANY_TEXT_2);
+    Key smaller = Key.ofText(ANY_NAME_2, ANY_TEXT_1);
+    Key larger = Key.ofText(ANY_NAME_2, ANY_TEXT_3);
+
+    // Act
+    // ["text2", "text2")
+    Throwable thrown1 =
+        verifyNoOverlapAfterPut(written, prepareScanWithRange(written, true, written, false));
+    // ("text2", "text2"]
+    Throwable thrown2 =
+        verifyNoOverlapAfterPut(written, prepareScanWithRange(written, false, written, true));
+    // ["text2", "text1"]
+    Throwable thrown3 =
+        verifyNoOverlapAfterPut(written, prepareScanWithRange(written, true, smaller, true));
+    // ["text3", "text2"]
+    Throwable thrown4 =
+        verifyNoOverlapAfterPut(written, prepareScanWithRange(larger, true, written, true));
+
+    // Assert
+    assertThat(thrown1).doesNotThrowAnyException();
+    assertThat(thrown2).doesNotThrowAnyException();
+    assertThat(thrown3).doesNotThrowAnyException();
+    assertThat(thrown4).doesNotThrowAnyException();
+  }
+
+  @Test
+  public void
+      verifyNoOverlap_ScanWithSinglePointRangeAtPutKeyGiven_ShouldThrowIllegalArgumentException()
+          throws CrudException {
+    // Arrange
+    Key written = Key.ofText(ANY_NAME_2, ANY_TEXT_2);
+
+    // Act
+    Throwable thrown =
+        verifyNoOverlapAfterPut(written, prepareScanWithRange(written, true, written, true));
+
+    // Assert
+    assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  public void
+      verifyNoOverlap_ScanWithPartialInclusiveEndAndNewPutInRangeGiven_ShouldThrowIllegalArgumentException()
+          throws CrudException {
+    // Arrange
+    Key written = prepareIntClusteringKey(1, 7);
+    Key partial = prepareIntClusteringKey(1);
+
+    // Act
+    Throwable thrown1 = verifyNoOverlapAfterPut(written, prepareScanWithEnd(partial, true));
+    Throwable thrown2 =
+        verifyNoOverlapAfterPut(written, prepareScanWithRange(partial, true, partial, true));
+
+    // Assert
+    assertThat(thrown1).isInstanceOf(IllegalArgumentException.class);
+    assertThat(thrown2).isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  public void
+      verifyNoOverlap_ScanWithPartialInclusiveEndAndPutOfRecordNotReturnedGiven_ShouldThrowIllegalArgumentException()
+          throws CrudException {
+    // Arrange
+    Key written = prepareIntClusteringKey(1, 7);
+    Scan scan = prepareScanWithEnd(prepareIntClusteringKey(1), true);
+    Snapshot.Key returnedKey = prepareSnapshotKey(prepareIntClusteringKey(1, 1));
+    Map<Snapshot.Key, TransactionResult> results =
+        Collections.singletonMap(returnedKey, prepareResult(ANY_ID));
+
+    // Act
+    // A scan with a limit that returned only (1, 1)
+    Throwable thrown1 = verifyNoOverlapAfterPut(written, scan, results, Collections.emptySet());
+    // A scanner closed after returning only (1, 1)
+    Throwable thrown2 =
+        verifyNoOverlapAfterPut(written, scan, results, Collections.singleton(returnedKey));
+
+    // Assert
+    assertThat(thrown1).isInstanceOf(IllegalArgumentException.class);
+    assertThat(thrown2).isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  public void
+      verifyNoOverlap_ScanWithPartialInclusiveEndAndPutMatchingConjunctionNotInResultsGiven_ShouldThrowIllegalArgumentException()
+          throws CrudException {
+    // Arrange
+    Key written = prepareIntClusteringKey(1, 7);
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(ANY_NAMESPACE_NAME)
+            .table(ANY_TABLE_NAME)
+            .partitionKey(Key.ofText(ANY_NAME_1, ANY_TEXT_1))
+            .end(prepareIntClusteringKey(1), true)
+            .where(ConditionBuilder.column(ANY_NAME_5).isEqualToText(ANY_TEXT_3))
+            .build();
+
+    // Act
+    Throwable thrown = verifyNoOverlapAfterPut(written, scan);
+
+    // Assert
+    assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  public void
+      verifyNoOverlap_ScanWithPartialInclusiveEndAndNewPutAfterScannerReturnedAllRecordsGiven_ShouldThrowIllegalArgumentException()
+          throws CrudException {
+    // Arrange
+    Key written = prepareIntClusteringKey(1, 99);
+    Scan scan = prepareScanWithEnd(prepareIntClusteringKey(1), true);
+    Snapshot.Key returnedKey = prepareSnapshotKey(prepareIntClusteringKey(1, 1));
+
+    // Act
+    Throwable thrown =
+        verifyNoOverlapAfterPut(
+            written,
+            scan,
+            Collections.singletonMap(returnedKey, prepareResult(ANY_ID)),
+            Collections.singleton(returnedKey));
+
+    // Assert
+    assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  public void
+      verifyNoOverlap_ScanWithPartialInclusiveEndAndPutOfRecordInExemptKeysGiven_ShouldNotThrowException()
+          throws CrudException {
+    // Arrange
+    Key written = prepareIntClusteringKey(1, 7);
+    Scan scan = prepareScanWithEnd(prepareIntClusteringKey(1), true);
+    Snapshot.Key writtenKey = prepareSnapshotKey(written);
+
+    // Act
+    Throwable thrown =
+        verifyNoOverlapAfterPut(
+            written,
+            scan,
+            Collections.singletonMap(writtenKey, prepareResult(ANY_ID)),
+            Collections.singleton(writtenKey));
+
+    // Assert
+    assertThat(thrown).doesNotThrowAnyException();
+  }
+
+  @Test
+  public void
+      verifyNoOverlap_ScanWithPartialInclusiveEndAndPutOfRecordInResultsGiven_ShouldThrowIllegalArgumentException()
+          throws CrudException {
+    // Arrange
+    Key written = prepareIntClusteringKey(1, 7);
+    Scan scan = prepareScanWithEnd(prepareIntClusteringKey(1), true);
+
+    // Act
+    Throwable thrown =
+        verifyNoOverlapAfterPut(
+            written,
+            scan,
+            Collections.singletonMap(prepareSnapshotKey(written), prepareResult(ANY_ID)),
+            Collections.emptySet());
+
+    // Assert
+    assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  public void
+      verifyNoOverlap_ScanWithPartialExclusiveStartAndPutMatchingBoundaryGiven_ShouldNotThrowException()
+          throws CrudException {
+    // Arrange
+    Key written = prepareIntClusteringKey(1, 7);
+    Key start = prepareIntClusteringKey(1);
+    Key end = prepareIntClusteringKey(2);
+
+    // Act
+    Throwable thrown1 = verifyNoOverlapAfterPut(written, prepareScanWithStart(start, false));
+    Throwable thrown2 =
+        verifyNoOverlapAfterPut(written, prepareScanWithRange(start, false, end, true));
+
+    // Assert
+    assertThat(thrown1).doesNotThrowAnyException();
+    assertThat(thrown2).doesNotThrowAnyException();
+  }
+
+  @Test
+  public void
+      verifyNoOverlap_ScanWithPartialBoundaryGiven_ShouldApplyInclusivenessToLastBoundaryColumn()
+          throws CrudException {
+    // Arrange
+    Key written = prepareIntClusteringKey(1, 7);
+    Key partial = prepareIntClusteringKey(1);
+
+    // Act
+    Throwable thrown1 = verifyNoOverlapAfterPut(written, prepareScanWithStart(partial, true));
+    Throwable thrown2 = verifyNoOverlapAfterPut(written, prepareScanWithEnd(partial, false));
+
+    // Assert
+    assertThat(thrown1).isInstanceOf(IllegalArgumentException.class);
+    assertThat(thrown2).doesNotThrowAnyException();
+  }
+
+  @Test
+  public void
+      verifyNoOverlap_ScanWithOneSidedMultiColumnBoundaryAndPutWithDifferentPrecedingColumnGiven_ShouldNotThrowException()
+          throws CrudException {
+    // Arrange
+    Key boundary = prepareIntClusteringKey(1, 5);
+
+    // Act
+    Throwable thrown1 =
+        verifyNoOverlapAfterPut(
+            prepareIntClusteringKey(2, 0), prepareScanWithStart(boundary, true));
+    Throwable thrown2 =
+        verifyNoOverlapAfterPut(prepareIntClusteringKey(0, 9), prepareScanWithEnd(boundary, true));
+    Throwable thrown3 =
+        verifyNoOverlapAfterPut(
+            prepareIntClusteringKey(2, 7), prepareScanWithStart(boundary, true));
+    Throwable thrown4 =
+        verifyNoOverlapAfterPut(prepareIntClusteringKey(0, 3), prepareScanWithEnd(boundary, true));
+    Throwable thrown5 =
+        verifyNoOverlapAfterPut(
+            prepareIntClusteringKey(1, 9, 4),
+            prepareScanWithStart(prepareIntClusteringKey(1, 2, 3), true));
+
+    // Assert
+    assertThat(thrown1).doesNotThrowAnyException();
+    assertThat(thrown2).doesNotThrowAnyException();
+    assertThat(thrown3).doesNotThrowAnyException();
+    assertThat(thrown4).doesNotThrowAnyException();
+    assertThat(thrown5).doesNotThrowAnyException();
+  }
+
+  @Test
+  public void
+      verifyNoOverlap_ScanWithTwoSidedMultiColumnRangeAndPutWithDifferentPrecedingColumnGiven_ShouldNotThrowException()
+          throws CrudException {
+    // Act
+    Throwable thrown =
+        verifyNoOverlapAfterPut(
+            prepareIntClusteringKey(2, 3),
+            prepareScanWithRange(
+                prepareIntClusteringKey(1, 1), true, prepareIntClusteringKey(1, 5), true));
+
+    // Assert
+    assertThat(thrown).doesNotThrowAnyException();
+  }
+
+  @Test
+  public void
+      verifyNoOverlap_ScanWithMultiColumnBoundaryAndPutInRangeGiven_ShouldThrowIllegalArgumentException()
+          throws CrudException {
+    // Act
+    Throwable thrown =
+        verifyNoOverlapAfterPut(
+            prepareIntClusteringKey(1, 7),
+            prepareScanWithStart(prepareIntClusteringKey(1, 5), true));
+
+    // Assert
+    assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  public void
+      verifyNoOverlap_ScanWithMultiColumnBoundaryAndPutWithLastColumnOutOfRangeGiven_ShouldNotThrowException()
+          throws CrudException {
+    // Arrange
+    Key boundary = prepareIntClusteringKey(1, 5);
+
+    // Act
+    Throwable thrown1 =
+        verifyNoOverlapAfterPut(
+            prepareIntClusteringKey(1, 3), prepareScanWithStart(boundary, true));
+    Throwable thrown2 =
+        verifyNoOverlapAfterPut(prepareIntClusteringKey(1, 9), prepareScanWithEnd(boundary, true));
+    Throwable thrown3 = verifyNoOverlapAfterPut(boundary, prepareScanWithStart(boundary, false));
+    Throwable thrown4 = verifyNoOverlapAfterPut(boundary, prepareScanWithEnd(boundary, false));
+
+    // Assert
+    assertThat(thrown1).doesNotThrowAnyException();
+    assertThat(thrown2).doesNotThrowAnyException();
+    assertThat(thrown3).doesNotThrowAnyException();
+    assertThat(thrown4).doesNotThrowAnyException();
+  }
+
+  @Test
+  public void verifyNoOverlap_PutWithClusteringKeyShorterThanBoundaryGiven_ShouldNotThrowException()
+      throws CrudException {
+    // Arrange
+    Key written = prepareIntClusteringKey(1);
+    Key boundary = prepareIntClusteringKey(1, 5);
+
+    // Act
+    Throwable thrown1 = verifyNoOverlapAfterPut(written, prepareScanWithStart(boundary, true));
+    Throwable thrown2 = verifyNoOverlapAfterPut(written, prepareScanWithEnd(boundary, true));
+
+    // Assert
+    assertThat(thrown1).doesNotThrowAnyException();
+    assertThat(thrown2).doesNotThrowAnyException();
+  }
+
+  @Test
+  public void
+      verifyNoOverlap_ScanOnDescendingClusteringKeyAndPutInRangeGiven_ShouldThrowIllegalArgumentException()
+          throws Exception {
+    // Arrange
+    stubTableMetadataWithDescendingClusteringKeys(ANY_NAME_2);
+
+    // Act
+    Throwable thrown =
+        verifyNoOverlapAfterPut(
+            prepareIntClusteringKey(3),
+            prepareScanWithRange(
+                prepareIntClusteringKey(1), true, prepareIntClusteringKey(5), true));
+
+    // Assert
+    assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  public void
+      verifyNoOverlap_ScanOnDescendingMultiColumnClusteringKeyAndPutInRangeGiven_ShouldThrowIllegalArgumentException()
+          throws Exception {
+    // Arrange
+    stubTableMetadataWithDescendingClusteringKeys(ANY_NAME_2, ANY_NAME_3);
+
+    // Act
+    Throwable thrown =
+        verifyNoOverlapAfterPut(
+            prepareIntClusteringKey(1, 7),
+            prepareScanWithRange(
+                prepareIntClusteringKey(1, 5), true, prepareIntClusteringKey(1, 9), true));
+
+    // Assert
+    assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test
@@ -2264,7 +2779,10 @@ public class SnapshotTest {
 
     // Act
     Throwable thrown =
-        catchThrowable(() -> snapshot.verifyNoOverlap(scan, Collections.singletonMap(key, result)));
+        catchThrowable(
+            () ->
+                snapshot.verifyNoOverlap(
+                    scan, Collections.singletonMap(key, result), Collections.emptySet()));
 
     // Assert
     assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
@@ -2296,7 +2814,10 @@ public class SnapshotTest {
 
     // Act Assert
     Throwable thrown =
-        catchThrowable(() -> snapshot.verifyNoOverlap(scan, Collections.singletonMap(key, result)));
+        catchThrowable(
+            () ->
+                snapshot.verifyNoOverlap(
+                    scan, Collections.singletonMap(key, result), Collections.emptySet()));
 
     // Assert
     assertThat(thrown).doesNotThrowAnyException();
@@ -2338,7 +2859,10 @@ public class SnapshotTest {
 
     // Act
     Throwable thrown =
-        catchThrowable(() -> snapshot.verifyNoOverlap(scan, Collections.singletonMap(key, result)));
+        catchThrowable(
+            () ->
+                snapshot.verifyNoOverlap(
+                    scan, Collections.singletonMap(key, result), Collections.emptySet()));
 
     // Assert
     assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
@@ -2383,10 +2907,202 @@ public class SnapshotTest {
 
     // Act
     Throwable thrown =
-        catchThrowable(() -> snapshot.verifyNoOverlap(scan, Collections.singletonMap(key, result)));
+        catchThrowable(
+            () ->
+                snapshot.verifyNoOverlap(
+                    scan, Collections.singletonMap(key, result), Collections.emptySet()));
 
     // Assert
     assertThat(thrown).doesNotThrowAnyException();
+  }
+
+  @Test
+  public void verifyNoOverlap_ScanGivenAndPutInWriteSetInExemptKeys_ShouldNotThrowException()
+      throws CrudException {
+    // Arrange
+    snapshot = prepareSnapshot();
+    Put put = preparePut();
+    Snapshot.Key putKey = new Snapshot.Key(put);
+    snapshot.putIntoWriteSet(putKey, put);
+    Scan scan = prepareScan();
+    TransactionResult result = prepareResult(ANY_ID);
+
+    // Act
+    Throwable thrown =
+        catchThrowable(
+            () ->
+                snapshot.verifyNoOverlap(
+                    scan, Collections.singletonMap(putKey, result), Collections.singleton(putKey)));
+
+    // Assert
+    assertThat(thrown).doesNotThrowAnyException();
+  }
+
+  @Test
+  public void verifyNoOverlap_ScanGivenAndDeleteInDeleteSetInExemptKeys_ShouldNotThrowException() {
+    // Arrange
+    snapshot = prepareSnapshot();
+    Delete delete = prepareDelete();
+    Snapshot.Key deleteKey = new Snapshot.Key(delete);
+    snapshot.putIntoDeleteSet(deleteKey, delete);
+    Scan scan = prepareScan();
+    TransactionResult result = prepareResult(ANY_ID);
+
+    // Act
+    Throwable thrown =
+        catchThrowable(
+            () ->
+                snapshot.verifyNoOverlap(
+                    scan,
+                    Collections.singletonMap(deleteKey, result),
+                    Collections.singleton(deleteKey)));
+
+    // Assert
+    assertThat(thrown).doesNotThrowAnyException();
+  }
+
+  @Test
+  public void
+      verifyNoOverlap_CrossPartitionScanGivenAndPutMatchingConditionsInExemptKeys_ShouldNotThrowException()
+          throws CrudException {
+    // Arrange
+    snapshot = prepareSnapshot();
+    Put put = preparePutWithIntColumns();
+    Snapshot.Key putKey = new Snapshot.Key(put);
+    snapshot.putIntoWriteSet(putKey, put);
+    Scan scan =
+        Scan.newBuilder(prepareCrossPartitionScan())
+            .clearConditions()
+            .where(
+                ConditionSetBuilder.andConditionSet(
+                        ImmutableSet.of(
+                            ConditionBuilder.column(ANY_NAME_1).isEqualToInt(ANY_INT_1),
+                            ConditionBuilder.column(ANY_NAME_2).isNotEqualToInt(ANY_INT_2),
+                            ConditionBuilder.column(ANY_NAME_3).isGreaterThanInt(ANY_INT_0),
+                            ConditionBuilder.column(ANY_NAME_4)
+                                .isGreaterThanOrEqualToInt(ANY_INT_1),
+                            ConditionBuilder.column(ANY_NAME_5).isLessThanInt(ANY_INT_2),
+                            ConditionBuilder.column(ANY_NAME_6).isLessThanOrEqualToInt(ANY_INT_1),
+                            ConditionBuilder.column(ANY_NAME_7).isNotNullInt(),
+                            ConditionBuilder.column(ANY_NAME_8).isNullInt()))
+                    .build())
+            .build();
+    TransactionResult result = prepareResult(ANY_ID);
+
+    // Act
+    // The put still matches all the scan conditions, so without the exemption guard in the
+    // conjunction check ("case 3"), this would be rejected even though the scan already returned
+    // the record before the write happened.
+    Throwable thrown =
+        catchThrowable(
+            () ->
+                snapshot.verifyNoOverlap(
+                    scan, Collections.singletonMap(putKey, result), Collections.singleton(putKey)));
+
+    // Assert
+    assertThat(thrown).doesNotThrowAnyException();
+  }
+
+  @Test
+  public void
+      verifyNoOverlap_ScanWithIndexGivenAndPutWithSameIndexKeyInExemptKeys_ShouldNotThrowException()
+          throws CrudException {
+    // Arrange
+    snapshot = prepareSnapshot();
+    Put put =
+        Put.newBuilder()
+            .namespace(ANY_NAMESPACE_NAME)
+            .table(ANY_TABLE_NAME)
+            .partitionKey(Key.ofText(ANY_NAME_1, ANY_TEXT_2))
+            .clusteringKey(Key.ofText(ANY_NAME_2, ANY_TEXT_2))
+            .textValue(ANY_NAME_4, ANY_TEXT_4)
+            .build();
+    Snapshot.Key putKey = new Snapshot.Key(put);
+    snapshot.putIntoWriteSet(putKey, put);
+    Scan scan =
+        Scan.newBuilder()
+            .namespace(ANY_NAMESPACE_NAME)
+            .table(ANY_TABLE_NAME)
+            .indexKey(Key.ofText(ANY_NAME_4, ANY_TEXT_4))
+            .build();
+    TransactionResult result = prepareResult(ANY_ID);
+
+    // Act
+    Throwable thrown =
+        catchThrowable(
+            () ->
+                snapshot.verifyNoOverlap(
+                    scan, Collections.singletonMap(putKey, result), Collections.singleton(putKey)));
+
+    // Assert
+    assertThat(thrown).doesNotThrowAnyException();
+  }
+
+  @Test
+  public void
+      verifyNoOverlap_ScanGivenAndPutInWriteSetNotInExemptKeys_ShouldThrowExceptionNamingTheRecord()
+          throws CrudException {
+    // Arrange
+    snapshot = prepareSnapshot();
+    Put put = preparePut();
+    Snapshot.Key putKey = new Snapshot.Key(put);
+    snapshot.putIntoWriteSet(putKey, put);
+    Scan scan = prepareScan();
+    TransactionResult result = prepareResult(ANY_ID);
+
+    // Act
+    // Only one overlapping write-set entry is seeded, so the reported record is deterministic. With
+    // several overlaps the reported one follows the iteration order of the write set.
+    Throwable thrown =
+        catchThrowable(
+            () ->
+                snapshot.verifyNoOverlap(
+                    scan, Collections.singletonMap(putKey, result), Collections.emptySet()));
+
+    // Assert
+    assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
+    assertThat(thrown.getMessage()).contains(ANY_NAMESPACE_NAME);
+    assertThat(thrown.getMessage()).contains(ANY_TABLE_NAME);
+  }
+
+  @Test
+  public void
+      verifyNoOverlap_ScanGivenAndPutNotInResultsWhileAnotherKeyIsExempt_ShouldThrowException()
+          throws CrudException {
+    // Arrange
+    snapshot = prepareSnapshot();
+
+    // An already-scanned record that the transaction updated afterwards
+    Put scannedPut = preparePut();
+    Snapshot.Key scannedKey = new Snapshot.Key(scannedPut);
+    snapshot.putIntoWriteSet(scannedKey, scannedPut);
+
+    // A record inserted into the scan range that the scan never returned
+    Put insertedPut =
+        Put.newBuilder()
+            .namespace(ANY_NAMESPACE_NAME)
+            .table(ANY_TABLE_NAME)
+            .partitionKey(Key.ofText(ANY_NAME_1, ANY_TEXT_1))
+            .clusteringKey(Key.ofText(ANY_NAME_2, ANY_TEXT_3))
+            .textValue(ANY_NAME_3, ANY_TEXT_3)
+            .build();
+    Snapshot.Key insertedKey = new Snapshot.Key(insertedPut);
+    snapshot.putIntoWriteSet(insertedKey, insertedPut);
+
+    Scan scan = prepareScan();
+    TransactionResult result = prepareResult(ANY_ID);
+
+    // Act
+    Throwable thrown =
+        catchThrowable(
+            () ->
+                snapshot.verifyNoOverlap(
+                    scan,
+                    Collections.singletonMap(scannedKey, result),
+                    Collections.singleton(scannedKey)));
+
+    // Assert
+    assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test
@@ -2406,7 +3122,9 @@ public class SnapshotTest {
     // Act Assert
     Throwable thrown =
         catchThrowable(
-            () -> snapshot.verifyNoOverlap(scanAll, Collections.singletonMap(key, result)));
+            () ->
+                snapshot.verifyNoOverlap(
+                    scanAll, Collections.singletonMap(key, result), Collections.emptySet()));
 
     // Assert
     assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
@@ -2430,7 +3148,9 @@ public class SnapshotTest {
     // Act Assert
     Throwable thrown =
         catchThrowable(
-            () -> snapshot.verifyNoOverlap(scanAll, Collections.singletonMap(key, result)));
+            () ->
+                snapshot.verifyNoOverlap(
+                    scanAll, Collections.singletonMap(key, result), Collections.emptySet()));
 
     // Assert
     assertThat(thrown).doesNotThrowAnyException();
@@ -2450,7 +3170,10 @@ public class SnapshotTest {
 
     // Act
     Throwable thrown =
-        catchThrowable(() -> snapshot.verifyNoOverlap(scan, Collections.singletonMap(key, result)));
+        catchThrowable(
+            () ->
+                snapshot.verifyNoOverlap(
+                    scan, Collections.singletonMap(key, result), Collections.emptySet()));
 
     // Assert
     assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
@@ -2471,7 +3194,10 @@ public class SnapshotTest {
 
     // Act
     Throwable thrown =
-        catchThrowable(() -> snapshot.verifyNoOverlap(scan, Collections.singletonMap(key, result)));
+        catchThrowable(
+            () ->
+                snapshot.verifyNoOverlap(
+                    scan, Collections.singletonMap(key, result), Collections.emptySet()));
 
     // Assert
     assertThat(thrown).doesNotThrowAnyException();
@@ -2492,7 +3218,10 @@ public class SnapshotTest {
 
     // Act
     Throwable thrown =
-        catchThrowable(() -> snapshot.verifyNoOverlap(scan, Collections.singletonMap(key, result)));
+        catchThrowable(
+            () ->
+                snapshot.verifyNoOverlap(
+                    scan, Collections.singletonMap(key, result), Collections.emptySet()));
 
     // Assert
     assertThat(thrown).doesNotThrowAnyException();
@@ -2526,7 +3255,9 @@ public class SnapshotTest {
             .build();
 
     // Act
-    Throwable thrown = catchThrowable(() -> snapshot.verifyNoOverlap(scan, Collections.emptyMap()));
+    Throwable thrown =
+        catchThrowable(
+            () -> snapshot.verifyNoOverlap(scan, Collections.emptyMap(), Collections.emptySet()));
 
     // Assert
     assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
@@ -2549,7 +3280,9 @@ public class SnapshotTest {
             .build();
 
     // Act
-    Throwable thrown = catchThrowable(() -> snapshot.verifyNoOverlap(scan, Collections.emptyMap()));
+    Throwable thrown =
+        catchThrowable(
+            () -> snapshot.verifyNoOverlap(scan, Collections.emptyMap(), Collections.emptySet()));
 
     // Assert
     assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
@@ -2572,7 +3305,9 @@ public class SnapshotTest {
             .build();
 
     // Act
-    Throwable thrown = catchThrowable(() -> snapshot.verifyNoOverlap(scan, Collections.emptyMap()));
+    Throwable thrown =
+        catchThrowable(
+            () -> snapshot.verifyNoOverlap(scan, Collections.emptyMap(), Collections.emptySet()));
 
     // Assert
     assertThat(thrown).isInstanceOf(IllegalArgumentException.class);
@@ -2595,7 +3330,9 @@ public class SnapshotTest {
             .build();
 
     // Act
-    Throwable thrown = catchThrowable(() -> snapshot.verifyNoOverlap(scan, Collections.emptyMap()));
+    Throwable thrown =
+        catchThrowable(
+            () -> snapshot.verifyNoOverlap(scan, Collections.emptyMap(), Collections.emptySet()));
 
     // Assert
     assertThat(thrown).doesNotThrowAnyException();
@@ -2613,7 +3350,9 @@ public class SnapshotTest {
     Scan scan = Scan.newBuilder(prepareCrossPartitionScan()).clearConditions().build();
 
     // Act
-    Throwable thrown = catchThrowable(() -> snapshot.verifyNoOverlap(scan, Collections.emptyMap()));
+    Throwable thrown =
+        catchThrowable(
+            () -> snapshot.verifyNoOverlap(scan, Collections.emptyMap(), Collections.emptySet()));
 
     // Assert
     assertThat(thrown).isInstanceOf(IllegalArgumentException.class);

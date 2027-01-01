@@ -1,5 +1,6 @@
 package com.scalar.db.storage.jdbc;
 
+import static com.scalar.db.config.ConfigUtils.getBoolean;
 import static com.scalar.db.config.ConfigUtils.getInt;
 import static com.scalar.db.config.ConfigUtils.getLong;
 import static com.scalar.db.config.ConfigUtils.getString;
@@ -74,6 +75,10 @@ public class JdbcConfig {
       PREFIX + "oracle.time_column.default_date_component";
   public static final String DB2_TIME_COLUMN_DEFAULT_DATE_COMPONENT =
       PREFIX + "db2.time_column.default_date_component";
+  public static final String SPANNER_TIME_COLUMN_DEFAULT_DATE_COMPONENT =
+      PREFIX + "spanner.time_column.default_date_component";
+  public static final String COLUMN_COLLATION_ENABLED = PREFIX + "column_collation.enabled";
+  public static final boolean DEFAULT_COLUMN_COLLATION_ENABLED = true;
   public static final int DEFAULT_CONNECTION_POOL_MIN_IDLE = 20;
   public static final int DEFAULT_CONNECTION_POOL_MAX_TOTAL = 200;
 
@@ -118,6 +123,11 @@ public class JdbcConfig {
   // is 1970-01-01.
   public static final String DEFAULT_DB2_TIME_COLUMN_DEFAULT_DATE_COMPONENT = "1970-01-01";
 
+  // In Spanner PostgreSQL, there is no native TIME type, so TIME values are stored as TIMESTAMPTZ
+  // with a fixed date component for ease of comparison and sorting. The default date component is
+  // 1970-01-01.
+  public static final String DEFAULT_SPANNER_TIME_COLUMN_DEFAULT_DATE_COMPONENT = "1970-01-01";
+
   private final DatabaseConfig databaseConfig;
 
   private final String jdbcUrl;
@@ -132,6 +142,8 @@ public class JdbcConfig {
   @Nullable private final Long connectionPoolKeepaliveTimeMillis;
 
   @Nullable private final Isolation isolation;
+
+  private final boolean columnCollationEnabled;
 
   private final String metadataSchema;
 
@@ -155,6 +167,7 @@ public class JdbcConfig {
 
   private final LocalDate oracleTimeColumnDefaultDateComponent;
   private final LocalDate db2TimeColumnDefaultDateComponent;
+  private final LocalDate spannerTimeColumnDefaultDateComponent;
 
   public JdbcConfig(DatabaseConfig databaseConfig) {
     this.databaseConfig = databaseConfig;
@@ -170,7 +183,7 @@ public class JdbcConfig {
               + "'");
     }
 
-    // Show a warning when removed properties are set. We will keep checking them until 5.0.0.
+    // Show a warning when removed properties are set. We will keep checking them until 4.0.0.
     Stream.of(
             "connection_pool.max_idle",
             "prepared_statements_pool.enabled",
@@ -307,12 +320,27 @@ public class JdbcConfig {
     assert db2TimeColumnDefaultDateComponentString != null;
     db2TimeColumnDefaultDateComponent =
         LocalDate.parse(db2TimeColumnDefaultDateComponentString, DateTimeFormatter.ISO_LOCAL_DATE);
+    String spannerTimeColumnDefaultDateComponentString =
+        getString(
+            databaseConfig.getProperties(),
+            SPANNER_TIME_COLUMN_DEFAULT_DATE_COMPONENT,
+            DEFAULT_SPANNER_TIME_COLUMN_DEFAULT_DATE_COMPONENT);
+    assert spannerTimeColumnDefaultDateComponentString != null;
+    spannerTimeColumnDefaultDateComponent =
+        LocalDate.parse(
+            spannerTimeColumnDefaultDateComponentString, DateTimeFormatter.ISO_LOCAL_DATE);
+
+    columnCollationEnabled =
+        getBoolean(
+            databaseConfig.getProperties(),
+            COLUMN_COLLATION_ENABLED,
+            DEFAULT_COLUMN_COLLATION_ENABLED);
 
     if (databaseConfig.getProperties().containsKey(TABLE_METADATA_SCHEMA)) {
       logger.warn(
           "The configuration property \""
               + TABLE_METADATA_SCHEMA
-              + "\" is deprecated and will be removed in 5.0.0.");
+              + "\" is deprecated and will be removed in 4.0.0.");
 
       metadataSchema =
           getString(
@@ -366,6 +394,10 @@ public class JdbcConfig {
 
   public Optional<Isolation> getIsolation() {
     return Optional.ofNullable(isolation);
+  }
+
+  public boolean isColumnCollationEnabled() {
+    return columnCollationEnabled;
   }
 
   public String getMetadataSchema() {
@@ -438,5 +470,9 @@ public class JdbcConfig {
 
   public LocalDate getDb2TimeColumnDefaultDateComponent() {
     return db2TimeColumnDefaultDateComponent;
+  }
+
+  public LocalDate getSpannerTimeColumnDefaultDateComponent() {
+    return spannerTimeColumnDefaultDateComponent;
   }
 }

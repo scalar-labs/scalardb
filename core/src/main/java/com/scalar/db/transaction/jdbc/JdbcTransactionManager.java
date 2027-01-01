@@ -27,12 +27,14 @@ import com.scalar.db.common.TableMetadataManager;
 import com.scalar.db.common.checker.OperationChecker;
 import com.scalar.db.config.DatabaseConfig;
 import com.scalar.db.exception.transaction.CommitConflictException;
+import com.scalar.db.exception.transaction.CommitException;
 import com.scalar.db.exception.transaction.CrudConflictException;
 import com.scalar.db.exception.transaction.CrudException;
 import com.scalar.db.exception.transaction.RollbackException;
 import com.scalar.db.exception.transaction.TransactionException;
 import com.scalar.db.exception.transaction.TransactionNotFoundException;
 import com.scalar.db.exception.transaction.UnknownTransactionStatusException;
+import com.scalar.db.io.Key;
 import com.scalar.db.storage.jdbc.JdbcAdmin;
 import com.scalar.db.storage.jdbc.JdbcConfig;
 import com.scalar.db.storage.jdbc.JdbcCrudService;
@@ -47,6 +49,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
+import javax.annotation.Nullable;
 import javax.annotation.concurrent.ThreadSafe;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -208,7 +211,7 @@ public class JdbcTransactionManager extends AbstractDistributedTransactionManage
     TransactionCrudOperable.Scanner scanner;
     try {
       scanner = transaction.getScanner(copyAndSetTargetToIfNot(scan));
-    } catch (CrudException e) {
+    } catch (CrudException | RuntimeException e) {
       rollbackTransaction(transaction);
       throw e;
     }
@@ -221,12 +224,12 @@ public class JdbcTransactionManager extends AbstractDistributedTransactionManage
       public Optional<Result> one() throws CrudException {
         try {
           return scanner.one();
-        } catch (CrudException e) {
+        } catch (CrudException | RuntimeException e) {
           closed.set(true);
 
           try {
             scanner.close();
-          } catch (CrudException ex) {
+          } catch (CrudException | RuntimeException ex) {
             e.addSuppressed(ex);
           }
 
@@ -239,12 +242,12 @@ public class JdbcTransactionManager extends AbstractDistributedTransactionManage
       public List<Result> all() throws CrudException {
         try {
           return scanner.all();
-        } catch (CrudException e) {
+        } catch (CrudException | RuntimeException e) {
           closed.set(true);
 
           try {
             scanner.close();
-          } catch (CrudException ex) {
+          } catch (CrudException | RuntimeException ex) {
             e.addSuppressed(ex);
           }
 
@@ -262,27 +265,17 @@ public class JdbcTransactionManager extends AbstractDistributedTransactionManage
 
         try {
           scanner.close();
-        } catch (CrudException e) {
+        } catch (CrudException | RuntimeException e) {
           rollbackTransaction(transaction);
           throw e;
         }
 
-        try {
-          transaction.commit();
-        } catch (CommitConflictException e) {
-          rollbackTransaction(transaction);
-          throw new CrudConflictException(e.getMessage(), e, e.getTransactionId().orElse(null));
-        } catch (UnknownTransactionStatusException e) {
-          throw e;
-        } catch (TransactionException e) {
-          rollbackTransaction(transaction);
-          throw new CrudException(e.getMessage(), e, e.getTransactionId().orElse(null));
-        }
+        commitTransaction(transaction);
       }
     };
   }
 
-  /** @deprecated As of release 3.13.0. Will be removed in release 5.0.0. */
+  /** @deprecated As of release 3.13.0. Will be removed in release 4.0.0. */
   @Deprecated
   @Override
   public void put(Put put) throws CrudException, UnknownTransactionStatusException {
@@ -294,7 +287,7 @@ public class JdbcTransactionManager extends AbstractDistributedTransactionManage
         false);
   }
 
-  /** @deprecated As of release 3.13.0. Will be removed in release 5.0.0. */
+  /** @deprecated As of release 3.13.0. Will be removed in release 4.0.0. */
   @Deprecated
   @Override
   public void put(List<Put> puts) throws CrudException, UnknownTransactionStatusException {
@@ -346,7 +339,7 @@ public class JdbcTransactionManager extends AbstractDistributedTransactionManage
         false);
   }
 
-  /** @deprecated As of release 3.13.0. Will be removed in release 5.0.0. */
+  /** @deprecated As of release 3.13.0. Will be removed in release 4.0.0. */
   @Deprecated
   @Override
   public void delete(List<Delete> deletes) throws CrudException, UnknownTransactionStatusException {
@@ -393,20 +386,32 @@ public class JdbcTransactionManager extends AbstractDistributedTransactionManage
       throw new CrudException(e.getMessage(), e, e.getTransactionId().orElse(null));
     }
 
+    R result;
     try {
-      R result = throwableFunction.apply(transaction);
-      transaction.commit();
-      return result;
-    } catch (CrudException e) {
+      result = throwableFunction.apply(transaction);
+    } catch (CrudException | RuntimeException e) {
+      // The caller has no transaction to roll back, so roll it back here for the unchecked
+      // exceptions too. Otherwise, the connection would never be returned to the pool
       rollbackTransaction(transaction);
-      throw e;
-    } catch (CommitConflictException e) {
-      rollbackTransaction(transaction);
-      throw new CrudConflictException(e.getMessage(), e, e.getTransactionId().orElse(null));
-    } catch (UnknownTransactionStatusException e) {
       throw e;
     } catch (TransactionException e) {
       rollbackTransaction(transaction);
+      throw new CrudException(e.getMessage(), e, e.getTransactionId().orElse(null));
+    }
+
+    commitTransaction(transaction);
+    return result;
+  }
+
+  private void commitTransaction(DistributedTransaction transaction)
+      throws CrudException, UnknownTransactionStatusException {
+    // A commit ends the transaction whatever its outcome, so a failed commit leaves nothing to
+    // roll back
+    try {
+      transaction.commit();
+    } catch (CommitConflictException e) {
+      throw new CrudConflictException(e.getMessage(), e, e.getTransactionId().orElse(null));
+    } catch (CommitException e) {
       throw new CrudException(e.getMessage(), e, e.getTransactionId().orElse(null));
     }
   }
@@ -429,6 +434,19 @@ public class JdbcTransactionManager extends AbstractDistributedTransactionManage
   public TransactionState rollback(String txId) {
     throw new UnsupportedOperationException(
         CoreError.JDBC_TRANSACTION_ROLLING_BACK_TRANSACTION_NOT_SUPPORTED.buildMessage());
+  }
+
+  @Override
+  public boolean finishTransaction(String txId) {
+    throw new UnsupportedOperationException(
+        CoreError.JDBC_TRANSACTION_FINISHING_TRANSACTION_NOT_SUPPORTED.buildMessage());
+  }
+
+  @Override
+  public boolean recoverRecord(
+      String namespace, String table, Key partitionKey, @Nullable Key clusteringKey) {
+    throw new UnsupportedOperationException(
+        CoreError.JDBC_TRANSACTION_RECOVERING_RECORD_NOT_SUPPORTED.buildMessage());
   }
 
   @Override
